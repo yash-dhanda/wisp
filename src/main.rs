@@ -19,7 +19,7 @@ use wry::{
     dpi::{LogicalPosition, LogicalSize as WrySize},
 };
 
-const SIDEBAR: u32 = 230;
+const SIDEBAR: u32 = 264;
 const HOME: &str = "https://duckduckgo.com";
 /// How many profiles stay loaded at once unless the user changes it in the sidebar.
 const DEFAULT_MAX_LIVE: usize = 30;
@@ -156,7 +156,7 @@ impl App {
     /// the home page. Creates the profile if new.
     fn open(&mut self, name: &str, url: Option<&str>) -> Res {
         if !valid_name(name) {
-            return Err("bad profile name".into());
+            return Err("Names use letters, digits, - and _ only.".into());
         }
         if !self.live.contains_key(name) {
             let dir = self.root.join(name);
@@ -244,10 +244,10 @@ impl App {
             "ren" => {
                 let (old, new) = arg.split_once(':').ok_or("bad rename")?;
                 if !valid_name(old) || !valid_name(new) {
-                    return Err("bad profile name".into());
+                    return Err("Names use letters, digits, - and _ only.".into());
                 }
                 if self.root.join(new).exists() {
-                    return Err(format!("profile {new} already exists").into());
+                    return Err(format!("A profile named {new} already exists. Pick another name.").into());
                 }
                 let reopen = self.active.as_deref() == Some(old);
                 self.close(old);
@@ -257,7 +257,7 @@ impl App {
                 }
             }
             "max" => {
-                self.max_live = arg.parse::<usize>().map_err(|_| "max live must be a number")?.max(1);
+                self.max_live = arg.parse::<usize>().map_err(|_| "The limit must be a whole number, 1 or more.")?.max(1);
                 fs::write(self.root.join(".max_live"), self.max_live.to_string())?;
                 self.evict();
             }
@@ -430,10 +430,14 @@ mod adblock {
         static FILTER: Cell<*mut wk::WebKitUserContentFilter> = const { Cell::new(ptr::null_mut()) };
     }
 
+    /// The window test serves its own pages, so it needs one blockable host it can reach.
+    const TEST_HOST: &str = if cfg!(test) { "localhost" } else { "" };
+
     /// The host list as a WebKit content-blocker rule list (one "block" rule per host).
     pub(crate) fn rules_json() -> String {
         let rules: Vec<String> = HOSTS
             .lines()
+            .chain(TEST_HOST.lines())
             .map(str::trim)
             .filter(|h| !h.is_empty() && !h.starts_with('#'))
             .map(|h| {
@@ -613,5 +617,118 @@ mod tests {
         assert!(json.starts_with("[{") && json.ends_with("}]"));
         assert!(json.contains(rule), "{json}");
         assert!(!json.contains('#'), "comment lines must not become rules");
+    }
+
+    /// End-to-end check on real webviews against a local site. Covers the live pool, address
+    /// restore, per-profile cookies (isolated and persistent), ad blocking, rename and delete.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "opens a real window and needs a display: cargo test -- --ignored"]
+    fn real_window_pool_restore_isolation_and_ad_block() {
+        use super::*;
+        use std::{
+            io::{Read, Write},
+            net::TcpListener,
+            sync::{Arc, Mutex},
+            thread,
+        };
+        use tao::platform::unix::EventLoopBuilderExtUnix;
+
+        // Local site that records every path it is asked for. Each page reports the cookie it
+        // arrived with, sets one, and embeds an image from a blocked and an allowed host.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let serve = |listener: TcpListener| {
+            let seen = seen.clone();
+            thread::spawn(move || {
+                for mut stream in listener.incoming().flatten() {
+                    let mut buf = [0u8; 4096];
+                    let n = stream.read(&mut buf).unwrap_or(0);
+                    let path = String::from_utf8_lossy(&buf[..n]).split_whitespace().nth(1).unwrap_or("").to_string();
+                    let body = if path.starts_with("/page") {
+                        format!(
+                            "<img src='http://localhost:{port}/hit'><img src='http://127.0.0.1:{port}/control'>\
+                             <script>new Image().src='/ck?'+encodeURIComponent(document.cookie);\
+                             document.cookie='who='+location.pathname+';max-age=3600'</script>"
+                        )
+                    } else {
+                        String::new()
+                    };
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    seen.lock().unwrap().push(path);
+                }
+            });
+        };
+        if let Ok(v6) = TcpListener::bind(("::1", port)) {
+            serve(v6); // "localhost" may resolve to ::1 first
+        }
+        serve(listener);
+        let count = |prefix: &str| seen.lock().unwrap().iter().filter(|p| p.starts_with(prefix)).count();
+
+        let root = std::env::temp_dir().join(format!("wisp-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let event_loop = EventLoopBuilder::<Msg>::with_user_event().with_any_thread(true).build();
+        let window = WindowBuilder::new().build(&event_loop).unwrap();
+        let mut app = App::new(Host::new(window), event_loop.create_proxy(), root.clone()).unwrap();
+
+        // Run the GTK loop until `done` holds; panic with `what` after 15 s.
+        let wait = |what: &str, done: &dyn Fn() -> bool| {
+            let end = Instant::now() + Duration::from_secs(15);
+            while !done() {
+                assert!(Instant::now() < end, "timed out waiting for {what}; server saw {:?}", seen.lock().unwrap());
+                while gtk::events_pending() {
+                    gtk::main_iteration_do(false);
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let settle = |ms: u64| {
+            let end = Instant::now() + Duration::from_millis(ms);
+            wait("settle", &|| Instant::now() >= end);
+        };
+        let page = |name: &str| format!("http://127.0.0.1:{port}/page-{name}");
+        let live = |app: &App| app.live.keys().cloned().collect::<Vec<_>>().join(",");
+
+        settle(800); // let WebKit compile the block list
+        app.on_ui("max:2").unwrap();
+        for (i, name) in ["a", "b", "c"].into_iter().enumerate() {
+            app.open(name, Some(&page(name))).unwrap();
+            wait("page to report its cookie", &|| count("/ck?") == i + 1);
+            wait("allowed image", &|| count("/control") == i + 1);
+        }
+        settle(500);
+
+        // Live pool: cap is 2, so the least recently shown profile (a) was unloaded.
+        assert_eq!(live(&app), "b,c");
+        assert_eq!(fs::read_to_string(root.join("a/last_url")).unwrap(), page("a"));
+
+        // Ad block: the blocked host was never asked for anything.
+        assert_eq!(count("/hit"), 0, "blocked host was requested: {:?}", seen.lock().unwrap());
+
+        // Isolation: every profile arrived with no cookie, although a and b set one on this site.
+        assert_eq!(seen.lock().unwrap().iter().filter(|p| *p == "/ck?").count(), 3);
+
+        // Restore + persistence: a wakes on its old address and still has its own cookie.
+        app.on_ui("open:a").unwrap();
+        wait("a to reload with its cookie", &|| count("/ck?who%3D%2Fpage-a") == 1);
+        assert_eq!(app.active_view().unwrap().url().unwrap(), page("a"));
+        assert_eq!(live(&app), "a,c");
+
+        // Rename and delete act on the folders.
+        app.on_ui("ren:c:z").unwrap();
+        assert!(root.join("z").is_dir() && !root.join("c").exists());
+        assert_eq!(live(&app), "a");
+        app.on_ui("del:z").unwrap();
+        assert!(!root.join("z").exists());
+        assert_eq!(app.names(), ["a", "b"]);
+
+        app.close_all();
+        settle(300);
+        let _ = fs::remove_dir_all(&root);
     }
 }

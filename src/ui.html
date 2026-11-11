@@ -1,53 +1,173 @@
 <!doctype html>
+<html lang="en">
 <meta charset="utf-8">
+<title>wisp</title>
 <style>
+  :root {
+    --bg: #1c1b19;      /* sidebar ground: warm graphite, sits quietly beside any page */
+    --raise: #272623;   /* fields, hovered rows */
+    --raise-2: #33312d; /* current row, pressed */
+    --line: #3d3a35;
+    --text: #ece9e2;
+    --muted: #a8a399;
+    --faint: #7f7a70;   /* non-text marks only */
+    --lamp: #f2b84b;    /* awake, focus, the one accent */
+    --danger: #ff8474;
+    color-scheme: dark;
+  }
   * { box-sizing: border-box; margin: 0; }
-  body { font: 13px system-ui, sans-serif; background: #111214; color: #d7d9dc; height: 100vh;
-         display: flex; flex-direction: column; padding: 8px; gap: 8px; user-select: none; }
-  input, button { font: inherit; color: #d7d9dc; background: #1c1e22; border: 1px solid #2c2f35;
-                  border-radius: 6px; padding: 5px 7px; min-width: 0; }
-  input { width: 100%; user-select: text; }
-  input:focus-visible, button:focus-visible { outline: 2px solid #6ea8fe; outline-offset: 1px; }
-  button { cursor: pointer; }
-  button:hover { background: #262930; }
-  nav { display: flex; gap: 4px; }
-  nav button { flex: 1; }
-  h1 { font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: #8b9098; }
-  ul { list-style: none; padding: 0; overflow-y: auto; flex: 1; display: flex; flex-direction: column; gap: 2px; }
-  li { display: flex; align-items: center; gap: 2px; border-radius: 6px; }
-  li.active { background: #23262c; }
-  li .name { flex: 1; text-align: left; border: 0; background: transparent; overflow: hidden;
-             text-overflow: ellipsis; white-space: nowrap; }
-  input::placeholder { color: #9499a1; }
-  li .name::before { content: "●"; margin-right: 6px; color: #6b7079; }
-  li.live .name::before { color: #4cc38a; }
-  li .act { border: 0; background: transparent; padding: 4px 5px; color: #8b9098; visibility: hidden; }
-  li:hover .act, li:focus-within .act { visibility: visible; }
-  li .act:hover { color: #fff; }
-  li .act.sure { color: #ff6b6b; visibility: visible; }
-  label { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: #9499a1; font-size: 12px; }
-  label input { width: 64px; }
-  #err { color: #ff6b6b; font-size: 12px; min-height: 1em; overflow-wrap: anywhere; }
+  html, body { height: 100%; }
+  body {
+    font: 13px/1.35 system-ui, "Segoe UI", sans-serif; font-variant-numeric: tabular-nums;
+    background: #1c1b19; color: #ece9e2; caret-color: var(--lamp);
+    display: flex; flex-direction: column; padding: 10px 10px 8px;
+    box-shadow: inset -1px 0 0 var(--line); overflow: hidden; cursor: default;
+    user-select: none; -webkit-user-select: none;
+  }
+  ::selection { background: #6b5220; color: var(--text); }
+
+  button { font: inherit; color: inherit; background: none; border: 0; padding: 0; border-radius: 7px; cursor: pointer; }
+  button:disabled { opacity: .38; cursor: default; }
+  input { font: inherit; color: var(--text); user-select: text; -webkit-user-select: text; }
+  input::placeholder { color: var(--muted); opacity: 1; }
+  :focus-visible { outline: 2px solid var(--lamp); outline-offset: 1px; }
+  svg { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+
+  .icon { width: 28px; height: 28px; flex: none; display: grid; place-items: center; color: var(--muted); transition: background .12s, color .12s; }
+  .icon:hover:not(:disabled) { background: var(--raise); color: var(--text); }
+  .icon:active:not(:disabled) { background: var(--raise-2); }
+
+  /* Top row: page controls, and which identity you are browsing as. */
+  .top { display: flex; align-items: center; gap: 2px; }
+  .addr { margin-top: 6px; }
+  section, .find { margin-top: 16px; }
+  #list { margin-top: 10px; }
+  #err { margin-top: 6px; }
+  #who { margin-left: auto; min-width: 0; display: flex; align-items: center; gap: 7px; padding: 0 4px 0 10px; color: var(--muted); }
+  #who span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #who.on { color: var(--text); font-weight: 600; }
+
+  .lamp { width: 8px; height: 8px; flex: none; border-radius: 50%; border: 1.5px solid var(--faint); }
+  .awake .lamp, #who.on .lamp { background: var(--lamp); border-color: var(--lamp); }
+
+  .field { display: flex; align-items: center; gap: 7px; height: 32px; padding: 0 10px; position: relative;
+           background: var(--raise); border-radius: 8px; color: var(--muted); transition: background .12s, box-shadow .12s; }
+  .field:focus-within { background: #201f1c; box-shadow: 0 0 0 2px var(--lamp); }
+  .field input { flex: 1; min-width: 0; height: 100%; background: none; border: 0; outline: 0; }
+  .field input:disabled { cursor: default; }
+
+  /* Address at rest: host in full strength, the rest stepped back. Editing shows the raw URL. */
+  #pretty { position: absolute; inset: 0 10px; display: flex; align-items: center; gap: 6px; pointer-events: none; white-space: nowrap; overflow: hidden; }
+  #pretty .rest { color: var(--muted); overflow: hidden; text-overflow: ellipsis; }
+  #pretty .host { color: var(--text); }
+  #pretty .warn { color: var(--danger); flex: none; }
+  .addr:focus-within #pretty { display: none; }
+  .addr:not(:focus-within) input.dressed { color: transparent; }
+
+  /* How many profiles are loaded against the limit: the thing this browser exists to manage. */
+  .load-line { display: flex; align-items: center; justify-content: space-between; color: var(--muted); padding: 0 2px; }
+  .load-line b { color: var(--text); font-weight: 600; }
+  .cap { display: flex; align-items: center; gap: 6px; }
+  #max { width: 46px; height: 22px; text-align: center; background: var(--raise); border: 1px solid transparent; border-radius: 6px;
+         appearance: textfield; -moz-appearance: textfield; transition: border-color .12s; }
+  #max::-webkit-inner-spin-button, #max::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+  #max:hover { border-color: var(--line); }
+  #max:focus-visible { outline: 0; border-color: var(--lamp); box-shadow: 0 0 0 1px var(--lamp); }
+  .bar { height: 4px; margin-top: 7px; border-radius: 2px; background: var(--raise-2); overflow: hidden; }
+  #fill { display: block; height: 100%; background: var(--lamp); transform: scaleX(0); transform-origin: left; transition: transform .28s cubic-bezier(.16, 1, .3, 1); }
+  #full { margin-top: 7px; padding: 0 2px; font-size: 12px; line-height: 1.45; color: var(--muted); }
+
+  #list { flex: 1; min-height: 0; overflow-y: auto; margin: 0 -10px; padding: 0 6px 4px; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+  #list::-webkit-scrollbar { width: 8px; }
+  #list::-webkit-scrollbar-thumb { background: var(--line); border-radius: 4px; border: 2px solid var(--bg); }
+  h2 { display: flex; justify-content: space-between; font-size: 12px; font-weight: 500; color: var(--muted); padding: 12px 8px 5px; }
+  h2:first-child { padding-top: 6px; }
+  ul { list-style: none; padding: 0; display: flex; flex-direction: column; gap: 1px; }
+  li { display: flex; align-items: center; min-height: 30px; border-radius: 7px; transition: background .12s; }
+  li:hover, li:focus-within { background: var(--raise); }
+  li.current { background: var(--raise-2); }
+  .open { flex: 1; min-width: 0; align-self: stretch; display: flex; align-items: center; gap: 9px; padding: 0 8px; text-align: left; color: var(--muted); }
+  .open span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .awake .open { color: var(--text); }
+  .current .open { font-weight: 600; }
+  .create .open { color: var(--lamp); }
+  .acts { display: none; padding-right: 2px; }
+  li:hover .acts, li:focus-within .acts { display: flex; }
+  .acts .icon { width: 26px; height: 26px; }
+  .acts .icon:hover { background: var(--raise-2); }
+  .acts .icon.del:hover { color: var(--danger); }
+
+  li.rename input { flex: 1; min-width: 0; height: 26px; margin: 0 2px; padding: 0 8px; background: var(--bg); border: 1px solid var(--lamp); border-radius: 6px; outline: 0; }
+  li.confirm { flex-direction: column; align-items: stretch; gap: 8px; padding: 9px 8px 8px 10px; background: var(--raise); }
+  li.confirm p { line-height: 1.45; }
+  li.confirm p b { font-weight: 600; overflow-wrap: anywhere; }
+  .btns { display: flex; justify-content: flex-end; gap: 6px; }
+  .btn { height: 26px; padding: 0 11px; border-radius: 6px; background: var(--raise-2); transition: background .12s; }
+  .btn:hover { background: var(--line); }
+  .btn.danger { background: var(--danger); color: #2b0c07; font-weight: 600; }
+  .btn.danger:hover { background: #ff9d90; }
+
+  .hint { padding: 6px 8px; font-size: 12px; line-height: 1.5; color: var(--muted); }
+  #err { font-size: 12px; line-height: 1.45; color: var(--danger); overflow-wrap: anywhere; padding: 0 2px; }
+  #err:empty { display: none; }
+  @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 </style>
 
-<nav>
-  <button onclick="post('back')" aria-label="Back">←</button>
-  <button onclick="post('fwd')" aria-label="Forward">→</button>
-  <button onclick="post('reload')" aria-label="Reload">⟳</button>
-</nav>
-<form onsubmit="go(url.value); return false"><input id="url" placeholder="Search or enter address" aria-label="Address"></form>
-<h1 id="count">Profiles</h1>
-<ul id="list"></ul>
-<label>Max loaded at once <input id="max" type="number" min="1" onchange="post('max:' + this.value)"></label>
-<form onsubmit="add(); return false"><input id="fresh" placeholder="New profile name" aria-label="New profile name" maxlength="64"></form>
+<div class="top">
+  <button class="icon" id="back" onclick="post('back')" title="Back" aria-label="Back"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3.5 5.5 8l4.5 4.5"/></svg></button>
+  <button class="icon" id="fwd" onclick="post('fwd')" title="Forward" aria-label="Forward"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg></button>
+  <button class="icon" id="reload" onclick="post('reload')" title="Reload" aria-label="Reload"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8a5 5 0 1 1-1.5-3.6M13 3v3h-3"/></svg></button>
+  <div id="who" title="Profile you are browsing as"><span class="lamp"></span><span>No profile open</span></div>
+</div>
+
+<form class="field addr" onsubmit="go($('url').value); $('url').blur(); return false">
+  <input id="url" aria-label="Address" autocomplete="off" spellcheck="false" onfocus="this.select()">
+  <div id="pretty" aria-hidden="true"></div>
+</form>
+
+<section aria-label="Loaded profiles">
+  <div class="load-line">
+    <span><b id="n-live">0</b> awake</span>
+    <label class="cap" title="Most profiles kept loaded at once. Past it, the least recently used one goes to sleep.">limit
+      <input id="max" type="number" min="1" inputmode="numeric" onchange="if (this.value >= 1) post('max:' + Math.floor(this.value))"></label>
+  </div>
+  <div class="bar" aria-hidden="true"><i id="fill"></i></div>
+  <p id="full" hidden>At the limit. Waking another puts the least recently used one to sleep.</p>
+</section>
+
+<div class="field find">
+  <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.25"/><path d="m10.2 10.2 3.3 3.3"/></svg>
+  <input id="find" placeholder="Find or create profile" aria-label="Find or create profile" maxlength="64" autocomplete="off" spellcheck="false"
+         oninput="draw()" onkeydown="if (event.key === 'Enter') submitFind(); if (event.key === 'Escape') { this.value = ''; draw(); }">
+</div>
+
+<div id="list"></div>
 <div id="err" role="alert"></div>
 
 <script>
   const $ = id => document.getElementById(id);
   const post = m => window.ipc.postMessage(m);
-  const el = (tag, props, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids); return n; };
-  const fail = msg => { $('err').textContent = msg; };
+  const el = (tag, props = {}, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids.filter(Boolean)); return n; };
   const okName = n => /^[A-Za-z0-9_-]{1,64}$/.test(n);
+  const fail = msg => { $('err').textContent = msg; };
+
+  const ICONS = {
+    plus: '<path d="M8 3.5v9M3.5 8h9"/>',
+    edit: '<path d="m3 13 .6-2.9 7.3-7.3a1.2 1.2 0 0 1 1.7 0l.6.6a1.2 1.2 0 0 1 0 1.7l-7.3 7.3L3 13Z"/>',
+    sleep: '<path d="M13 9.6A5.5 5.5 0 0 1 6.4 3 5.5 5.5 0 1 0 13 9.6Z"/>',
+    trash: '<path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5"/>',
+  };
+  function icon(name) {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 16 16'); svg.setAttribute('aria-hidden', 'true');
+    svg.innerHTML = ICONS[name];
+    return svg;
+  }
+  const act = (name, label, onclick, cls = '') => el('button', { className: 'icon ' + cls, title: label, ariaLabel: label, onclick }, icon(name));
+
+  // Last state pushed by Rust, plus what is being edited locally.
+  let S = { all: [], live: [], active: '', address: '', max: 30 };
+  let renaming = null, draft = '', confirming = null, drawn = null;
 
   function go(v) {
     v = v.trim();
@@ -59,42 +179,124 @@
     post('go:' + v);
   }
 
-  function add() {
-    const n = $('fresh').value.trim();
-    if (!okName(n)) return fail('Name: letters, digits, - and _ only');
-    $('fresh').value = ''; fail(''); post('open:' + n);
+  // Names matching the find box: awake first, then asleep.
+  function shown() {
+    const q = $('find').value.trim().toLowerCase();
+    const live = new Set(S.live);
+    const hit = S.all.filter(n => n.toLowerCase().includes(q));
+    return { awake: hit.filter(n => live.has(n)), asleep: hit.filter(n => !live.has(n)) };
   }
 
-  function rename(li, old) {
-    const box = el('input', { value: old, maxLength: 64 });
-    box.onkeydown = e => {
-      if (e.key === 'Escape') post('ready');
-      if (e.key !== 'Enter') return;
-      const n = box.value.trim();
-      if (!okName(n)) return fail('Name: letters, digits, - and _ only');
-      fail(''); post('ren:' + old + ':' + n);
-    };
-    li.replaceChildren(box); box.select();
+  // Enter in the find box: open the exact name, else the first match, else create it.
+  function submitFind() {
+    const raw = $('find').value.trim();
+    if (!raw) return;
+    const { awake, asleep } = shown();
+    const target = S.all.includes(raw) ? raw : (awake[0] || asleep[0] || (okName(raw) ? raw : ''));
+    if (!target) return;
+    $('find').value = '';
+    post('open:' + target);
+    draw();
+  }
+
+  function dressAddress() {
+    const input = $('url'), pretty = $('pretty');
+    pretty.replaceChildren();
+    let u = null;
+    try { u = new URL(S.address); } catch {}
+    const web = u && (u.protocol === 'https:' || u.protocol === 'http:');
+    input.classList.toggle('dressed', !!web);
+    if (!web) return;
+    const rest = (u.pathname === '/' ? '' : u.pathname) + u.search + u.hash;
+    pretty.append(
+      u.protocol === 'http:' ? el('span', { className: 'warn', textContent: 'Not secure' }) : '',
+      el('span', { className: 'rest' }, el('span', { className: 'host', textContent: u.host }), rest));
+  }
+
+  function row(n, awake) {
+    const li = el('li', { className: (awake ? 'awake ' : '') + (n === S.active ? 'current' : '') });
+    if (renaming === n) {
+      li.className = 'rename';
+      const box = el('input', { id: 'renamebox', value: draft, maxLength: 64, ariaLabel: 'New name for ' + n, spellcheck: false });
+      box.oninput = () => { draft = box.value; };
+      box.onblur = () => { if (renaming === n) { renaming = null; draw(); } };
+      box.onkeydown = e => {
+        if (e.key === 'Escape') { renaming = null; draw(); }
+        if (e.key !== 'Enter') return;
+        const name = box.value.trim();
+        if (name === n) { renaming = null; return draw(); }
+        if (!okName(name)) return fail('Names use letters, digits, - and _ only.');
+        renaming = null; fail(''); post('ren:' + n + ':' + name);
+      };
+      li.append(box);
+      return li;
+    }
+    if (confirming === n) {
+      li.className = 'confirm';
+      li.append(
+        el('p', {}, 'Delete ', el('b', { textContent: n }), '? Its logins and saved data go with it.'),
+        el('div', { className: 'btns' },
+          el('button', { className: 'btn', id: 'keep', textContent: 'Keep', onclick: () => { confirming = null; draw(); } }),
+          el('button', { className: 'btn danger', textContent: 'Delete', onclick: () => { confirming = null; post('del:' + n); } })));
+      return li;
+    }
+    const open = el('button', { className: 'open', title: awake ? n : n + ' (asleep, click to wake)', onclick: () => post('open:' + n) },
+      el('span', { className: 'lamp' }), el('span', { textContent: n }));
+    if (n === S.active) open.setAttribute('aria-current', 'true');
+    li.append(open, el('span', { className: 'acts' },
+      act('edit', 'Rename ' + n, () => { renaming = n; draft = n; draw(); }),
+      awake && act('sleep', 'Put ' + n + ' to sleep (keeps its data)', () => post('close:' + n)),
+      act('trash', 'Delete ' + n, () => { confirming = n; draw(); }, 'del')));
+    return li;
+  }
+
+  function draw() {
+    const on = !!S.active;
+    for (const id of ['back', 'fwd', 'reload', 'url']) $(id).disabled = !on;
+    $('who').className = on ? 'on' : '';
+    $('who').lastElementChild.textContent = on ? S.active : 'No profile open';
+    $('url').placeholder = on ? 'Search or enter address' : 'Open a profile to browse';
+    if (document.activeElement !== $('url')) { $('url').value = S.address; dressAddress(); }
+
+    const capped = S.max < 100000; // the RAM bench runs with no limit
+    $('n-live').textContent = S.live.length;
+    if (document.activeElement !== $('max')) $('max').value = capped ? S.max : '';
+    $('max').placeholder = capped ? '' : 'none';
+    $('fill').style.transform = 'scaleX(' + (capped ? Math.min(1, S.live.length / S.max) : 0) + ')';
+    $('full').hidden = !(capped && S.live.length >= S.max);
+
+    // Rebuild the list only when something it shows has changed, so focus and typing survive
+    // the frequent address-only updates.
+    const raw = $('find').value.trim();
+    const sig = JSON.stringify([S.all, S.live, S.active, raw, renaming, confirming]);
+    if (sig === drawn) return;
+    drawn = sig;
+    if (!S.all.includes(renaming)) renaming = null;
+    if (!S.all.includes(confirming)) confirming = null;
+
+    const { awake, asleep } = shown();
+    const group = (title, names, isAwake) => names.length ? [
+      el('h2', {}, title, el('span', { textContent: names.length })),
+      el('ul', {}, ...names.map(n => row(n, isAwake)))] : [];
+    const parts = [...group('Awake', awake, true), ...group('Asleep', asleep, false)];
+    if (raw && !S.all.includes(raw)) {
+      parts.push(okName(raw)
+        ? el('ul', {}, el('li', { className: 'create' }, el('button', { className: 'open', onclick: () => { $('find').value = ''; post('open:' + raw); draw(); } }, icon('plus'), el('span', { textContent: 'Create “' + raw + '”' }))))
+        : el('p', { className: 'hint', textContent: 'Names use letters, digits, - and _ only, up to 64 characters.' }));
+    } else if (!S.all.length) {
+      parts.push(el('p', { className: 'hint', textContent: 'No profiles yet. Type a name above and press Enter. Each profile keeps its own logins, cookies and history.' }));
+    }
+    $('list').replaceChildren(...parts);
+    if (renaming) { const box = $('renamebox'); box.focus(); box.setSelectionRange(box.value.length, box.value.length); }
+    if (confirming) $('keep').focus();
   }
 
   // Called from Rust after every state change.
   function render(all, live, active, address, max) {
-    if (document.activeElement !== $('max')) $('max').value = max;
-    $('count').textContent = `Profiles · ${live.length} live / ${all.length}`;
-    if (document.activeElement !== $('url')) $('url').value = address;
-    $('list').replaceChildren(...all.map(n => {
-      const li = el('li', { className: (live.includes(n) ? 'live ' : '') + (n === active ? 'active' : '') });
-      const del = el('button', { className: 'act', title: 'Delete profile and its data', textContent: '🗑' });
-      del.onclick = () => del.classList.contains('sure') ? post('del:' + n)
-        : (del.classList.add('sure'), del.textContent = 'sure?', setTimeout(() => post('ready'), 3000));
-      li.append(
-        el('button', { className: 'name', textContent: n, title: n, onclick: () => post('open:' + n) }),
-        el('button', { className: 'act', title: 'Rename', textContent: '✎', onclick: () => rename(li, n) }),
-        ...(live.includes(n) ? [el('button', { className: 'act', title: 'Unload (keeps data)', textContent: '⏻', onclick: () => post('close:' + n) })] : []),
-        del);
-      return li;
-    }));
+    S = { all, live, active, address, max };
+    draw();
   }
 
+  draw();
   post('ready');
 </script>
