@@ -1,0 +1,617 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+//! wisp: a small multi-profile browser shell. The system webview does the rendering;
+//! this file owns the window, the profile list and the RAM benchmark.
+
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+use tao::{
+    dpi::LogicalSize,
+    event::{Event, WindowEvent},
+    event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy},
+    window::{Window, WindowBuilder},
+};
+use wry::{
+    PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder,
+    dpi::{LogicalPosition, LogicalSize as WrySize},
+};
+
+const SIDEBAR: u32 = 230;
+const HOME: &str = "https://duckduckgo.com";
+/// How many profiles stay loaded at once unless the user changes it in the sidebar.
+const DEFAULT_MAX_LIVE: usize = 30;
+
+type Res<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+enum Msg {
+    /// Command from the sidebar page.
+    Ui(String),
+    /// A profile finished loading a page.
+    Loaded(String),
+}
+
+/// Profile names double as folder names, so this is the path-traversal guard.
+fn valid_name(s: &str) -> bool {
+    (1..=64).contains(&s.len()) && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+fn data_root() -> PathBuf {
+    let base = ["LOCALAPPDATA", "XDG_DATA_HOME"]
+        .iter()
+        .find_map(|k| std::env::var_os(k).map(PathBuf::from))
+        .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/share"));
+    base.join("wisp").join("profiles")
+}
+
+/// The window plus whatever the platform needs to host several webviews in it.
+struct Host {
+    window: Window,
+    /// GTK lays the webviews out itself: sidebar fixed width, the visible profile takes the rest.
+    #[cfg(target_os = "linux")]
+    hbox: gtk::Box,
+}
+
+impl Host {
+    fn new(window: Window) -> Self {
+        #[cfg(target_os = "linux")]
+        let hbox = {
+            use gtk::prelude::*;
+            use tao::platform::unix::WindowExtUnix;
+            let hbox = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+            window.default_vbox().expect("tao default vbox").pack_start(&hbox, true, true, 0);
+            hbox.show_all();
+            hbox
+        };
+        Self {
+            window,
+            #[cfg(target_os = "linux")]
+            hbox,
+        }
+    }
+
+    fn attach<'a>(&'a self, builder: WebViewBuilder<'a>) -> wry::Result<WebView> {
+        #[cfg(target_os = "linux")]
+        {
+            use wry::WebViewBuilderExtUnix;
+            builder.build_gtk(&self.hbox)
+        }
+        #[cfg(not(target_os = "linux"))]
+        builder.build_as_child(&self.window)
+    }
+
+    /// (sidebar, content) rectangles. Only Windows/macOS use them; GTK ignores bounds in a Box.
+    fn rects(&self) -> (Rect, Rect) {
+        let size = self.window.inner_size().to_logical::<u32>(self.window.scale_factor());
+        let rect = |x: u32, w: u32| Rect {
+            position: LogicalPosition::new(x, 0).into(),
+            size: WrySize::new(w, size.height).into(),
+        };
+        (rect(0, SIDEBAR), rect(SIDEBAR, size.width.saturating_sub(SIDEBAR)))
+    }
+}
+
+struct Profile {
+    view: WebView, // declared first so it drops before its context
+    _ctx: WebContext,
+    /// Value of `App::tick` when this profile was last shown; lowest = first to be unloaded.
+    used: u64,
+}
+
+struct App {
+    host: Host,
+    proxy: EventLoopProxy<Msg>,
+    root: PathBuf,
+    ui: WebView,
+    live: BTreeMap<String, Profile>,
+    active: Option<String>,
+    /// Cap on loaded profiles. Past it, the least recently shown one is unloaded (data kept).
+    max_live: usize,
+    tick: u64,
+}
+
+impl App {
+    fn new(host: Host, proxy: EventLoopProxy<Msg>, root: PathBuf) -> Res<Self> {
+        fs::create_dir_all(&root)?;
+        adblock::init(&root.join(".filters"));
+        let max_live = fs::read_to_string(root.join(".max_live"))
+            .ok()
+            .and_then(|s| s.trim().parse().ok())
+            .unwrap_or(DEFAULT_MAX_LIVE);
+        let ipc = proxy.clone();
+        let ui = host.attach(
+            WebViewBuilder::new()
+                .with_html(include_str!("ui.html"))
+                .with_bounds(host.rects().0)
+                .with_ipc_handler(move |req| drop(ipc.send_event(Msg::Ui(req.into_body())))),
+        )?;
+        #[cfg(target_os = "linux")]
+        {
+            use gtk::prelude::*;
+            use wry::WebViewExtUnix;
+            let widget = ui.webview();
+            widget.set_size_request(SIDEBAR as i32, -1);
+            host.hbox.set_child_packing(&widget, false, false, 0, gtk::PackType::Start);
+        }
+        Ok(Self { host, proxy, root, ui, live: BTreeMap::new(), active: None, max_live, tick: 0 })
+    }
+
+    /// Every profile folder on disk, sorted.
+    fn names(&self) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(&self.root)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.path().is_dir())
+            .filter_map(|e| e.file_name().into_string().ok())
+            .filter(|n| valid_name(n))
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// Show `name`, loading it first if it is not live: at `url`, else where it was last, else
+    /// the home page. Creates the profile if new.
+    fn open(&mut self, name: &str, url: Option<&str>) -> Res {
+        if !valid_name(name) {
+            return Err("bad profile name".into());
+        }
+        if !self.live.contains_key(name) {
+            let dir = self.root.join(name);
+            fs::create_dir_all(&dir)?;
+            let last = fs::read_to_string(dir.join("last_url")).unwrap_or_default();
+            let url = url.unwrap_or(if last.starts_with("http") { last.trim() } else { HOME });
+            // One data folder per profile = separate cookies, storage and cache.
+            let mut ctx = WebContext::new(Some(dir));
+            let (proxy, owner) = (self.proxy.clone(), name.to_string());
+            let view = self.host.attach(
+                WebViewBuilder::new_with_web_context(&mut ctx)
+                    .with_url(url)
+                    .with_autoplay(false)
+                    .with_bounds(self.host.rects().1)
+                    .with_on_page_load_handler(move |event, _| {
+                        if matches!(event, PageLoadEvent::Finished) {
+                            let _ = proxy.send_event(Msg::Loaded(owner.clone()));
+                        }
+                    }),
+            )?;
+            adblock::apply(&view);
+            self.live.insert(name.to_string(), Profile { view, _ctx: ctx, used: 0 });
+        }
+        self.tick += 1;
+        let tick = self.tick;
+        for (n, p) in &mut self.live {
+            p.view.set_visible(n == name)?;
+            if n == name {
+                p.used = tick;
+            }
+        }
+        self.active = Some(name.to_string());
+        self.evict();
+        Ok(())
+    }
+
+    /// Unload a profile's page. Its data stays on disk, and so does the address it was on,
+    /// so opening it again lands on the same page.
+    fn close(&mut self, name: &str) {
+        if let Some(p) = self.live.remove(name) {
+            if let Ok(url) = p.view.url() {
+                let _ = fs::write(self.root.join(name).join("last_url"), url);
+            }
+        }
+        if self.active.as_deref() == Some(name) {
+            self.active = None;
+        }
+    }
+
+    /// Unload least recently shown background profiles until the live count is within the cap.
+    fn evict(&mut self) {
+        while self.live.len() > self.max_live.max(1) {
+            let oldest = self
+                .live
+                .iter()
+                .filter(|(n, _)| Some(n.as_str()) != self.active.as_deref())
+                .min_by_key(|(_, p)| p.used)
+                .map(|(n, _)| n.clone());
+            let Some(oldest) = oldest else { break };
+            self.close(&oldest);
+        }
+    }
+
+    fn close_all(&mut self) {
+        for name in self.live.keys().cloned().collect::<Vec<_>>() {
+            self.close(&name);
+        }
+    }
+
+    fn active_view(&self) -> Option<&WebView> {
+        self.live.get(self.active.as_deref()?).map(|p| &p.view)
+    }
+
+    fn on_ui(&mut self, msg: &str) -> Res {
+        let (cmd, arg) = msg.split_once(':').unwrap_or((msg, ""));
+        match cmd {
+            "open" => self.open(arg, None)?,
+            "close" => self.close(arg),
+            // ponytail: on Windows, delete/rename straight after closing a live profile can fail
+            // while WebView2 still holds the folder. Retry after its process exits when that bites.
+            "del" if valid_name(arg) => {
+                self.close(arg);
+                fs::remove_dir_all(self.root.join(arg))?;
+            }
+            "ren" => {
+                let (old, new) = arg.split_once(':').ok_or("bad rename")?;
+                if !valid_name(old) || !valid_name(new) {
+                    return Err("bad profile name".into());
+                }
+                if self.root.join(new).exists() {
+                    return Err(format!("profile {new} already exists").into());
+                }
+                let reopen = self.active.as_deref() == Some(old);
+                self.close(old);
+                fs::rename(self.root.join(old), self.root.join(new))?;
+                if reopen {
+                    self.open(new, None)?;
+                }
+            }
+            "max" => {
+                self.max_live = arg.parse::<usize>().map_err(|_| "max live must be a number")?.max(1);
+                fs::write(self.root.join(".max_live"), self.max_live.to_string())?;
+                self.evict();
+            }
+            "go" => drop(self.active_view().map(|v| v.load_url(arg)).transpose()?),
+            "back" => drop(self.active_view().map(|v| v.evaluate_script("history.back()")).transpose()?),
+            "fwd" => drop(self.active_view().map(|v| v.evaluate_script("history.forward()")).transpose()?),
+            "reload" => drop(self.active_view().map(|v| v.reload()).transpose()?),
+            _ => {} // "ready" and anything unknown: just re-render
+        }
+        Ok(())
+    }
+
+    /// Push current state to the sidebar. Rust's `{:?}` string escaping is valid JS string syntax.
+    fn sync(&self, error: &str) {
+        let live: Vec<&String> = self.live.keys().collect();
+        let url = self.active_view().and_then(|v| v.url().ok()).unwrap_or_default();
+        let js = format!(
+            "render({:?},{live:?},{:?},{url:?},{});fail({error:?})",
+            self.names(),
+            self.active.as_deref().unwrap_or(""),
+            self.max_live
+        );
+        let _ = self.ui.evaluate_script(&js);
+    }
+
+    fn layout(&self) {
+        let (side, content) = self.host.rects();
+        let _ = self.ui.set_bounds(side);
+        for p in self.live.values() {
+            let _ = p.view.set_bounds(content);
+        }
+    }
+}
+
+/// `--bench <url> <count>`: open `count` fresh profiles on `url` one after another, then report RAM.
+struct Bench {
+    url: String,
+    count: usize,
+    baseline_kb: u64,
+    available_kb: u64,
+    /// None until the sidebar is up; then the time by which the current step gives up waiting.
+    deadline: Option<Instant>,
+    settling: bool,
+}
+
+impl Bench {
+    fn last_opened(app: &App) -> String {
+        format!("bench-{:04}", app.live.len().saturating_sub(1))
+    }
+
+    /// Advance one step. Returns true when the report has been printed.
+    fn step(&mut self, app: &mut App) -> bool {
+        if self.settling {
+            self.report(app.live.len());
+            return true;
+        }
+        if self.deadline.is_none() {
+            self.baseline_kb = mem::tree_pss_kb();
+            self.available_kb = mem::available_kb();
+        }
+        let opened = app.live.len();
+        if opened < self.count {
+            if let Err(e) = app.open(&format!("bench-{opened:04}"), Some(&self.url)) {
+                eprintln!("profile {opened} failed to open: {e}");
+                self.count = opened; // report on what did open
+            }
+            self.deadline = Some(Instant::now() + Duration::from_secs(30));
+        } else {
+            self.settling = true; // let late scripts and media settle before measuring
+            self.deadline = Some(Instant::now() + Duration::from_secs(5));
+        }
+        false
+    }
+
+    fn report(&self, opened: usize) {
+        let total = mem::tree_pss_kb();
+        let per = total.saturating_sub(self.baseline_kb) / opened.max(1) as u64;
+        println!("url                 {}", self.url);
+        println!("profiles live       {opened}");
+        println!("baseline            {} MB  (shell + sidebar)", self.baseline_kb / 1024);
+        println!("total               {} MB", total / 1024);
+        println!("per profile         {} MB", per / 1024);
+        for (name, (procs, kb)) in mem::tree_pss_by_name() {
+            println!("  {:>5} MB  {procs:>3} x {name}", kb / 1024);
+        }
+        if per > 0 {
+            println!(
+                "fits in free RAM    ~{}  ({} MB was available at start)",
+                self.available_kb / per,
+                self.available_kb / 1024
+            );
+        } else {
+            println!("RAM measurement is Linux-only for now");
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod mem {
+    use std::{
+        collections::{BTreeMap, HashMap},
+        fs,
+    };
+
+    fn field_kb(text: &str, key: &str) -> u64 {
+        text.lines()
+            .filter(|l| l.starts_with(key))
+            .filter_map(|l| l.split_whitespace().nth(1)?.parse::<u64>().ok())
+            .sum()
+    }
+
+    /// Proportional RAM of this process plus every descendant (the engine's web and network
+    /// processes), grouped by process name. PSS counts shared pages once, so the sum is honest.
+    pub fn tree_pss_by_name() -> BTreeMap<String, (u32, u64)> {
+        let mut parent = HashMap::new();
+        for entry in fs::read_dir("/proc").into_iter().flatten().flatten() {
+            let Some(pid) = entry.file_name().to_str().and_then(|s| s.parse::<u32>().ok()) else { continue };
+            let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) else { continue };
+            // "pid (comm) state ppid ..."; comm may contain spaces, so split after the last ')'.
+            let ppid = stat.rsplit_once(") ").and_then(|(_, rest)| rest.split_whitespace().nth(1)?.parse::<u32>().ok());
+            parent.insert(pid, ppid.unwrap_or(0));
+        }
+        let me = std::process::id();
+        let mine = |mut pid: u32| {
+            while pid > 1 {
+                if pid == me {
+                    return true;
+                }
+                pid = parent.get(&pid).copied().unwrap_or(0);
+            }
+            false
+        };
+        let mut by_name = BTreeMap::new();
+        for &pid in parent.keys().filter(|&&pid| mine(pid)) {
+            let Ok(rollup) = fs::read_to_string(format!("/proc/{pid}/smaps_rollup")) else { continue };
+            let name = fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
+            let slot: &mut (u32, u64) = by_name.entry(name.trim().to_string()).or_default();
+            slot.0 += 1;
+            slot.1 += field_kb(&rollup, "Pss:");
+        }
+        by_name
+    }
+
+    pub fn tree_pss_kb() -> u64 {
+        tree_pss_by_name().values().map(|v| v.1).sum()
+    }
+
+    pub fn available_kb() -> u64 {
+        fs::read_to_string("/proc/meminfo").map(|t| field_kb(&t, "MemAvailable:")).unwrap_or(0)
+    }
+}
+
+/// Ad and tracker blocking with WebKit's own content filter: the engine drops requests to the
+/// listed hosts before they are made, so blocked content costs no RAM or CPU.
+/// The Rust bindings do not wrap this API, hence the raw calls.
+#[cfg(target_os = "linux")]
+mod adblock {
+    use gtk::gio::ffi::GAsyncResult;
+    use gtk::glib::{self, ffi::gpointer, gobject_ffi::GObject, object::ObjectType, translate::ToGlibPtr};
+    use std::{cell::Cell, ffi::CString, path::Path, ptr};
+    use webkit2gtk_sys as wk;
+
+    // ponytail: ~70 hand-picked ad/tracker hosts, matched by host only. Swap in EasyList
+    // (adblock crate, content-blocking feature) when this list falls short.
+    const HOSTS: &str = include_str!("blocked_hosts.txt");
+
+    thread_local! {
+        /// Null until WebKit has compiled the rules, a few ms after start. A profile opened
+        /// before that runs unfiltered until it is next loaded.
+        static FILTER: Cell<*mut wk::WebKitUserContentFilter> = const { Cell::new(ptr::null_mut()) };
+    }
+
+    /// The host list as a WebKit content-blocker rule list (one "block" rule per host).
+    pub(crate) fn rules_json() -> String {
+        let rules: Vec<String> = HOSTS
+            .lines()
+            .map(str::trim)
+            .filter(|h| !h.is_empty() && !h.starts_with('#'))
+            .map(|h| {
+                let host = h.replace('.', r"\\.");
+                format!(r#"{{"trigger":{{"url-filter":"^[^:]+://+([^:/]+\\.)?{host}[:/]"}},"action":{{"type":"block"}}}}"#)
+            })
+            .collect();
+        format!("[{}]", rules.join(","))
+    }
+
+    pub fn init(store_dir: &Path) {
+        let json = glib::Bytes::from_owned(rules_json().into_bytes());
+        let _ = std::fs::create_dir_all(store_dir);
+        let Ok(dir) = CString::new(store_dir.to_string_lossy().as_bytes()) else { return };
+        // SAFETY: all pointers are valid for the call; WebKit copies the path and takes its own
+        // reference on the bytes. The store is deliberately never freed (it lives as long as the app).
+        unsafe {
+            let store = wk::webkit_user_content_filter_store_new(dir.as_ptr());
+            wk::webkit_user_content_filter_store_save(
+                store,
+                c"wisp-hosts".as_ptr(),
+                json.to_glib_none().0,
+                ptr::null_mut(),
+                Some(saved),
+                ptr::null_mut(),
+            );
+        }
+    }
+
+    unsafe extern "C" fn saved(store: *mut GObject, result: *mut GAsyncResult, _: gpointer) {
+        let mut error = ptr::null_mut();
+        // SAFETY: called by GLib on the main thread with the store and result of the save above.
+        let filter = unsafe { wk::webkit_user_content_filter_store_save_finish(store.cast(), result, &mut error) };
+        if filter.is_null() {
+            eprintln!("ad blocking is off: the rule list did not compile");
+            if !error.is_null() {
+                // SAFETY: a non-null GError out-param is owned by the caller.
+                unsafe { glib::ffi::g_error_free(error) };
+            }
+            return;
+        }
+        FILTER.with(|f| f.set(filter)); // owned reference, kept for the life of the app
+    }
+
+    pub fn apply(view: &wry::WebView) {
+        use wry::WebViewExtUnix;
+        let filter = FILTER.with(Cell::get);
+        if filter.is_null() {
+            return;
+        }
+        let webview = view.webview();
+        // SAFETY: `webview` is alive for both calls; the manager belongs to it and takes its
+        // own reference on the filter.
+        unsafe {
+            let manager = wk::webkit_web_view_get_user_content_manager(webview.as_ptr());
+            wk::webkit_user_content_manager_add_filter(manager, filter);
+        }
+    }
+}
+
+// ponytail: no ad blocking off Linux yet. On Windows hook WebView2's WebResourceRequested
+// with the same host list once there is a Windows machine to run it on.
+#[cfg(not(target_os = "linux"))]
+mod adblock {
+    pub fn init(_: &std::path::Path) {}
+    pub fn apply(_: &wry::WebView) {}
+}
+
+// ponytail: no RAM numbers off Linux yet. Add a Windows job-object / process-tree
+// working-set sum when the Windows build lands.
+#[cfg(not(target_os = "linux"))]
+mod mem {
+    pub fn tree_pss_by_name() -> std::collections::BTreeMap<String, (u32, u64)> {
+        Default::default()
+    }
+    pub fn tree_pss_kb() -> u64 {
+        0
+    }
+    pub fn available_kb() -> u64 {
+        0
+    }
+}
+
+fn main() -> Res {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut bench = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        [] => None,
+        ["--bench", url, count] => Some(Bench {
+            url: url.to_string(),
+            count: count.parse().map_err(|_| "count must be a number")?,
+            baseline_kb: 0,
+            available_kb: 0,
+            deadline: None,
+            settling: false,
+        }),
+        _ => return Err("usage: wisp [--bench <url> <count>]".into()),
+    };
+    // Bench profiles are throwaway: keep them out of the real profile folder.
+    let root = match bench {
+        Some(_) => std::env::temp_dir().join(format!("wisp-bench-{}", std::process::id())),
+        None => data_root(),
+    };
+
+    let event_loop = EventLoopBuilder::<Msg>::with_user_event().build();
+    let window = WindowBuilder::new()
+        .with_title("wisp")
+        .with_inner_size(LogicalSize::new(1280, 800))
+        .build(&event_loop)?;
+    let mut app = App::new(Host::new(window), event_loop.create_proxy(), root.clone())?;
+    if bench.is_some() {
+        app.max_live = usize::MAX; // the bench measures all of them loaded at once
+    }
+
+    event_loop.run(move |event, _, flow| {
+        let mut done = false;
+        match event {
+            Event::UserEvent(Msg::Ui(msg)) => {
+                let error = app.on_ui(&msg).err().map(|e| e.to_string()).unwrap_or_default();
+                app.sync(&error);
+                if let Some(b) = bench.as_mut().filter(|b| b.deadline.is_none()) {
+                    done = b.step(&mut app); // sidebar is up: start the run
+                }
+            }
+            Event::UserEvent(Msg::Loaded(name)) => {
+                app.sync("");
+                if let Some(b) = bench.as_mut().filter(|b| !b.settling && name == Bench::last_opened(&app)) {
+                    done = b.step(&mut app);
+                }
+            }
+            Event::WindowEvent { event: WindowEvent::Resized(_), .. } => app.layout(),
+            Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
+                if bench.is_none() {
+                    app.close_all(); // remember each profile's address for next start
+                }
+                *flow = ControlFlow::Exit;
+            }
+            _ => {}
+        }
+        if *flow == ControlFlow::Exit {
+            return;
+        }
+        *flow = ControlFlow::Wait;
+        if let Some(b) = bench.as_mut() {
+            if b.deadline.is_some_and(|d| Instant::now() >= d) {
+                done = b.step(&mut app); // page never reported "finished": move on anyway
+            }
+            if done {
+                app.live.clear();
+                let _ = fs::remove_dir_all(&root);
+                *flow = ControlFlow::Exit;
+            } else if let Some(d) = b.deadline {
+                *flow = ControlFlow::WaitUntil(d);
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::valid_name;
+
+    #[test]
+    fn profile_names_cannot_escape_the_profile_folder() {
+        for ok in ["work", "a-b_2", "X"] {
+            assert!(valid_name(ok), "{ok}");
+        }
+        for bad in ["", "..", "a/b", "a\\b", "a b", "a:b", "é", &"x".repeat(65)] {
+            assert!(!valid_name(bad), "{bad}");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn blocked_hosts_become_one_escaped_rule_each() {
+        let json = super::adblock::rules_json();
+        let rule = r#"{"trigger":{"url-filter":"^[^:]+://+([^:/]+\\.)?doubleclick\\.net[:/]"},"action":{"type":"block"}}"#;
+        assert!(json.starts_with("[{") && json.ends_with("}]"));
+        assert!(json.contains(rule), "{json}");
+        assert!(!json.contains('#'), "comment lines must not become rules");
+    }
+}

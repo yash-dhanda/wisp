@@ -1,0 +1,100 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+  * { box-sizing: border-box; margin: 0; }
+  body { font: 13px system-ui, sans-serif; background: #111214; color: #d7d9dc; height: 100vh;
+         display: flex; flex-direction: column; padding: 8px; gap: 8px; user-select: none; }
+  input, button { font: inherit; color: #d7d9dc; background: #1c1e22; border: 1px solid #2c2f35;
+                  border-radius: 6px; padding: 5px 7px; min-width: 0; }
+  input { width: 100%; user-select: text; }
+  input:focus-visible, button:focus-visible { outline: 2px solid #6ea8fe; outline-offset: 1px; }
+  button { cursor: pointer; }
+  button:hover { background: #262930; }
+  nav { display: flex; gap: 4px; }
+  nav button { flex: 1; }
+  h1 { font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: #8b9098; }
+  ul { list-style: none; padding: 0; overflow-y: auto; flex: 1; display: flex; flex-direction: column; gap: 2px; }
+  li { display: flex; align-items: center; gap: 2px; border-radius: 6px; }
+  li.active { background: #23262c; }
+  li .name { flex: 1; text-align: left; border: 0; background: transparent; overflow: hidden;
+             text-overflow: ellipsis; white-space: nowrap; }
+  input::placeholder { color: #9499a1; }
+  li .name::before { content: "●"; margin-right: 6px; color: #6b7079; }
+  li.live .name::before { color: #4cc38a; }
+  li .act { border: 0; background: transparent; padding: 4px 5px; color: #8b9098; visibility: hidden; }
+  li:hover .act, li:focus-within .act { visibility: visible; }
+  li .act:hover { color: #fff; }
+  li .act.sure { color: #ff6b6b; visibility: visible; }
+  label { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: #9499a1; font-size: 12px; }
+  label input { width: 64px; }
+  #err { color: #ff6b6b; font-size: 12px; min-height: 1em; overflow-wrap: anywhere; }
+</style>
+
+<nav>
+  <button onclick="post('back')" aria-label="Back">←</button>
+  <button onclick="post('fwd')" aria-label="Forward">→</button>
+  <button onclick="post('reload')" aria-label="Reload">⟳</button>
+</nav>
+<form onsubmit="go(url.value); return false"><input id="url" placeholder="Search or enter address" aria-label="Address"></form>
+<h1 id="count">Profiles</h1>
+<ul id="list"></ul>
+<label>Max loaded at once <input id="max" type="number" min="1" onchange="post('max:' + this.value)"></label>
+<form onsubmit="add(); return false"><input id="fresh" placeholder="New profile name" aria-label="New profile name" maxlength="64"></form>
+<div id="err" role="alert"></div>
+
+<script>
+  const $ = id => document.getElementById(id);
+  const post = m => window.ipc.postMessage(m);
+  const el = (tag, props, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids); return n; };
+  const fail = msg => { $('err').textContent = msg; };
+  const okName = n => /^[A-Za-z0-9_-]{1,64}$/.test(n);
+
+  function go(v) {
+    v = v.trim();
+    if (!v) return;
+    if (!v.includes('://') && !v.startsWith('about:')) {
+      if (/\s/.test(v) || !(v.includes('.') || v.startsWith('localhost'))) v = 'https://duckduckgo.com/?q=' + encodeURIComponent(v);
+      else v = (v.startsWith('localhost') ? 'http://' : 'https://') + v;
+    }
+    post('go:' + v);
+  }
+
+  function add() {
+    const n = $('fresh').value.trim();
+    if (!okName(n)) return fail('Name: letters, digits, - and _ only');
+    $('fresh').value = ''; fail(''); post('open:' + n);
+  }
+
+  function rename(li, old) {
+    const box = el('input', { value: old, maxLength: 64 });
+    box.onkeydown = e => {
+      if (e.key === 'Escape') post('ready');
+      if (e.key !== 'Enter') return;
+      const n = box.value.trim();
+      if (!okName(n)) return fail('Name: letters, digits, - and _ only');
+      fail(''); post('ren:' + old + ':' + n);
+    };
+    li.replaceChildren(box); box.select();
+  }
+
+  // Called from Rust after every state change.
+  function render(all, live, active, address, max) {
+    if (document.activeElement !== $('max')) $('max').value = max;
+    $('count').textContent = `Profiles · ${live.length} live / ${all.length}`;
+    if (document.activeElement !== $('url')) $('url').value = address;
+    $('list').replaceChildren(...all.map(n => {
+      const li = el('li', { className: (live.includes(n) ? 'live ' : '') + (n === active ? 'active' : '') });
+      const del = el('button', { className: 'act', title: 'Delete profile and its data', textContent: '🗑' });
+      del.onclick = () => del.classList.contains('sure') ? post('del:' + n)
+        : (del.classList.add('sure'), del.textContent = 'sure?', setTimeout(() => post('ready'), 3000));
+      li.append(
+        el('button', { className: 'name', textContent: n, title: n, onclick: () => post('open:' + n) }),
+        el('button', { className: 'act', title: 'Rename', textContent: '✎', onclick: () => rename(li, n) }),
+        ...(live.includes(n) ? [el('button', { className: 'act', title: 'Unload (keeps data)', textContent: '⏻', onclick: () => post('close:' + n) })] : []),
+        del);
+      return li;
+    }));
+  }
+
+  post('ready');
+</script>

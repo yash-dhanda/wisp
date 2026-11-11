@@ -1,0 +1,13 @@
+[package]
+name = "wisp"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+tao = "0.37.2"
+wry = "0.57.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.18"
+# Same version wry links; only needed for the content-filter calls its bindings leave out.
+webkit2gtk-sys = { version = "=2.0.2", features = ["v2_24"] }
