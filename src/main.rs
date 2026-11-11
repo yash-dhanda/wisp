@@ -5,7 +5,8 @@
 use std::{
     collections::BTreeMap,
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 use tao::{
@@ -31,6 +32,8 @@ enum Msg {
     Ui(String),
     /// A profile finished loading a page.
     Loaded(String),
+    /// A profile's web process ended on its own: (profile, engine's reason).
+    Died(String, String),
 }
 
 /// Profile names double as folder names, so this is the path-traversal guard.
@@ -110,6 +113,8 @@ struct App {
     /// Cap on loaded profiles. Past it, the least recently shown one is unloaded (data kept).
     max_live: usize,
     tick: u64,
+    /// RAM bench run: media may autoplay (worst-case load) and every page is muted.
+    bench: bool,
 }
 
 impl App {
@@ -135,10 +140,12 @@ impl App {
             widget.set_size_request(SIDEBAR as i32, -1);
             host.hbox.set_child_packing(&widget, false, false, 0, gtk::PackType::Start);
         }
-        Ok(Self { host, proxy, root, ui, live: BTreeMap::new(), active: None, max_live, tick: 0 })
+        Ok(Self { host, proxy, root, ui, live: BTreeMap::new(), active: None, max_live, tick: 0, bench: false })
     }
 
     /// Every profile folder on disk, sorted.
+    // ponytail: re-reads the folder and resends every name on each update. Fine for thousands
+    // (measured: sidebar handles 20,000); cache the list if counts go far past that.
     fn names(&self) -> Vec<String> {
         let mut names: Vec<String> = fs::read_dir(&self.root)
             .into_iter()
@@ -169,7 +176,7 @@ impl App {
             let view = self.host.attach(
                 WebViewBuilder::new_with_web_context(&mut ctx)
                     .with_url(url)
-                    .with_autoplay(false)
+                    .with_autoplay(self.bench)
                     .with_bounds(self.host.rects().1)
                     .with_on_page_load_handler(move |event, _| {
                         if matches!(event, PageLoadEvent::Finished) {
@@ -178,6 +185,28 @@ impl App {
                     }),
             )?;
             adblock::apply(&view);
+            #[cfg(target_os = "linux")]
+            {
+                // wry does not surface this signal; without it a crashed profile is a blank page.
+                use gtk::glib::prelude::ObjectExt;
+                use wry::WebViewExtUnix;
+                let (proxy, owner) = (self.proxy.clone(), name.to_string());
+                view.webview().connect_local("web-process-terminated", false, move |args| {
+                    let reason = args
+                        .get(1)
+                        .and_then(gtk::glib::EnumValue::from_value)
+                        .map_or("unknown".to_string(), |(_, reason)| reason.nick().to_string());
+                    let _ = proxy.send_event(Msg::Died(owner.clone(), reason));
+                    None
+                });
+            }
+            #[cfg(target_os = "linux")]
+            if self.bench {
+                use gtk::glib::object::ObjectType;
+                use wry::WebViewExtUnix;
+                // SAFETY: the webview is alive; this only sets its muted flag.
+                unsafe { webkit2gtk_sys::webkit_web_view_set_is_muted(view.webview().as_ptr(), 1) };
+            }
             self.live.insert(name.to_string(), Profile { view, _ctx: ctx, used: 0 });
         }
         self.tick += 1;
@@ -292,7 +321,30 @@ impl App {
     }
 }
 
-/// `--bench <url> <count>`: open `count` fresh profiles on `url` one after another, then report RAM.
+/// The bench stops opening profiles once free RAM drops under this, so a max-load run
+/// cannot push the machine into swap.
+const BENCH_FLOOR_KB: u64 = 5 * 1024 * 1024;
+/// How long the loaded profiles run before RAM and CPU are read.
+const BENCH_SETTLE: Duration = Duration::from_secs(15);
+/// Read-only question put to each page at the end of a bench run.
+const VIDEO_PROBE: &str =
+    "(()=>{const v=document.querySelector('video');return !v?'none':v.paused?'paused':v.readyState>2?'playing':'loading'})()";
+
+fn dir_size(path: &Path) -> u64 {
+    fs::read_dir(path)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| match entry.metadata() {
+            Ok(meta) if meta.is_dir() => dir_size(&entry.path()),
+            Ok(meta) => meta.len(),
+            Err(_) => 0,
+        })
+        .sum()
+}
+
+/// `--bench <url> <count>`: open up to `count` fresh profiles on `url` one after another, let
+/// them run, then report RAM, CPU, video state and disk use. Stops early at the free-RAM floor.
 struct Bench {
     url: String,
     count: usize,
@@ -300,58 +352,123 @@ struct Bench {
     available_kb: u64,
     /// None until the sidebar is up; then the time by which the current step gives up waiting.
     deadline: Option<Instant>,
+    /// All profiles are open; no more will be.
     settling: bool,
+    settled_at: Instant,
+    cpu_ticks_at_settle: u64,
+    probed: bool,
+    /// Answers to `VIDEO_PROBE`, counted per answer.
+    video: Arc<Mutex<BTreeMap<String, u32>>>,
+    stopped_early: Option<String>,
+    /// Web processes that ended during the run: "profile: reason".
+    died: Vec<String>,
 }
 
 impl Bench {
+    fn new(url: &str, count: usize) -> Self {
+        Self {
+            url: url.to_string(),
+            count,
+            baseline_kb: 0,
+            available_kb: 0,
+            deadline: None,
+            settling: false,
+            settled_at: Instant::now(),
+            cpu_ticks_at_settle: 0,
+            probed: false,
+            video: Default::default(),
+            stopped_early: None,
+            died: Vec::new(),
+        }
+    }
+
     fn last_opened(app: &App) -> String {
         format!("bench-{:04}", app.live.len().saturating_sub(1))
     }
 
     /// Advance one step. Returns true when the report has been printed.
     fn step(&mut self, app: &mut App) -> bool {
-        if self.settling {
-            self.report(app.live.len());
+        if self.settling && self.probed {
+            self.report(app);
             return true;
+        }
+        if self.settling {
+            self.probed = true; // answers arrive on the main loop within the next few seconds
+            for profile in app.live.values() {
+                let tally = self.video.clone();
+                let _ = profile.view.evaluate_script_with_callback(VIDEO_PROBE, move |answer| {
+                    *tally.lock().unwrap().entry(answer.trim_matches('"').to_string()).or_default() += 1;
+                });
+            }
+            self.deadline = Some(Instant::now() + Duration::from_secs(3));
+            return false;
         }
         if self.deadline.is_none() {
             self.baseline_kb = mem::tree_pss_kb();
             self.available_kb = mem::available_kb();
         }
         let opened = app.live.len();
+        let free_kb = mem::available_kb();
+        if opened > 0 && opened < self.count && free_kb != 0 && free_kb < BENCH_FLOOR_KB {
+            self.stopped_early = Some(format!(
+                "free RAM fell to {} MB (floor is {} MB)",
+                free_kb / 1024,
+                BENCH_FLOOR_KB / 1024
+            ));
+            self.count = opened;
+        }
         if opened < self.count {
             if let Err(e) = app.open(&format!("bench-{opened:04}"), Some(&self.url)) {
-                eprintln!("profile {opened} failed to open: {e}");
+                self.stopped_early = Some(format!("profile {opened} failed to open: {e}"));
                 self.count = opened; // report on what did open
             }
             self.deadline = Some(Instant::now() + Duration::from_secs(30));
         } else {
-            self.settling = true; // let late scripts and media settle before measuring
-            self.deadline = Some(Instant::now() + Duration::from_secs(5));
+            self.settling = true;
+            self.settled_at = Instant::now();
+            self.cpu_ticks_at_settle = mem::tree_cpu_ticks();
+            self.deadline = Some(Instant::now() + BENCH_SETTLE);
         }
         false
     }
 
-    fn report(&self, opened: usize) {
+    fn report(&self, app: &App) {
+        let opened = app.live.len();
         let total = mem::tree_pss_kb();
         let per = total.saturating_sub(self.baseline_kb) / opened.max(1) as u64;
         println!("url                 {}", self.url);
         println!("profiles live       {opened}");
+        if let Some(why) = &self.stopped_early {
+            println!("stopped early       {why}");
+        }
         println!("baseline            {} MB  (shell + sidebar)", self.baseline_kb / 1024);
         println!("total               {} MB", total / 1024);
         println!("per profile         {} MB", per / 1024);
         for (name, (procs, kb)) in mem::tree_pss_by_name() {
             println!("  {:>5} MB  {procs:>3} x {name}", kb / 1024);
         }
-        if per > 0 {
-            println!(
-                "fits in free RAM    ~{}  ({} MB was available at start)",
-                self.available_kb / per,
-                self.available_kb / 1024
-            );
-        } else {
-            println!("RAM measurement is Linux-only for now");
+        if per == 0 {
+            println!("RAM and CPU measurement is Linux-only for now");
+            return;
         }
+        println!(
+            "fits in free RAM    ~{}  ({} MB was available at start)",
+            self.available_kb / per,
+            self.available_kb / 1024
+        );
+        // ponytail: assumes the usual 100 clock ticks per second; read sysconf if that ever differs.
+        let ticks = mem::tree_cpu_ticks().saturating_sub(self.cpu_ticks_at_settle);
+        let cores = ticks as f64 / 100.0 / self.settled_at.elapsed().as_secs_f64();
+        println!("cpu                 {cores:.1} cores busy with all of them loaded");
+        let video = self.video.lock().unwrap();
+        if video.keys().any(|state| state != "none") {
+            let states: Vec<String> = video.iter().map(|(state, n)| format!("{n} {state}")).collect();
+            println!("video               {}", states.join(", "));
+        }
+        if !self.died.is_empty() {
+            println!("web process ended   {} ({})", self.died.len(), self.died.join("; "));
+        }
+        println!("disk per profile    {} MB", dir_size(&app.root) / opened.max(1) as u64 / 1024 / 1024);
     }
 }
 
@@ -369,15 +486,19 @@ mod mem {
             .sum()
     }
 
-    /// Proportional RAM of this process plus every descendant (the engine's web and network
-    /// processes), grouped by process name. PSS counts shared pages once, so the sum is honest.
-    pub fn tree_pss_by_name() -> BTreeMap<String, (u32, u64)> {
+    /// Fields of `/proc/<pid>/stat` after the name: "pid (comm) state ppid ...". The name may
+    /// contain spaces, so split after the last ')'. Index 0 is `state`.
+    fn stat_fields(pid: u32) -> Option<Vec<String>> {
+        let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        Some(stat.rsplit_once(") ")?.1.split_whitespace().map(String::from).collect())
+    }
+
+    /// This process and every descendant: the engine's web and network processes.
+    fn tree() -> Vec<u32> {
         let mut parent = HashMap::new();
         for entry in fs::read_dir("/proc").into_iter().flatten().flatten() {
             let Some(pid) = entry.file_name().to_str().and_then(|s| s.parse::<u32>().ok()) else { continue };
-            let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) else { continue };
-            // "pid (comm) state ppid ..."; comm may contain spaces, so split after the last ')'.
-            let ppid = stat.rsplit_once(") ").and_then(|(_, rest)| rest.split_whitespace().nth(1)?.parse::<u32>().ok());
+            let ppid = stat_fields(pid).and_then(|f| f.get(1)?.parse::<u32>().ok());
             parent.insert(pid, ppid.unwrap_or(0));
         }
         let me = std::process::id();
@@ -390,8 +511,14 @@ mod mem {
             }
             false
         };
+        parent.keys().copied().filter(|&pid| mine(pid)).collect()
+    }
+
+    /// Proportional RAM of the whole tree, grouped by process name. PSS counts shared pages
+    /// once, so the sum is honest.
+    pub fn tree_pss_by_name() -> BTreeMap<String, (u32, u64)> {
         let mut by_name = BTreeMap::new();
-        for &pid in parent.keys().filter(|&&pid| mine(pid)) {
+        for pid in tree() {
             let Ok(rollup) = fs::read_to_string(format!("/proc/{pid}/smaps_rollup")) else { continue };
             let name = fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
             let slot: &mut (u32, u64) = by_name.entry(name.trim().to_string()).or_default();
@@ -403,6 +530,15 @@ mod mem {
 
     pub fn tree_pss_kb() -> u64 {
         tree_pss_by_name().values().map(|v| v.1).sum()
+    }
+
+    /// CPU time the whole tree has used so far, in clock ticks (user + system).
+    pub fn tree_cpu_ticks() -> u64 {
+        let ticks = |pid| {
+            let fields = stat_fields(pid)?;
+            Some(fields.get(11)?.parse::<u64>().ok()? + fields.get(12)?.parse::<u64>().ok()?)
+        };
+        tree().into_iter().filter_map(ticks).sum()
     }
 
     pub fn available_kb() -> u64 {
@@ -516,23 +652,27 @@ mod mem {
     pub fn tree_pss_kb() -> u64 {
         0
     }
+    pub fn tree_cpu_ticks() -> u64 {
+        0
+    }
     pub fn available_kb() -> u64 {
         0
     }
 }
 
 fn main() -> Res {
+    // NVIDIA's EGL library crashes WebKit's GStreamer GL video sink (SIGFPE in libnvidia-eglcore),
+    // which kills the page the moment a visible video starts. Without the GL sink video still
+    // plays, at some CPU cost. Other GPUs keep the fast path.
+    #[cfg(target_os = "linux")]
+    if Path::new("/proc/driver/nvidia").exists() && std::env::var_os("WEBKIT_GST_DISABLE_GL_SINK").is_none() {
+        // SAFETY: first statement of main, no other thread exists yet.
+        unsafe { std::env::set_var("WEBKIT_GST_DISABLE_GL_SINK", "1") };
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut bench = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         [] => None,
-        ["--bench", url, count] => Some(Bench {
-            url: url.to_string(),
-            count: count.parse().map_err(|_| "count must be a number")?,
-            baseline_kb: 0,
-            available_kb: 0,
-            deadline: None,
-            settling: false,
-        }),
+        ["--bench", url, count] => Some(Bench::new(url, count.parse().map_err(|_| "count must be a number")?)),
         _ => return Err("usage: wisp [--bench <url> <count>]".into()),
     };
     // Bench profiles are throwaway: keep them out of the real profile folder.
@@ -549,6 +689,7 @@ fn main() -> Res {
     let mut app = App::new(Host::new(window), event_loop.create_proxy(), root.clone())?;
     if bench.is_some() {
         app.max_live = usize::MAX; // the bench measures all of them loaded at once
+        app.bench = true;
     }
 
     event_loop.run(move |event, _, flow| {
@@ -567,6 +708,13 @@ fn main() -> Res {
                     done = b.step(&mut app);
                 }
             }
+            Event::UserEvent(Msg::Died(name, reason)) => match bench.as_mut() {
+                Some(b) => b.died.push(format!("{name}: {reason}")),
+                None => {
+                    app.close(&name); // back to asleep; its address is kept, a click wakes it
+                    app.sync(&format!("{name} stopped ({reason}) and was put to sleep. Click it to wake it."));
+                }
+            },
             Event::WindowEvent { event: WindowEvent::Resized(_), .. } => app.layout(),
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
                 if bench.is_none() {

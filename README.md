@@ -28,8 +28,17 @@ the live pool, address restore, per-profile cookies, ad blocking, rename and del
 
     cargo run --release -- --bench https://example.com 20
 
-Opens 20 throwaway profiles on that address, prints RAM per profile and per engine process,
-then deletes them. Linux only for now.
+Opens up to 20 throwaway profiles on that address, lets them run, then prints RAM per profile
+and per engine process, CPU in use, video state and disk per profile, and deletes them.
+Give a big count (say 500) to find the ceiling: it stops opening profiles once free RAM drops
+under 5 GB. In a bench run pages are muted and media may autoplay, so it measures the worst case.
+Linux only for now.
+
+## NVIDIA on Linux
+
+NVIDIA's driver crashes WebKit's GL video path, which kills a page as soon as a visible video
+starts. wisp sets `WEBKIT_GST_DISABLE_GL_SINK=1` by itself when that driver is loaded.
+If a page's engine process still dies, the profile is put back to sleep and the sidebar says so.
 
 ## Windows build
 

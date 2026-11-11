@@ -168,6 +168,7 @@
   // Last state pushed by Rust, plus what is being edited locally.
   let S = { all: [], live: [], active: '', address: '', max: 30 };
   let renaming = null, draft = '', confirming = null, drawn = null;
+  const MAX_ROWS = 300;
 
   function go(v) {
     v = v.trim();
@@ -274,11 +275,16 @@
     if (!S.all.includes(renaming)) renaming = null;
     if (!S.all.includes(confirming)) confirming = null;
 
+    // Only the first MAX_ROWS asleep profiles get a row: with thousands of profiles the find
+    // box is the way in, and a short list keeps every redraw instant.
     const { awake, asleep } = shown();
-    const group = (title, names, isAwake) => names.length ? [
-      el('h2', {}, title, el('span', { textContent: names.length })),
+    const group = (title, names, isAwake, total = names.length) => names.length ? [
+      el('h2', {}, title, el('span', { textContent: total })),
       el('ul', {}, ...names.map(n => row(n, isAwake)))] : [];
-    const parts = [...group('Awake', awake, true), ...group('Asleep', asleep, false)];
+    const parts = [...group('Awake', awake, true), ...group('Asleep', asleep.slice(0, MAX_ROWS), false, asleep.length)];
+    if (asleep.length > MAX_ROWS) {
+      parts.push(el('p', { className: 'hint', textContent: (asleep.length - MAX_ROWS) + ' more asleep. Type in the box above to find one.' }));
+    }
     if (raw && !S.all.includes(raw)) {
       parts.push(okName(raw)
         ? el('ul', {}, el('li', { className: 'create' }, el('button', { className: 'open', onclick: () => { $('find').value = ''; post('open:' + raw); draw(); } }, icon('plus'), el('span', { textContent: 'Create “' + raw + '”' }))))
