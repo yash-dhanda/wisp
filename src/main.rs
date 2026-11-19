@@ -821,11 +821,60 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// Event loop for the window test. GTK accepts any thread, so the test can run in parallel.
+    #[cfg(target_os = "linux")]
+    fn window_test_event_loop() -> tao::event_loop::EventLoop<super::Msg> {
+        use tao::platform::unix::EventLoopBuilderExtUnix;
+        tao::event_loop::EventLoopBuilder::<super::Msg>::with_user_event().with_any_thread(true).build()
+    }
+
+    /// Event loop for the window test. AppKit only works on the process's main thread; off it,
+    /// fail with the reason instead of tao's bare panic.
+    // ponytail: libtest (seen on Rust 1.100) runs each test on a thread of its own even with
+    // --test-threads=1, so under `cargo test` this assertion fails on macOS. A harness that calls
+    // the test body from `main` would host it.
+    #[cfg(target_os = "macos")]
+    fn window_test_event_loop() -> tao::event_loop::EventLoop<super::Msg> {
+        assert!(
+            objc2::MainThreadMarker::new().is_some(),
+            "AppKit windows need the process's main thread, but this test runs on thread {:?}. \
+             It needs --test-threads=1 and a test runner that keeps the test on the main thread.",
+            std::thread::current().name()
+        );
+        tao::event_loop::EventLoopBuilder::<super::Msg>::with_user_event().build()
+    }
+
+    /// Handle whatever the GTK loop has ready, then pause briefly.
+    #[cfg(target_os = "linux")]
+    fn pump() {
+        while gtk::events_pending() {
+            gtk::main_iteration_do(false);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        static kCFRunLoopDefaultMode: *const std::ffi::c_void;
+        fn CFRunLoopRunInMode(mode: *const std::ffi::c_void, seconds: f64, return_after_source_handled: u8) -> i32;
+    }
+
+    /// Run the main run loop for up to 5 ms: WebKit's replies and the main dispatch queue are
+    /// served there. tao's own loop never runs in the test.
+    #[cfg(target_os = "macos")]
+    fn pump() {
+        // SAFETY: called on the main thread (checked when the event loop was built) with
+        // CoreFoundation's own default-mode constant.
+        unsafe { CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.005, 1) };
+    }
+
     /// End-to-end check on real webviews against a local site. Covers the live pool, address
     /// restore, per-profile cookies (isolated and persistent), ad blocking, rename and delete.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
-    #[ignore = "opens a real window and needs a display: cargo test -- --ignored"]
+    #[ignore = "opens a real window. Linux (needs a display): cargo test --release -- --ignored. \
+                macOS (needs the main thread): cargo test --release -- --ignored --test-threads=1"]
     fn real_window_pool_restore_isolation_and_ad_block() {
         use super::*;
         use std::{
@@ -834,7 +883,6 @@ mod tests {
             sync::{Arc, Mutex},
             thread,
         };
-        use tao::platform::unix::EventLoopBuilderExtUnix;
 
         // Local site that records every path it is asked for. Each page reports the cookie it
         // arrived with, sets one, and embeds an image from a blocked and an allowed host.
@@ -874,19 +922,16 @@ mod tests {
 
         let root = std::env::temp_dir().join(format!("wisp-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
-        let event_loop = EventLoopBuilder::<Msg>::with_user_event().with_any_thread(true).build();
+        let event_loop = window_test_event_loop();
         let window = WindowBuilder::new().build(&event_loop).unwrap();
         let mut app = App::new(Host::new(window), event_loop.create_proxy(), root.clone()).unwrap();
 
-        // Run the GTK loop until `done` holds; panic with `what` after 15 s.
+        // Run the platform's main loop until `done` holds; panic with `what` after 15 s.
         let wait = |what: &str, done: &dyn Fn() -> bool| {
             let end = Instant::now() + Duration::from_secs(15);
             while !done() {
                 assert!(Instant::now() < end, "timed out waiting for {what}; server saw {:?}", seen.lock().unwrap());
-                while gtk::events_pending() {
-                    gtk::main_iteration_do(false);
-                }
-                thread::sleep(Duration::from_millis(5));
+                pump();
             }
         };
         let settle = |ms: u64| {
