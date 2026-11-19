@@ -11,3 +11,12 @@ wry = "0.57.2"
 gtk = "0.18"
 # Same version wry links; only needed for the content-filter and mute calls.
 webkit2gtk-sys = { version = "=2.0.2", features = ["v2_30"] }
+
+# All already in Cargo.lock through wry/tao: no new crates, only the features wisp calls.
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+block2 = "0.6"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSString", "NSArray", "NSError", "NSURL", "NSObject", "NSThread"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSMenu", "NSMenuItem", "NSResponder", "NSWindow", "NSView", "NSVisualEffectView", "NSColor", "NSEvent"] }
+objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "WKContentRuleList", "WKContentRuleListStore", "WKUserContentController"] }

@@ -27,6 +27,20 @@ const DEFAULT_MAX_LIVE: usize = 30;
 
 type Res<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod rules;
+#[cfg(target_os = "macos")]
+mod mac;
+#[cfg(target_os = "macos")]
+use mac::{adblock, mem};
+
+/// Logical px between the top of the window and the page view. On macOS the transparent title
+/// bar sits over the top of the window; the sidebar runs under it, the page may not.
+#[cfg(target_os = "macos")]
+const CONTENT_TOP: u32 = mac::window::TITLEBAR;
+#[cfg(not(target_os = "macos"))]
+const CONTENT_TOP: u32 = 0;
+
 enum Msg {
     /// Command from the sidebar page.
     Ui(String),
@@ -43,10 +57,14 @@ fn valid_name(s: &str) -> bool {
 }
 
 fn data_root() -> PathBuf {
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+    #[cfg(target_os = "macos")]
+    let base = home.join("Library/Application Support");
+    #[cfg(not(target_os = "macos"))]
     let base = ["LOCALAPPDATA", "XDG_DATA_HOME"]
         .iter()
         .find_map(|k| std::env::var_os(k).map(PathBuf::from))
-        .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/share"));
+        .unwrap_or_else(|| home.join(".local/share"));
     base.join("wisp").join("profiles")
 }
 
@@ -107,11 +125,11 @@ impl Host {
     /// (sidebar, content) rectangles. Only Windows/macOS use them; GTK ignores bounds in a Box.
     fn rects(&self) -> (Rect, Rect) {
         let size = self.window.inner_size().to_logical::<u32>(self.window.scale_factor());
-        let rect = |x: u32, w: u32| Rect {
-            position: LogicalPosition::new(x, 0).into(),
-            size: WrySize::new(w, size.height).into(),
+        let rect = |x: u32, y: u32, w: u32| Rect {
+            position: LogicalPosition::new(x, y).into(),
+            size: WrySize::new(w, size.height.saturating_sub(y)).into(),
         };
-        (rect(0, SIDEBAR), rect(SIDEBAR, size.width.saturating_sub(SIDEBAR)))
+        (rect(0, 0, SIDEBAR), rect(SIDEBAR, CONTENT_TOP, size.width.saturating_sub(SIDEBAR)))
     }
 }
 
@@ -145,9 +163,13 @@ impl App {
             .and_then(|s| s.trim().parse().ok())
             .unwrap_or(DEFAULT_MAX_LIVE);
         let ipc = proxy.clone();
+        let html = include_str!("ui.html");
+        // Lets the sidebar's stylesheet leave room for the traffic lights.
+        #[cfg(target_os = "macos")]
+        let html = html.replacen(r#"<html lang="en">"#, r#"<html lang="en" data-os="mac">"#, 1);
         let ui = host.attach(
             WebViewBuilder::new()
-                .with_html(include_str!("ui.html"))
+                .with_html(html)
                 .with_bounds(host.rects().0)
                 .with_ipc_handler(move |req| drop(ipc.send_event(Msg::Ui(req.into_body())))),
         )?;
@@ -207,9 +229,13 @@ impl App {
             let builder = {
                 use wry::WebViewBuilderExtDarwin;
                 let (proxy, owner) = (self.proxy.clone(), name.to_string());
-                builder.with_data_store_identifier(store_id(&dir)?).with_on_web_content_process_terminate_handler(
-                    move || drop(proxy.send_event(Msg::Died(owner.clone(), "crashed".to_string()))),
-                )
+                let builder = builder
+                    .with_back_forward_navigation_gestures(true)
+                    .with_data_store_identifier(store_id(&dir)?)
+                    .with_on_web_content_process_terminate_handler(move || {
+                        drop(proxy.send_event(Msg::Died(owner.clone(), "crashed".to_string())))
+                    });
+                if self.bench { builder.with_initialization_script(mac::MUTE_MEDIA) } else { builder }
             };
             let view = self.host.attach(builder)?;
             adblock::apply(&view);
@@ -328,6 +354,8 @@ impl App {
             "back" => drop(self.active_view().map(|v| v.evaluate_script("history.back()")).transpose()?),
             "fwd" => drop(self.active_view().map(|v| v.evaluate_script("history.forward()")).transpose()?),
             "reload" => drop(self.active_view().map(|v| v.reload()).transpose()?),
+            // The sidebar's top strip on macOS, under the traffic lights, moves the window.
+            "drag" => self.host.window.drag_window()?,
             _ => {} // "ready" and anything unknown: just re-render
         }
         Ok(())
@@ -478,11 +506,12 @@ impl Bench {
         println!("baseline            {} MB  (shell + sidebar)", self.baseline_kb / 1024);
         println!("total               {} MB", total / 1024);
         println!("per profile         {} MB", per / 1024);
+        println!("memory measure      {}", mem::METRIC);
         for (name, (procs, kb)) in mem::tree_pss_by_name() {
             println!("  {:>5} MB  {procs:>3} x {name}", kb / 1024);
         }
         if per == 0 {
-            println!("RAM and CPU measurement is Linux-only for now");
+            println!("RAM and CPU measurement is not available on this OS yet");
             return;
         }
         println!(
@@ -512,6 +541,8 @@ mod mem {
         collections::{BTreeMap, HashMap},
         fs,
     };
+
+    pub const METRIC: &str = "PSS (proportional set size)";
 
     fn field_kb(text: &str, key: &str) -> u64 {
         text.lines()
@@ -587,35 +618,14 @@ mod mem {
 mod adblock {
     use gtk::gio::ffi::GAsyncResult;
     use gtk::glib::{self, ffi::gpointer, gobject_ffi::GObject, object::ObjectType, translate::ToGlibPtr};
+    use crate::rules::rules_json;
     use std::{cell::Cell, ffi::CString, path::Path, ptr};
     use webkit2gtk_sys as wk;
-
-    // ponytail: ~70 hand-picked ad/tracker hosts, matched by host only. Swap in EasyList
-    // (adblock crate, content-blocking feature) when this list falls short.
-    const HOSTS: &str = include_str!("blocked_hosts.txt");
 
     thread_local! {
         /// Null until WebKit has compiled the rules, a few ms after start. A profile opened
         /// before that runs unfiltered until it is next loaded.
         static FILTER: Cell<*mut wk::WebKitUserContentFilter> = const { Cell::new(ptr::null_mut()) };
-    }
-
-    /// The window test serves its own pages, so it needs one blockable host it can reach.
-    const TEST_HOST: &str = if cfg!(test) { "localhost" } else { "" };
-
-    /// The host list as a WebKit content-blocker rule list (one "block" rule per host).
-    pub(crate) fn rules_json() -> String {
-        let rules: Vec<String> = HOSTS
-            .lines()
-            .chain(TEST_HOST.lines())
-            .map(str::trim)
-            .filter(|h| !h.is_empty() && !h.starts_with('#'))
-            .map(|h| {
-                let host = h.replace('.', r"\\.");
-                format!(r#"{{"trigger":{{"url-filter":"^[^:]+://+([^:/]+\\.)?{host}[:/]"}},"action":{{"type":"block"}}}}"#)
-            })
-            .collect();
-        format!("[{}]", rules.join(","))
     }
 
     pub fn init(store_dir: &Path) {
@@ -668,18 +678,19 @@ mod adblock {
     }
 }
 
-// ponytail: no ad blocking off Linux yet. On Windows hook WebView2's WebResourceRequested
-// with the same host list once there is a Windows machine to run it on.
-#[cfg(not(target_os = "linux"))]
+// ponytail: no ad blocking on Windows yet. Hook WebView2's WebResourceRequested with the same
+// host list once there is a Windows machine to run it on.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 mod adblock {
     pub fn init(_: &std::path::Path) {}
     pub fn apply(_: &wry::WebView) {}
 }
 
-// ponytail: no RAM numbers off Linux yet. Add a Windows job-object / process-tree
-// working-set sum when the Windows build lands.
-#[cfg(not(target_os = "linux"))]
+// ponytail: no RAM numbers on Windows yet. Add a job-object / process-tree working-set sum
+// when the Windows build lands.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 mod mem {
+    pub const METRIC: &str = "none";
     pub fn tree_pss_by_name() -> std::collections::BTreeMap<String, (u32, u64)> {
         Default::default()
     }
@@ -716,10 +727,14 @@ fn main() -> Res {
     };
 
     let event_loop = EventLoopBuilder::<Msg>::with_user_event().build();
-    let window = WindowBuilder::new()
-        .with_title("wisp")
-        .with_inner_size(LogicalSize::new(1280, 800))
-        .build(&event_loop)?;
+    #[cfg(target_os = "macos")]
+    mac::menu::install();
+    let builder = WindowBuilder::new().with_title("wisp").with_inner_size(LogicalSize::new(1280, 800));
+    #[cfg(target_os = "macos")]
+    let builder = mac::window::configure(builder);
+    let window = builder.build(&event_loop)?;
+    #[cfg(target_os = "macos")]
+    mac::window::after_build(&window);
     let mut app = App::new(Host::new(window), event_loop.create_proxy(), root.clone())?;
     if bench.is_some() {
         app.max_live = usize::MAX; // the bench measures all of them loaded at once
@@ -789,16 +804,6 @@ mod tests {
         for bad in ["", "..", "a/b", "a\\b", "a b", "a:b", "é", &"x".repeat(65)] {
             assert!(!valid_name(bad), "{bad}");
         }
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn blocked_hosts_become_one_escaped_rule_each() {
-        let json = super::adblock::rules_json();
-        let rule = r#"{"trigger":{"url-filter":"^[^:]+://+([^:/]+\\.)?doubleclick\\.net[:/]"},"action":{"type":"block"}}"#;
-        assert!(json.starts_with("[{") && json.ends_with("}]"));
-        assert!(json.contains(rule), "{json}");
-        assert!(!json.contains('#'), "comment lines must not become rules");
     }
 
     #[test]
