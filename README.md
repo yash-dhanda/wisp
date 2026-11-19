@@ -40,6 +40,17 @@ NVIDIA's driver crashes WebKit's GL video path, which kills a page as soon as a 
 starts. wisp sets `WEBKIT_GST_DISABLE_GL_SINK=1` by itself when that driver is loaded.
 If a page's engine process still dies, the profile is put back to sleep and the sidebar says so.
 
+## Work on another machine
+
+    git clone git@github.com:yash-dhanda/wisp.git
+    cd wisp && cargo run --release
+
+Needs Rust (https://rustup.rs). Linux also needs `webkit2gtk-4.1`; macOS and Windows need nothing else.
+Profiles stay on the machine that made them: they hold logins, so they are not in the repo.
+
+macOS: needs macOS 14 or newer (older systems cannot give each profile its own data).
+No ad blocking and no RAM numbers there yet.
+
 ## Windows build
 
 Push to GitHub: the `build` workflow uploads `wisp.exe` as an artifact.

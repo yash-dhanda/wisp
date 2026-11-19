@@ -33,6 +33,7 @@ enum Msg {
     /// A profile finished loading a page.
     Loaded(String),
     /// A profile's web process ended on its own: (profile, engine's reason).
+    #[cfg_attr(windows, allow(dead_code))] // WebView2 hookup comes with the Windows work
     Died(String, String),
 }
 
@@ -47,6 +48,24 @@ fn data_root() -> PathBuf {
         .find_map(|k| std::env::var_os(k).map(PathBuf::from))
         .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/share"));
     base.join("wisp").join("profiles")
+}
+
+/// A profile's macOS data-store id: 16 random bytes made once and kept in its folder, so a
+/// renamed profile keeps its logins.
+#[cfg(any(target_os = "macos", test))]
+fn store_id(dir: &Path) -> std::io::Result<[u8; 16]> {
+    use std::hash::{BuildHasher, Hasher, RandomState};
+    let file = dir.join("store_id");
+    if let Some(id) = fs::read(&file).ok().and_then(|bytes| <[u8; 16]>::try_from(bytes).ok()) {
+        return Ok(id);
+    }
+    // Each RandomState carries fresh random keys: unique ids without a dependency. Not a secret.
+    let random = || RandomState::new().build_hasher().finish().to_ne_bytes();
+    let mut id = [0u8; 16];
+    id[..8].copy_from_slice(&random());
+    id[8..].copy_from_slice(&random());
+    fs::write(&file, id)?;
+    Ok(id)
 }
 
 /// The window plus whatever the platform needs to host several webviews in it.
@@ -171,19 +190,28 @@ impl App {
             let last = fs::read_to_string(dir.join("last_url")).unwrap_or_default();
             let url = url.unwrap_or(if last.starts_with("http") { last.trim() } else { HOME });
             // One data folder per profile = separate cookies, storage and cache.
-            let mut ctx = WebContext::new(Some(dir));
+            let mut ctx = WebContext::new(Some(dir.clone()));
             let (proxy, owner) = (self.proxy.clone(), name.to_string());
-            let view = self.host.attach(
-                WebViewBuilder::new_with_web_context(&mut ctx)
-                    .with_url(url)
-                    .with_autoplay(self.bench)
-                    .with_bounds(self.host.rects().1)
-                    .with_on_page_load_handler(move |event, _| {
-                        if matches!(event, PageLoadEvent::Finished) {
-                            let _ = proxy.send_event(Msg::Loaded(owner.clone()));
-                        }
-                    }),
-            )?;
+            let builder = WebViewBuilder::new_with_web_context(&mut ctx)
+                .with_url(url)
+                .with_autoplay(self.bench)
+                .with_bounds(self.host.rects().1)
+                .with_on_page_load_handler(move |event, _| {
+                    if matches!(event, PageLoadEvent::Finished) {
+                        let _ = proxy.send_event(Msg::Loaded(owner.clone()));
+                    }
+                });
+            // macOS WebKit ignores the data folder, so isolation there comes from a data store
+            // of the profile's own (needs macOS 14 or newer).
+            #[cfg(target_os = "macos")]
+            let builder = {
+                use wry::WebViewBuilderExtDarwin;
+                let (proxy, owner) = (self.proxy.clone(), name.to_string());
+                builder.with_data_store_identifier(store_id(&dir)?).with_on_web_content_process_terminate_handler(
+                    move || drop(proxy.send_event(Msg::Died(owner.clone(), "crashed".to_string()))),
+                )
+            };
+            let view = self.host.attach(builder)?;
             adblock::apply(&view);
             #[cfg(target_os = "linux")]
             {
@@ -268,6 +296,12 @@ impl App {
             // while WebView2 still holds the folder. Retry after its process exits when that bites.
             "del" if valid_name(arg) => {
                 self.close(arg);
+                // On macOS the site data lives outside the folder; remove it as well.
+                #[cfg(target_os = "macos")]
+                if let Ok(id) = store_id(&self.root.join(arg)) {
+                    use wry::WebViewExtDarwin;
+                    WebView::remove_data_store(&id, |_| {});
+                }
                 fs::remove_dir_all(self.root.join(arg))?;
             }
             "ren" => {
@@ -765,6 +799,21 @@ mod tests {
         assert!(json.starts_with("[{") && json.ends_with("}]"));
         assert!(json.contains(rule), "{json}");
         assert!(!json.contains('#'), "comment lines must not become rules");
+    }
+
+    #[test]
+    fn store_id_is_kept_per_profile_and_survives_a_rename() {
+        use super::store_id;
+        let root = std::env::temp_dir().join(format!("wisp-store-id-{}", std::process::id()));
+        let (a, b, renamed) = (root.join("a"), root.join("b"), root.join("renamed"));
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        let id = store_id(&a).unwrap();
+        assert_eq!(store_id(&a).unwrap(), id, "same profile, same store");
+        assert_ne!(store_id(&b).unwrap(), id, "another profile, another store");
+        std::fs::rename(&a, &renamed).unwrap();
+        assert_eq!(store_id(&renamed).unwrap(), id, "rename keeps the store");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// End-to-end check on real webviews against a local site. Covers the live pool, address

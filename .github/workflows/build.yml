@@ -1,5 +1,12 @@
 name: build
-on: [push, workflow_dispatch]
+on:
+  push:
+  workflow_dispatch:
+    inputs:
+      mac:
+        description: Also build on macOS (uses 10x minutes on a private repo)
+        type: boolean
+        default: false
 jobs:
   windows:
     runs-on: windows-latest
@@ -10,3 +17,15 @@ jobs:
         with:
           name: wisp-windows
           path: target/release/wisp.exe
+  # Manual only: macOS minutes are expensive. Run it from the Actions tab with "mac" ticked.
+  macos:
+    if: github.event_name == 'workflow_dispatch' && inputs.mac
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo build --release --locked
+      - run: cargo test --release --locked
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wisp-macos
+          path: target/release/wisp
