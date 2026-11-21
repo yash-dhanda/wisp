@@ -3,7 +3,7 @@
 //! this file owns the window, the profile list and the RAM benchmark.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet, VecDeque},
     fs,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -151,9 +151,16 @@ impl Host {
 struct Profile {
     view: WebView, // declared first so it drops before its context
     _ctx: WebContext,
-    /// Value of `App::tick` when this profile was last shown; lowest = first to be unloaded.
+    /// Value of `App::tick` when this profile was last shown; lowest = first to be put to sleep.
     used: u64,
+    /// When it woke, until its first page finishes loading. Older than `App::LOAD_TIMEOUT`
+    /// counts as finished, so a page that never reports does not hold up the wake queue.
+    loading: Option<Instant>,
 }
+
+/// Data stores of deleted profiles still to remove (macOS): id -> (tries this run, last try).
+#[cfg(target_os = "macos")]
+type Forget = BTreeMap<[u8; 16], (u32, Option<Instant>)>;
 
 struct App {
     host: Host,
@@ -162,21 +169,51 @@ struct App {
     ui: WebView,
     live: BTreeMap<String, Profile>,
     active: Option<String>,
-    /// Cap on loaded profiles. Past it, the least recently shown one is unloaded (data kept).
+    /// Cap on awake profiles, 0 for none. Past it the pool puts the least recently shown one to
+    /// sleep (data kept).
     max_live: usize,
+    /// Free RAM to keep, in MB, 0 for none. Under it the pool puts profiles to sleep.
+    floor_mb: u64,
+    /// Profiles with a `pinned` / `lite` marker file in their folder. Read from disk once at
+    /// start and changed together with the markers, so `sync` and `evict` touch no files.
+    pinned: BTreeSet<String>,
+    lite: BTreeSet<String>,
+    /// Asleep profiles waiting to wake in the background, next first (see `pump`).
+    queue: VecDeque<String>,
+    /// Free RAM, wisp's own RAM and RAM per awake profile, in KiB; 0 means unknown. Measuring
+    /// scans every process, so `measure` runs every `MEASURE_EVERY` and after each page load,
+    /// and `estimate` keeps the numbers roughly right in between.
+    free_kb: u64,
+    wisp_kb: u64,
+    avg_kb: u64,
+    measured_at: Instant,
+    /// macOS keeps a profile's site data in a WebKit data store outside its folder, and WebKit
+    /// will not remove a store that a just-closed webview still holds. Deleted profiles' store
+    /// ids wait here, and in `<root>/.forget` in case wisp quits first, until the store is
+    /// gone. See `forget_stores`.
+    #[cfg(target_os = "macos")]
+    forget: Arc<Mutex<Forget>>,
     tick: u64,
     /// RAM bench run: media may autoplay (worst-case load) and every page is muted.
     bench: bool,
 }
 
 impl App {
+    /// Free RAM the pool keeps until the user picks another floor.
+    const DEFAULT_FLOOR_MB: u64 = 2048;
+    /// How often RAM is measured when nothing else happens.
+    const MEASURE_EVERY: Duration = Duration::from_secs(10);
+    /// A page still loading after this stops counting as loading.
+    const LOAD_TIMEOUT: Duration = Duration::from_secs(30);
+    /// Marker files in a profile's folder.
+    const PINNED: &str = "pinned";
+    const LITE: &str = "lite";
+
     fn new(host: Host, proxy: EventLoopProxy<Msg>, root: PathBuf) -> Res<Self> {
         fs::create_dir_all(&root)?;
         adblock::init(&root.join(".filters"));
-        let max_live = fs::read_to_string(root.join(".max_live"))
-            .ok()
-            .and_then(|s| s.trim().parse().ok())
-            .unwrap_or(DEFAULT_MAX_LIVE);
+        let max_live = Self::setting(&root, ".max_live").unwrap_or(DEFAULT_MAX_LIVE);
+        let floor_mb = Self::setting(&root, ".floor_mb").unwrap_or(Self::DEFAULT_FLOOR_MB);
         let ipc = proxy.clone();
         let html = include_str!("ui.html");
         // Lets the sidebar's stylesheet leave room for the traffic lights.
@@ -196,7 +233,47 @@ impl App {
             widget.set_size_request(SIDEBAR as i32, -1);
             host.hbox.set_child_packing(&widget, false, false, 0, gtk::PackType::Start);
         }
-        Ok(Self { host, proxy, root, ui, live: BTreeMap::new(), active: None, max_live, tick: 0, bench: false })
+        #[cfg(target_os = "macos")]
+        let forget = {
+            let ids = fs::read(root.join(".forget")).unwrap_or_default();
+            Arc::new(Mutex::new(ids.as_chunks::<16>().0.iter().map(|&id| (id, (0, None))).collect()))
+        };
+        let mut app = Self {
+            host,
+            proxy,
+            root,
+            ui,
+            live: BTreeMap::new(),
+            active: None,
+            max_live,
+            floor_mb,
+            pinned: BTreeSet::new(),
+            lite: BTreeSet::new(),
+            queue: VecDeque::new(),
+            free_kb: 0,
+            wisp_kb: 0,
+            avg_kb: 0,
+            measured_at: Instant::now(),
+            #[cfg(target_os = "macos")]
+            forget,
+            tick: 0,
+            bench: false,
+        };
+        for name in app.names() {
+            let dir = app.root.join(&name);
+            if dir.join(Self::PINNED).exists() {
+                app.pinned.insert(name.clone());
+            }
+            if dir.join(Self::LITE).exists() {
+                app.lite.insert(name);
+            }
+        }
+        Ok(app)
+    }
+
+    /// A number kept in a file under the profile root, if the file holds one.
+    fn setting<T: std::str::FromStr>(root: &Path, file: &str) -> Option<T> {
+        fs::read_to_string(root.join(file)).ok()?.trim().parse().ok()
     }
 
     /// Every profile folder on disk, sorted.
@@ -215,69 +292,90 @@ impl App {
         names
     }
 
-    /// Show `name`, loading it first if it is not live: at `url`, else where it was last, else
-    /// the home page. Creates the profile if new.
+    /// Show `name`, waking it first if it is asleep (see `load`). Creates the profile if new.
     fn open(&mut self, name: &str, url: Option<&str>) -> Res {
+        self.load(name, url)?;
+        self.queue.retain(|n| n != name);
+        self.show(name)?;
+        self.evict();
+        Ok(())
+    }
+
+    /// Wake `name` without showing it: its page loads hidden, at `url`, else where it was last,
+    /// else the home page. Creates the profile if new. Nothing to do if it is awake.
+    fn load(&mut self, name: &str, url: Option<&str>) -> Res {
         if !valid_name(name) {
             return Err("Names use letters, digits, - and _ only.".into());
         }
-        if !self.live.contains_key(name) {
-            let dir = self.root.join(name);
-            fs::create_dir_all(&dir)?;
-            let last = fs::read_to_string(dir.join("last_url")).unwrap_or_default();
-            let url = url.unwrap_or(if last.starts_with("http") { last.trim() } else { HOME });
-            // One data folder per profile = separate cookies, storage and cache.
-            let mut ctx = WebContext::new(Some(dir.clone()));
-            let (proxy, owner) = (self.proxy.clone(), name.to_string());
-            let builder = WebViewBuilder::new_with_web_context(&mut ctx)
-                .with_url(url)
-                .with_autoplay(self.bench)
-                .with_bounds(self.host.rects().1)
-                .with_on_page_load_handler(move |event, _| {
-                    if matches!(event, PageLoadEvent::Finished) {
-                        let _ = proxy.send_event(Msg::Loaded(owner.clone()));
-                    }
-                });
-            // macOS WebKit ignores the data folder, so isolation there comes from a data store
-            // of the profile's own (needs macOS 14 or newer).
-            #[cfg(target_os = "macos")]
-            let builder = {
-                use wry::WebViewBuilderExtDarwin;
-                let (proxy, owner) = (self.proxy.clone(), name.to_string());
-                let builder = builder
-                    .with_back_forward_navigation_gestures(true)
-                    .with_data_store_identifier(store_id(&dir)?)
-                    .with_on_web_content_process_terminate_handler(move || {
-                        drop(proxy.send_event(Msg::Died(owner.clone(), "crashed".to_string())))
-                    });
-                if self.bench { builder.with_initialization_script(mac::MUTE_MEDIA) } else { builder }
-            };
-            let view = self.host.attach(builder)?;
-            adblock::apply(&view);
-            #[cfg(target_os = "linux")]
-            {
-                // wry does not surface this signal; without it a crashed profile is a blank page.
-                use gtk::glib::prelude::ObjectExt;
-                use wry::WebViewExtUnix;
-                let (proxy, owner) = (self.proxy.clone(), name.to_string());
-                view.webview().connect_local("web-process-terminated", false, move |args| {
-                    let reason = args
-                        .get(1)
-                        .and_then(gtk::glib::EnumValue::from_value)
-                        .map_or("unknown".to_string(), |(_, reason)| reason.nick().to_string());
-                    let _ = proxy.send_event(Msg::Died(owner.clone(), reason));
-                    None
-                });
-            }
-            #[cfg(target_os = "linux")]
-            if self.bench {
-                use gtk::glib::object::ObjectType;
-                use wry::WebViewExtUnix;
-                // SAFETY: the webview is alive; this only sets its muted flag.
-                unsafe { webkit2gtk_sys::webkit_web_view_set_is_muted(view.webview().as_ptr(), 1) };
-            }
-            self.live.insert(name.to_string(), Profile { view, _ctx: ctx, used: 0 });
+        if self.live.contains_key(name) {
+            return Ok(());
         }
+        let dir = self.root.join(name);
+        fs::create_dir_all(&dir)?;
+        let last = fs::read_to_string(dir.join("last_url")).unwrap_or_default();
+        let url = url.unwrap_or(if last.starts_with("http") { last.trim() } else { HOME });
+        // One data folder per profile = separate cookies, storage and cache.
+        let mut ctx = WebContext::new(Some(dir.clone()));
+        let (proxy, owner) = (self.proxy.clone(), name.to_string());
+        let builder = WebViewBuilder::new_with_web_context(&mut ctx)
+            .with_url(url)
+            .with_visible(false)
+            .with_autoplay(self.bench)
+            .with_bounds(self.host.rects().1)
+            .with_on_page_load_handler(move |event, _| {
+                if matches!(event, PageLoadEvent::Finished) {
+                    let _ = proxy.send_event(Msg::Loaded(owner.clone()));
+                }
+            });
+        // macOS WebKit ignores the data folder, so isolation there comes from a data store
+        // of the profile's own (needs macOS 14 or newer).
+        #[cfg(target_os = "macos")]
+        let builder = {
+            use wry::WebViewBuilderExtDarwin;
+            let (proxy, owner) = (self.proxy.clone(), name.to_string());
+            let builder = builder
+                .with_back_forward_navigation_gestures(true)
+                .with_data_store_identifier(store_id(&dir)?)
+                .with_on_web_content_process_terminate_handler(move || {
+                    drop(proxy.send_event(Msg::Died(owner.clone(), "crashed".to_string())))
+                });
+            if self.bench { builder.with_initialization_script(mac::MUTE_MEDIA) } else { builder }
+        };
+        let view = self.host.attach(builder)?;
+        adblock::apply(&view);
+        if self.lite.contains(name) {
+            set_lite(&view, true);
+        }
+        #[cfg(target_os = "linux")]
+        {
+            // wry does not surface this signal; without it a crashed profile is a blank page.
+            use gtk::glib::prelude::ObjectExt;
+            use wry::WebViewExtUnix;
+            let (proxy, owner) = (self.proxy.clone(), name.to_string());
+            view.webview().connect_local("web-process-terminated", false, move |args| {
+                let reason = args
+                    .get(1)
+                    .and_then(gtk::glib::EnumValue::from_value)
+                    .map_or("unknown".to_string(), |(_, reason)| reason.nick().to_string());
+                let _ = proxy.send_event(Msg::Died(owner.clone(), reason));
+                None
+            });
+        }
+        #[cfg(target_os = "linux")]
+        if self.bench {
+            use gtk::glib::object::ObjectType;
+            use wry::WebViewExtUnix;
+            // SAFETY: the webview is alive; this only sets its muted flag.
+            unsafe { webkit2gtk_sys::webkit_web_view_set_is_muted(view.webview().as_ptr(), 1) };
+        }
+        quiet::hidden(&view);
+        self.live.insert(name.to_string(), Profile { view, _ctx: ctx, used: 0, loading: Some(Instant::now()) });
+        self.estimate(true);
+        Ok(())
+    }
+
+    /// Make the awake profile `name` the visible one.
+    fn show(&mut self, name: &str) -> Res {
         self.tick += 1;
         let tick = self.tick;
         for (n, p) in &mut self.live {
@@ -295,43 +393,269 @@ impl App {
             }
         }
         self.active = Some(name.to_string());
-        self.evict();
         Ok(())
     }
 
-    /// Unload a profile's page. Its data stays on disk, and so does the address it was on,
-    /// so opening it again lands on the same page.
+    /// Put a profile to sleep, or stop it from waking if it is queued. Its data stays on disk,
+    /// and so does the address it was on, so waking it again lands on the same page.
     fn close(&mut self, name: &str) {
+        self.queue.retain(|n| n != name);
         if let Some(p) = self.live.remove(name) {
-            if let Ok(url) = p.view.url() {
+            // Only web addresses: a page that has not got far enough to have one keeps the last.
+            if let Some(url) = p.view.url().ok().filter(|u| u.starts_with("http")) {
                 let _ = fs::write(self.root.join(name).join("last_url"), url);
             }
             drop(p); // the webview goes first, then its cache
             quiet::trim(&self.root.join(name));
+            self.estimate(false);
         }
         if self.active.as_deref() == Some(name) {
             self.active = None;
         }
     }
 
-    /// Put profiles to sleep as the pool decides (least recently shown first).
-    fn evict(&mut self) {
-        let awake: Vec<pool::Awake> =
-            self.live.iter().map(|(n, p)| pool::Awake { name: n, used: p.used, pinned: false }).collect();
-        let limits = pool::Limits { max_live: self.max_live, floor_kb: 0, free_kb: 0, avg_kb: 0 };
-        for name in pool::to_sleep(&awake, self.active.as_deref(), &limits) {
-            self.close(&name);
+    /// What the pool works within, from the settings and the last RAM numbers.
+    fn limits(&self) -> pool::Limits {
+        pool::Limits {
+            max_live: self.max_live,
+            floor_kb: self.floor_mb.saturating_mul(1024),
+            free_kb: self.free_kb,
+            avg_kb: self.avg_kb,
         }
     }
 
+    /// Put profiles to sleep as the pool decides. Returns how many.
+    fn evict(&mut self) -> usize {
+        let awake: Vec<pool::Awake> = self
+            .live
+            .iter()
+            .map(|(name, p)| pool::Awake { name, used: p.used, pinned: self.pinned.contains(name) })
+            .collect();
+        let asleep = pool::to_sleep(&awake, self.active.as_deref(), &self.limits());
+        for name in &asleep {
+            self.close(name);
+        }
+        asleep.len()
+    }
+
+    /// Put every awake profile to sleep except the visible one and pinned ones; queued
+    /// profiles that are not pinned stay asleep too.
+    fn sleep_all(&mut self) {
+        let asleep: Vec<String> = self
+            .live
+            .keys()
+            .filter(|n| self.active.as_ref() != Some(*n) && !self.pinned.contains(*n))
+            .cloned()
+            .collect();
+        for name in &asleep {
+            self.close(name);
+        }
+        self.queue.retain(|n| self.pinned.contains(n));
+    }
+
     fn close_all(&mut self) {
+        self.queue.clear();
         for name in self.live.keys().cloned().collect::<Vec<_>>() {
             self.close(&name);
         }
     }
 
+    /// Wake what was awake when wisp last closed, pinned profiles first, in `pool::wake_order`.
+    /// The first is shown; the rest wake in the background through the queue. Normal runs
+    /// only, once, right after `new`.
+    fn restore(&mut self) -> Res {
+        self.measure();
+        let last: Vec<String> = fs::read_to_string(self.root.join(".awake"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::trim)
+            .filter(|name| valid_name(name) && self.root.join(name).is_dir())
+            .map(String::from)
+            .collect();
+        // Pinned ones most recently used first too, so if the profile in front last time was
+        // pinned it is the one shown.
+        let mut pinned: Vec<String> = self.pinned.iter().cloned().collect();
+        pinned.sort_by_key(|name| last.iter().position(|l| l == name).unwrap_or(usize::MAX));
+        let order = pool::wake_order(&last, &pinned);
+        // Every profile shown from here on ranks above every profile woken from the queue.
+        self.tick = self.tick.max(order.len() as u64);
+        let mut order = order.into_iter();
+        let shown = order.next().map_or(Ok(()), |first| self.open(&first, None));
+        self.queue.extend(order);
+        let woken = self.pump();
+        shown.and(woken)
+    }
+
+    /// Write `.awake` for the next `restore`: awake profiles, most recently shown first, then
+    /// any still waiting to wake.
+    fn save_awake(&self) {
+        let mut awake: Vec<(&String, u64)> = self.live.iter().map(|(n, p)| (n, p.used)).collect();
+        awake.sort_by_key(|&(_, used)| std::cmp::Reverse(used));
+        let names: Vec<&str> = awake
+            .into_iter()
+            .map(|(n, _)| n.as_str())
+            .chain(self.queue.iter().filter(|n| !self.live.contains_key(*n)).map(String::as_str))
+            .collect();
+        let _ = fs::write(self.root.join(".awake"), names.join("\n"));
+    }
+
+    /// Wake queued profiles in the background: at most `pool::MAX_LOADING` loading at once, and
+    /// only while the pool has room. Once nothing is loading and there is still no room, the
+    /// rest of the queue stays asleep, so a profile never wakes long after the user's last
+    /// action.
+    fn pump(&mut self) -> Res {
+        loop {
+            let loading = self.loading().count();
+            let room = pool::can_wake(&self.limits(), self.live.len());
+            if !room && loading == 0 {
+                self.queue.clear();
+            }
+            if !room || loading >= pool::MAX_LOADING {
+                return Ok(());
+            }
+            let Some(name) = self.queue.pop_front() else { return Ok(()) };
+            if self.live.contains_key(&name) || !self.root.join(&name).is_dir() {
+                continue; // woken by hand meanwhile, or deleted
+            }
+            self.load(&name, None)?;
+            if let Some(p) = self.live.get_mut(&name) {
+                // Never shown this session: ranks below every profile that was (see `restore`),
+                // and earlier in the queue ranks above later.
+                p.used = self.queue.len() as u64 + 1;
+            }
+        }
+    }
+
+    /// Profiles whose first page is still loading.
+    fn loading(&self) -> impl Iterator<Item = &String> {
+        self.live
+            .iter()
+            .filter(|(_, p)| p.loading.is_some_and(|t| t.elapsed() < Self::LOAD_TIMEOUT))
+            .map(|(name, _)| name)
+    }
+
+    /// A page finished loading: RAM grew, so measure and let the pool act.
+    fn loaded(&mut self, name: &str) -> Res {
+        if let Some(p) = self.live.get_mut(name) {
+            p.loading = None;
+        }
+        self.refresh()
+    }
+
+    /// Measure RAM, then put profiles to sleep if the pool says so, else wake queued ones it
+    /// has room for. Never both at once, so the pool does not wake one only to sleep another.
+    fn refresh(&mut self) -> Res {
+        #[cfg(target_os = "macos")]
+        self.forget_stores();
+        self.measure();
+        if self.evict() > 0 {
+            return Ok(());
+        }
+        self.pump()
+    }
+
+    /// When `refresh` should next run: the next measurement, or earlier if a load times out.
+    fn due(&self) -> Instant {
+        let now = Instant::now();
+        self.live
+            .values()
+            .filter_map(|p| Some(p.loading? + Self::LOAD_TIMEOUT))
+            .filter(|&end| end > now)
+            .fold(self.measured_at + Self::MEASURE_EVERY, Instant::min)
+    }
+
+    /// Read free RAM and wisp's own RAM. Scans every process, so not on every update.
+    fn measure(&mut self) {
+        self.free_kb = mem::available_kb();
+        self.wisp_kb = mem::tree_pss_kb();
+        self.avg_kb = match self.live.len() {
+            0 => 0,
+            n => self.wisp_kb / n as u64,
+        };
+        self.measured_at = Instant::now();
+    }
+
+    /// Until the next measurement, count one profile's average RAM as taken (`woke`) or given
+    /// back, so decisions in between do not act twice on the same shortfall.
+    fn estimate(&mut self, woke: bool) {
+        if self.free_kb == 0 || self.avg_kb == 0 {
+            return;
+        }
+        if woke {
+            self.free_kb = self.free_kb.saturating_sub(self.avg_kb).max(1); // 0 would read as unknown
+            self.wisp_kb += self.avg_kb;
+        } else {
+            self.free_kb += self.avg_kb;
+            self.wisp_kb = self.wisp_kb.saturating_sub(self.avg_kb);
+        }
+    }
+
+    /// Ask WebKit to remove the data stores of deleted profiles: right after a delete, then
+    /// from `refresh` at most every 5 s, 10 tries per run. One that is gone leaves the list;
+    /// one still there after that is tried again next run.
+    #[cfg(target_os = "macos")]
+    fn forget_stores(&self) {
+        use wry::WebViewExtDarwin;
+        let due: Vec<[u8; 16]> = {
+            let mut pending = self.forget.lock().unwrap();
+            pending
+                .iter_mut()
+                .filter(|(_, (tries, last))| *tries < 10 && last.is_none_or(|t| t.elapsed() >= Duration::from_secs(5)))
+                .map(|(id, (tries, last))| {
+                    *tries += 1;
+                    *last = Some(Instant::now());
+                    *id
+                })
+                .collect()
+        }; // unlocked before asking, in case an answer comes straight back
+        for id in due {
+            let (pending, file) = (self.forget.clone(), self.root.join(".forget"));
+            // The answer comes on the main thread. Any error means "not now": WebKit reports
+            // a store still in use the same way as any other failure.
+            WebView::remove_data_store(&id, move |done| {
+                if done.is_ok() {
+                    let mut pending = pending.lock().unwrap();
+                    pending.remove(&id);
+                    Self::save_forget(&file, &pending);
+                }
+            });
+        }
+    }
+
+    /// Write the ids waiting in `forget` to `file`, 16 bytes each; no file when none wait.
+    #[cfg(target_os = "macos")]
+    fn save_forget(file: &Path, pending: &Forget) {
+        let _ = if pending.is_empty() {
+            fs::remove_file(file)
+        } else {
+            fs::write(file, pending.keys().flatten().copied().collect::<Vec<u8>>())
+        };
+    }
+
     fn active_view(&self) -> Option<&WebView> {
         self.live.get(self.active.as_deref()?).map(|p| &p.view)
+    }
+
+    /// Turn a profile's marker file `flag` on or off, and its set to match.
+    fn mark(&mut self, name: &str, flag: &str, on: bool) -> Res {
+        let dir = self.root.join(name);
+        if !valid_name(name) || !dir.is_dir() {
+            return Err(format!("There is no profile named {name}.").into());
+        }
+        if on {
+            fs::write(dir.join(flag), "")?;
+        } else if let Err(e) = fs::remove_file(dir.join(flag))
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(e.into());
+        }
+        let set = if flag == Self::PINNED { &mut self.pinned } else { &mut self.lite };
+        if on {
+            set.insert(name.to_string());
+        } else {
+            set.remove(name);
+        }
+        Ok(())
     }
 
     fn on_ui(&mut self, msg: &str) -> Res {
@@ -343,13 +667,20 @@ impl App {
             // while WebView2 still holds the folder. Retry after its process exits when that bites.
             "del" if valid_name(arg) => {
                 self.close(arg);
-                // On macOS the site data lives outside the folder; remove it as well.
+                let dir = self.root.join(arg);
+                // On macOS the site data lives outside the folder; remove it as well, once
+                // WebKit lets go of it. Its id is saved first, since the folder goes now.
                 #[cfg(target_os = "macos")]
-                if let Ok(id) = store_id(&self.root.join(arg)) {
-                    use wry::WebViewExtDarwin;
-                    WebView::remove_data_store(&id, |_| {});
+                if let Some(id) = fs::read(dir.join("store_id")).ok().and_then(|id| <[u8; 16]>::try_from(id).ok()) {
+                    let mut pending = self.forget.lock().unwrap();
+                    pending.insert(id, (0, None));
+                    Self::save_forget(&self.root.join(".forget"), &pending);
                 }
-                fs::remove_dir_all(self.root.join(arg))?;
+                #[cfg(target_os = "macos")]
+                self.forget_stores();
+                fs::remove_dir_all(&dir)?;
+                self.pinned.remove(arg);
+                self.lite.remove(arg);
             }
             "ren" => {
                 let (old, new) = arg.split_once(':').ok_or("bad rename")?;
@@ -362,13 +693,38 @@ impl App {
                 let reopen = self.active.as_deref() == Some(old);
                 self.close(old);
                 fs::rename(self.root.join(old), self.root.join(new))?;
+                // The marker files moved with the folder.
+                for set in [&mut self.pinned, &mut self.lite] {
+                    if set.remove(old) {
+                        set.insert(new.to_string());
+                    }
+                }
                 if reopen {
                     self.open(new, None)?;
                 }
             }
+            "pin" => self.mark(arg, Self::PINNED, true)?,
+            "unpin" => {
+                self.mark(arg, Self::PINNED, false)?;
+                self.evict();
+            }
+            "lite" | "unlite" => {
+                let on = cmd == "lite";
+                self.mark(arg, Self::LITE, on)?;
+                if let Some(p) = self.live.get(arg) {
+                    set_lite(&p.view, on);
+                    p.view.reload()?; // the rule list applies from the next load
+                }
+            }
+            "sleepall" => self.sleep_all(),
             "max" => {
-                self.max_live = arg.parse::<usize>().map_err(|_| "The limit must be a whole number, 1 or more.")?.max(1);
+                self.max_live = arg.parse().map_err(|_| "The limit must be a whole number, or 0 for no limit.")?;
                 fs::write(self.root.join(".max_live"), self.max_live.to_string())?;
+                self.evict();
+            }
+            "floor" => {
+                self.floor_mb = arg.parse().map_err(|_| "The free RAM floor must be a whole number of MB, or 0 for none.")?;
+                fs::write(self.root.join(".floor_mb"), self.floor_mb.to_string())?;
                 self.evict();
             }
             "go" => drop(self.active_view().map(|v| v.load_url(arg)).transpose()?),
@@ -382,12 +738,22 @@ impl App {
         Ok(())
     }
 
-    /// Push current state to the sidebar. Rust's `{:?}` string escaping is valid JS string syntax.
+    /// Push current state to the sidebar. Rust's `{:?}` string escaping is valid JS string
+    /// syntax, and a `Vec`'s is a valid JS array. Uses the cached RAM numbers: no measuring here.
     fn sync(&self, error: &str) {
         let live: Vec<&String> = self.live.keys().collect();
         let url = self.active_view().and_then(|v| v.url().ok()).unwrap_or_default();
+        let pinned: Vec<&String> = self.pinned.iter().collect();
+        let lite: Vec<&String> = self.lite.iter().collect();
+        let loading: Vec<&String> = self.loading().collect();
+        let extra = format!(
+            "{{pinned:{pinned:?},lite:{lite:?},loading:{loading:?},wispMB:{},freeMB:{},floorMB:{}}}",
+            self.wisp_kb / 1024,
+            self.free_kb / 1024,
+            self.floor_mb
+        );
         let js = format!(
-            "render({:?},{live:?},{:?},{url:?},{});fail({error:?})",
+            "render({:?},{live:?},{:?},{url:?},{},{extra});fail({error:?})",
             self.names(),
             self.active.as_deref().unwrap_or(""),
             self.max_live
@@ -758,8 +1124,12 @@ fn main() -> Res {
     mac::window::after_build(&window);
     let mut app = App::new(Host::new(window), event_loop.create_proxy(), root.clone())?;
     if bench.is_some() {
-        app.max_live = usize::MAX; // the bench measures all of them loaded at once
+        // The bench measures all of them loaded at once: no cap and no RAM floor.
+        app.max_live = 0;
+        app.floor_mb = 0;
         app.bench = true;
+    } else if let Err(e) = app.restore() {
+        eprintln!("wisp: could not wake every profile from last time: {e}");
     }
 
     event_loop.run(move |event, _, flow| {
@@ -773,7 +1143,8 @@ fn main() -> Res {
                 }
             }
             Event::UserEvent(Msg::Loaded(name)) => {
-                app.sync("");
+                let error = app.loaded(&name).err().map(|e| e.to_string()).unwrap_or_default();
+                app.sync(&error);
                 if let Some(b) = bench.as_mut().filter(|b| !b.settling && name == Bench::last_opened(&app)) {
                     done = b.step(&mut app);
                 }
@@ -788,7 +1159,8 @@ fn main() -> Res {
             Event::WindowEvent { event: WindowEvent::Resized(_), .. } => app.layout(),
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
                 if bench.is_none() {
-                    app.close_all(); // remember each profile's address for next start
+                    app.save_awake(); // which profiles to wake next start
+                    app.close_all(); // and each profile's address
                 }
                 *flow = ControlFlow::Exit;
             }
@@ -797,7 +1169,13 @@ fn main() -> Res {
         if *flow == ControlFlow::Exit {
             return;
         }
-        *flow = ControlFlow::Wait;
+        // Every 10 s, and when a background load times out: measure RAM, let the pool put
+        // profiles to sleep or wake queued ones, and update the sidebar's gauge.
+        if Instant::now() >= app.due() {
+            let error = app.refresh().err().map(|e| e.to_string()).unwrap_or_default();
+            app.sync(&error);
+        }
+        let mut until = app.due();
         if let Some(b) = bench.as_mut() {
             if b.deadline.is_some_and(|d| Instant::now() >= d) {
                 done = b.step(&mut app); // page never reported "finished": move on anyway
@@ -806,10 +1184,13 @@ fn main() -> Res {
                 app.live.clear();
                 let _ = fs::remove_dir_all(&root);
                 *flow = ControlFlow::Exit;
-            } else if let Some(d) = b.deadline {
-                *flow = ControlFlow::WaitUntil(d);
+                return;
+            }
+            if let Some(d) = b.deadline {
+                until = until.min(d);
             }
         }
+        *flow = ControlFlow::WaitUntil(until);
     });
 }
 
