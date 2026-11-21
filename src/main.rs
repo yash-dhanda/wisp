@@ -540,6 +540,11 @@ impl App {
     fn loaded(&mut self, name: &str) -> Res {
         if let Some(p) = self.live.get_mut(name) {
             p.loading = None;
+            // Each finished navigation is a fresh page without the pause and its listener, so a
+            // profile that loads or navigates while hidden is quieted again here.
+            if self.active.as_deref() != Some(name) {
+                quiet::hidden(&p.view);
+            }
         }
         self.refresh()
     }
