@@ -778,7 +778,11 @@ impl App {
 }
 
 /// The bench stops opening profiles once free RAM drops under this, so a max-load run
-/// cannot push the machine into swap.
+/// cannot push the machine into swap. macOS counts free RAM as free + inactive + purgeable
+/// and a 16 GB Mac often shows under 5 GB of that, so there it matches the pool's default floor.
+#[cfg(target_os = "macos")]
+const BENCH_FLOOR_KB: u64 = 2 * 1024 * 1024;
+#[cfg(not(target_os = "macos"))]
 const BENCH_FLOOR_KB: u64 = 5 * 1024 * 1024;
 /// How long the loaded profiles run before RAM and CPU are read.
 const BENCH_SETTLE: Duration = Duration::from_secs(15);
