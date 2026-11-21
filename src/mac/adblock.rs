@@ -57,3 +57,8 @@ pub fn apply(view: &wry::WebView) {
         }
     });
 }
+
+/// Turn lite mode on or off for one profile's webview: a second rule list that blocks images,
+/// media, web fonts and third-party scripts. Takes effect from the next page load.
+/// STUB: the lite task fills this in. Keep this signature.
+pub fn set_lite(_view: &wry::WebView, _on: bool) {}

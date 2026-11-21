@@ -3,6 +3,7 @@
 pub mod adblock;
 pub mod mem;
 pub mod menu;
+pub mod quiet;
 pub mod window;
 
 /// Injected into every page of a `--bench` run: WebKit on macOS has no public mute switch, so

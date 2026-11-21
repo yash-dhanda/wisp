@@ -32,7 +32,22 @@ mod rules;
 #[cfg(target_os = "macos")]
 mod mac;
 #[cfg(target_os = "macos")]
-use mac::{adblock, mem};
+use mac::{adblock, mem, quiet};
+mod pool;
+
+/// Lite mode per profile (a second rule list). macOS only for now.
+#[cfg(target_os = "macos")]
+use mac::adblock::set_lite;
+#[cfg(not(target_os = "macos"))]
+fn set_lite(_: &WebView, _: bool) {}
+
+/// Hidden profiles stop media; sleeping ones give back their disk cache. macOS only for now.
+#[cfg(not(target_os = "macos"))]
+mod quiet {
+    pub fn hidden(_: &wry::WebView) {}
+    pub fn shown(_: &wry::WebView) {}
+    pub fn trim(_: &std::path::Path) {}
+}
 
 /// Logical px between the top of the window and the page view. On macOS the transparent title
 /// bar sits over the top of the window; the sidebar runs under it, the page may not.
@@ -271,6 +286,14 @@ impl App {
                 p.used = tick;
             }
         }
+        if self.active.as_deref() != Some(name) {
+            if let Some(prev) = self.active_view() {
+                quiet::hidden(prev);
+            }
+            if let Some(p) = self.live.get(name) {
+                quiet::shown(&p.view);
+            }
+        }
         self.active = Some(name.to_string());
         self.evict();
         Ok(())
@@ -283,23 +306,21 @@ impl App {
             if let Ok(url) = p.view.url() {
                 let _ = fs::write(self.root.join(name).join("last_url"), url);
             }
+            drop(p); // the webview goes first, then its cache
+            quiet::trim(&self.root.join(name));
         }
         if self.active.as_deref() == Some(name) {
             self.active = None;
         }
     }
 
-    /// Unload least recently shown background profiles until the live count is within the cap.
+    /// Put profiles to sleep as the pool decides (least recently shown first).
     fn evict(&mut self) {
-        while self.live.len() > self.max_live.max(1) {
-            let oldest = self
-                .live
-                .iter()
-                .filter(|(n, _)| Some(n.as_str()) != self.active.as_deref())
-                .min_by_key(|(_, p)| p.used)
-                .map(|(n, _)| n.clone());
-            let Some(oldest) = oldest else { break };
-            self.close(&oldest);
+        let awake: Vec<pool::Awake> =
+            self.live.iter().map(|(n, p)| pool::Awake { name: n, used: p.used, pinned: false }).collect();
+        let limits = pool::Limits { max_live: self.max_live, floor_kb: 0, free_kb: 0, avg_kb: 0 };
+        for name in pool::to_sleep(&awake, self.active.as_deref(), &limits) {
+            self.close(&name);
         }
     }
 
