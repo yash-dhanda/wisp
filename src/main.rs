@@ -34,6 +34,8 @@ mod mac;
 #[cfg(target_os = "macos")]
 use mac::{adblock, mem, quiet};
 mod pool;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod selftest;
 
 /// Lite mode per profile (a second rule list). macOS only for now.
 #[cfg(target_os = "macos")]
@@ -739,7 +741,17 @@ fn main() -> Res {
     let mut bench = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         [] => None,
         ["--bench", url, count] => Some(Bench::new(url, count.parse().map_err(|_| "count must be a number")?)),
-        _ => return Err("usage: wisp [--bench <url> <count>]".into()),
+        // Runs here rather than under `cargo test`: AppKit needs the main thread, which libtest
+        // never gives a test.
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        ["--selftest"] => {
+            if let Err(failed) = selftest::run() {
+                println!("FAIL {failed}");
+                std::process::exit(1);
+            }
+            return Ok(());
+        }
+        _ => return Err("usage: wisp [--bench <url> <count> | --selftest]".into()),
     };
     // Bench profiles are throwaway: keep them out of the real profile folder.
     let root = match bench {
@@ -842,161 +854,15 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// Event loop for the window test. GTK accepts any thread, so the test can run in parallel.
+    /// The real-window checks of `wisp --selftest`. GTK takes any thread, so libtest can host
+    /// them on Linux; on macOS they run from `main()` only (see `selftest`).
     #[cfg(target_os = "linux")]
-    fn window_test_event_loop() -> tao::event_loop::EventLoop<super::Msg> {
-        use tao::platform::unix::EventLoopBuilderExtUnix;
-        tao::event_loop::EventLoopBuilder::<super::Msg>::with_user_event().with_any_thread(true).build()
-    }
-
-    /// Event loop for the window test. AppKit only works on the process's main thread; off it,
-    /// fail with the reason instead of tao's bare panic.
-    // ponytail: libtest (seen on Rust 1.100) runs each test on a thread of its own even with
-    // --test-threads=1, so under `cargo test` this assertion fails on macOS. A harness that calls
-    // the test body from `main` would host it.
-    #[cfg(target_os = "macos")]
-    fn window_test_event_loop() -> tao::event_loop::EventLoop<super::Msg> {
-        assert!(
-            objc2::MainThreadMarker::new().is_some(),
-            "AppKit windows need the process's main thread, but this test runs on thread {:?}. \
-             It needs --test-threads=1 and a test runner that keeps the test on the main thread.",
-            std::thread::current().name()
-        );
-        tao::event_loop::EventLoopBuilder::<super::Msg>::with_user_event().build()
-    }
-
-    /// Handle whatever the GTK loop has ready, then pause briefly.
-    #[cfg(target_os = "linux")]
-    fn pump() {
-        while gtk::events_pending() {
-            gtk::main_iteration_do(false);
-        }
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
-
-    #[cfg(target_os = "macos")]
-    #[link(name = "CoreFoundation", kind = "framework")]
-    unsafe extern "C" {
-        static kCFRunLoopDefaultMode: *const std::ffi::c_void;
-        fn CFRunLoopRunInMode(mode: *const std::ffi::c_void, seconds: f64, return_after_source_handled: u8) -> i32;
-    }
-
-    /// Run the main run loop for up to 5 ms: WebKit's replies and the main dispatch queue are
-    /// served there. tao's own loop never runs in the test.
-    #[cfg(target_os = "macos")]
-    fn pump() {
-        // SAFETY: called on the main thread (checked when the event loop was built) with
-        // CoreFoundation's own default-mode constant.
-        unsafe { CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.005, 1) };
-    }
-
-    /// End-to-end check on real webviews against a local site. Covers the live pool, address
-    /// restore, per-profile cookies (isolated and persistent), ad blocking, rename and delete.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     #[ignore = "opens a real window. Linux (needs a display): cargo test --release -- --ignored. \
-                macOS (needs the main thread): cargo test --release -- --ignored --test-threads=1"]
+                macOS cannot host it in libtest (AppKit needs the main thread): cargo run --release -- --selftest"]
     fn real_window_pool_restore_isolation_and_ad_block() {
-        use super::*;
-        use std::{
-            io::{Read, Write},
-            net::TcpListener,
-            sync::{Arc, Mutex},
-            thread,
-        };
-
-        // Local site that records every path it is asked for. Each page reports the cookie it
-        // arrived with, sets one, and embeds an image from a blocked and an allowed host.
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
-        let serve = |listener: TcpListener| {
-            let seen = seen.clone();
-            thread::spawn(move || {
-                for mut stream in listener.incoming().flatten() {
-                    let mut buf = [0u8; 4096];
-                    let n = stream.read(&mut buf).unwrap_or(0);
-                    let path = String::from_utf8_lossy(&buf[..n]).split_whitespace().nth(1).unwrap_or("").to_string();
-                    let body = if path.starts_with("/page") {
-                        format!(
-                            "<img src='http://localhost:{port}/hit'><img src='http://127.0.0.1:{port}/control'>\
-                             <script>new Image().src='/ck?'+encodeURIComponent(document.cookie);\
-                             document.cookie='who='+location.pathname+';max-age=3600'</script>"
-                        )
-                    } else {
-                        String::new()
-                    };
-                    let _ = write!(
-                        stream,
-                        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                        body.len()
-                    );
-                    seen.lock().unwrap().push(path);
-                }
-            });
-        };
-        if let Ok(v6) = TcpListener::bind(("::1", port)) {
-            serve(v6); // "localhost" may resolve to ::1 first
+        if let Err(failed) = super::selftest::run() {
+            panic!("FAIL {failed}");
         }
-        serve(listener);
-        let count = |prefix: &str| seen.lock().unwrap().iter().filter(|p| p.starts_with(prefix)).count();
-
-        let root = std::env::temp_dir().join(format!("wisp-test-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        let event_loop = window_test_event_loop();
-        let window = WindowBuilder::new().build(&event_loop).unwrap();
-        let mut app = App::new(Host::new(window), event_loop.create_proxy(), root.clone()).unwrap();
-
-        // Run the platform's main loop until `done` holds; panic with `what` after 15 s.
-        let wait = |what: &str, done: &dyn Fn() -> bool| {
-            let end = Instant::now() + Duration::from_secs(15);
-            while !done() {
-                assert!(Instant::now() < end, "timed out waiting for {what}; server saw {:?}", seen.lock().unwrap());
-                pump();
-            }
-        };
-        let settle = |ms: u64| {
-            let end = Instant::now() + Duration::from_millis(ms);
-            wait("settle", &|| Instant::now() >= end);
-        };
-        let page = |name: &str| format!("http://127.0.0.1:{port}/page-{name}");
-        let live = |app: &App| app.live.keys().cloned().collect::<Vec<_>>().join(",");
-
-        settle(800); // let WebKit compile the block list
-        app.on_ui("max:2").unwrap();
-        for (i, name) in ["a", "b", "c"].into_iter().enumerate() {
-            app.open(name, Some(&page(name))).unwrap();
-            wait("page to report its cookie", &|| count("/ck?") == i + 1);
-            wait("allowed image", &|| count("/control") == i + 1);
-        }
-        settle(500);
-
-        // Live pool: cap is 2, so the least recently shown profile (a) was unloaded.
-        assert_eq!(live(&app), "b,c");
-        assert_eq!(fs::read_to_string(root.join("a/last_url")).unwrap(), page("a"));
-
-        // Ad block: the blocked host was never asked for anything.
-        assert_eq!(count("/hit"), 0, "blocked host was requested: {:?}", seen.lock().unwrap());
-
-        // Isolation: every profile arrived with no cookie, although a and b set one on this site.
-        assert_eq!(seen.lock().unwrap().iter().filter(|p| *p == "/ck?").count(), 3);
-
-        // Restore + persistence: a wakes on its old address and still has its own cookie.
-        app.on_ui("open:a").unwrap();
-        wait("a to reload with its cookie", &|| count("/ck?who%3D%2Fpage-a") == 1);
-        assert_eq!(app.active_view().unwrap().url().unwrap(), page("a"));
-        assert_eq!(live(&app), "a,c");
-
-        // Rename and delete act on the folders.
-        app.on_ui("ren:c:z").unwrap();
-        assert!(root.join("z").is_dir() && !root.join("c").exists());
-        assert_eq!(live(&app), "a");
-        app.on_ui("del:z").unwrap();
-        assert!(!root.join("z").exists());
-        assert_eq!(app.names(), ["a", "b"]);
-
-        app.close_all();
-        settle(300);
-        let _ = fs::remove_dir_all(&root);
     }
 }
