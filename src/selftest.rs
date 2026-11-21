@@ -1,0 +1,254 @@
+//! `wisp --selftest`: end-to-end checks on real webviews in a real window, against a local site.
+//! Covers the live pool, address restore, per-profile cookies (isolated and persistent), ad
+//! blocking, rename and delete.
+//!
+//! It runs from `main()` because AppKit windows need the process's main thread, and libtest
+//! (seen on Rust 1.100) runs every test on a thread of its own, even with `--test-threads=1`.
+//! GTK takes any thread, so on Linux the same checks also run as an ignored `cargo test`.
+
+use crate::{App, Host, Msg};
+use std::{
+    fs,
+    io::{Read, Write},
+    net::TcpListener,
+    path::Path,
+    sync::{Arc, Mutex, atomic::Ordering},
+    thread,
+    time::{Duration, Instant},
+};
+use tao::{
+    event_loop::{EventLoop, EventLoopBuilder},
+    window::WindowBuilder,
+};
+
+/// Run every check in a throwaway profile folder under the temp dir, printing `ok  <check>` for
+/// each one that passes. Stops at the first failure and returns it as "<check>: <why>". The
+/// window and the folder are gone when this returns, pass or fail.
+pub fn run() -> Result<(), String> {
+    // Before App::new compiles the block list: puts localhost on it, so the ad-block check has a
+    // blocked host the local site can serve.
+    crate::rules::SELFTEST.store(true, Ordering::Relaxed);
+    let site = Site::start().map_err(|e| format!("setup: local site: {e}"))?;
+    let root = std::env::temp_dir().join(format!("wisp-selftest-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let event_loop = event_loop();
+    let window = WindowBuilder::new()
+        .with_title("wisp selftest")
+        .build(&event_loop)
+        .map_err(|e| format!("setup: window: {e}"))?;
+    let result = match App::new(Host::new(window), event_loop.create_proxy(), root.clone()) {
+        Ok(mut app) => {
+            let result = checks(&mut app, &site, &root);
+            turn(|| app.close_all());
+            settle(300); // let WebKit let go of the closed webviews
+            // Delete what is left: on macOS each profile's site data lives outside the folder.
+            for name in app.names() {
+                let _ = ui(&mut app, &format!("del:{name}"));
+            }
+            settle(300);
+            result
+        } // the app and its window close here
+        Err(e) => Err(format!("setup: {e}")),
+    };
+    let _ = fs::remove_dir_all(&root);
+    result
+}
+
+/// Every check, in order. Same assertions as the window test this replaced.
+fn checks(app: &mut App, site: &Site, root: &Path) -> Result<(), String> {
+    let live = |app: &App| app.live.keys().cloned().collect::<Vec<_>>().join(",");
+    settle(800); // let WebKit compile the block list
+
+    check("three profiles load", || {
+        // Only the cap decides who sleeps here, not the free-RAM floor of whatever machine runs this.
+        ui(app, "floor:0")?;
+        ui(app, "max:2")?;
+        for (i, name) in ["a", "b", "c"].into_iter().enumerate() {
+            turn(|| app.open(name, Some(&site.page(name)))).map_err(|e| format!("open {name}: {e}"))?;
+            wait(site, "the page to report its cookie", || site.count("/ck?") == i + 1)?;
+            wait(site, "the allowed image", || site.count("/control") == i + 1)?;
+        }
+        settle(500);
+        Ok(())
+    })?;
+    // Cap is 2, so the least recently shown profile (a) was unloaded.
+    check("pool sleeps the least recently shown", || same("awake profiles", live(app), "b,c"))?;
+    check("asleep profile keeps its address", || {
+        let saved = fs::read_to_string(root.join("a/last_url")).map_err(|e| format!("a/last_url: {e}"))?;
+        same("saved address", saved, site.page("a"))
+    })?;
+    check("ad block", || {
+        ensure(site.count("/hit") == 0, || format!("the blocked host was requested; the site saw {:?}", site.seen()))
+    })?;
+    // Every profile arrived with no cookie, although a and b set one on this site.
+    check("cookies are per profile", || {
+        same("page loads without a cookie", site.seen().iter().filter(|p| *p == "/ck?").count(), 3)
+    })?;
+    check("waking restores address and cookie", || {
+        ui(app, "open:a")?;
+        wait(site, "a to reload with its cookie", || site.count("/ck?who%3D%2Fpage-a") == 1)?;
+        same("address", app.active_view().and_then(|v| v.url().ok()), Some(site.page("a")))?;
+        same("awake profiles", live(app), "a,c")
+    })?;
+    check("rename moves the folder", || {
+        ui(app, "ren:c:z")?;
+        ensure(root.join("z").is_dir() && !root.join("c").exists(), || "c was not moved to z".into())?;
+        same("awake profiles", live(app), "a")
+    })?;
+    check("delete removes the folder", || {
+        settle(300); // a real click comes turns later, once WebKit has let go of z's old webview
+        ui(app, "del:z")?;
+        ensure(!root.join("z").exists(), || "z is still on disk".into())?;
+        same("profiles", app.names(), ["a", "b"])
+    })
+}
+
+/// Run one check: print `ok  <name>` if it passes, else fail with "<name>: <why>".
+fn check(name: &str, body: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+    body().map_err(|why| format!("{name}: {why}"))?;
+    println!("ok  {name}");
+    Ok(())
+}
+
+fn ensure(holds: bool, why: impl FnOnce() -> String) -> Result<(), String> {
+    if holds { Ok(()) } else { Err(why()) }
+}
+
+fn same<A: PartialEq<B> + std::fmt::Debug, B: std::fmt::Debug>(what: &str, got: A, want: B) -> Result<(), String> {
+    ensure(got == want, || format!("{what} is {got:?}, expected {want:?}"))
+}
+
+/// Send a sidebar command, as a click in the sidebar would.
+fn ui(app: &mut App, msg: &str) -> Result<(), String> {
+    turn(|| app.on_ui(msg)).map_err(|e| format!("{msg}: {e}"))
+}
+
+/// One turn of the real event loop. On macOS each turn runs in an autorelease pool, and a
+/// closed webview is only freed when that pool drains; until then WebKit also refuses to
+/// delete the profile's site data. tao's loop never runs here, so drain one per turn as it would.
+#[cfg(target_os = "macos")]
+fn turn<R>(f: impl FnOnce() -> R) -> R {
+    objc2::rc::autoreleasepool(|_| f())
+}
+
+#[cfg(target_os = "linux")]
+fn turn<R>(f: impl FnOnce() -> R) -> R {
+    f()
+}
+
+/// Run the platform's main loop until `done` holds; fail after 15 s.
+fn wait(site: &Site, what: &str, done: impl Fn() -> bool) -> Result<(), String> {
+    let end = Instant::now() + Duration::from_secs(15);
+    while !done() {
+        if Instant::now() >= end {
+            return Err(format!("timed out waiting for {what}; the site saw {:?}", site.seen()));
+        }
+        pump();
+    }
+    Ok(())
+}
+
+/// Run the platform's main loop for `ms` milliseconds.
+fn settle(ms: u64) {
+    let end = Instant::now() + Duration::from_millis(ms);
+    while Instant::now() < end {
+        pump();
+    }
+}
+
+/// Local site that records every path it is asked for. Each page reports the cookie it arrived
+/// with, sets one, and embeds an image from a blocked host (localhost) and an allowed one
+/// (127.0.0.1).
+struct Site {
+    port: u16,
+    seen: Arc<Mutex<Vec<String>>>,
+}
+
+impl Site {
+    fn start() -> std::io::Result<Self> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let site = Self { port: listener.local_addr()?.port(), seen: Default::default() };
+        if let Ok(v6) = TcpListener::bind(("::1", site.port)) {
+            site.serve(v6); // "localhost" may resolve to ::1 first
+        }
+        site.serve(listener);
+        Ok(site)
+    }
+
+    /// Answer on a thread of its own until the process ends.
+    fn serve(&self, listener: TcpListener) {
+        let (seen, port) = (self.seen.clone(), self.port);
+        thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let path = String::from_utf8_lossy(&buf[..n]).split_whitespace().nth(1).unwrap_or("").to_string();
+                let body = if path.starts_with("/page") {
+                    format!(
+                        "<img src='http://localhost:{port}/hit'><img src='http://127.0.0.1:{port}/control'>\
+                         <script>new Image().src='/ck?'+encodeURIComponent(document.cookie);\
+                         document.cookie='who='+location.pathname+';max-age=3600'</script>"
+                    )
+                } else {
+                    String::new()
+                };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                seen.lock().unwrap().push(path);
+            }
+        });
+    }
+
+    fn page(&self, name: &str) -> String {
+        format!("http://127.0.0.1:{}/page-{name}", self.port)
+    }
+
+    fn seen(&self) -> Vec<String> {
+        self.seen.lock().unwrap().clone()
+    }
+
+    fn count(&self, prefix: &str) -> usize {
+        self.seen.lock().unwrap().iter().filter(|p| p.starts_with(prefix)).count()
+    }
+}
+
+/// GTK accepts any thread, so the same checks can also run inside libtest.
+#[cfg(target_os = "linux")]
+fn event_loop() -> EventLoop<Msg> {
+    use tao::platform::unix::EventLoopBuilderExtUnix;
+    EventLoopBuilder::<Msg>::with_user_event().with_any_thread(true).build()
+}
+
+/// AppKit: main thread only (tao panics, saying so, anywhere else).
+#[cfg(target_os = "macos")]
+fn event_loop() -> EventLoop<Msg> {
+    EventLoopBuilder::<Msg>::with_user_event().build()
+}
+
+/// Handle whatever the GTK loop has ready, then pause briefly. tao's own loop never runs here.
+#[cfg(target_os = "linux")]
+fn pump() {
+    while gtk::events_pending() {
+        gtk::main_iteration_do(false);
+    }
+    thread::sleep(Duration::from_millis(5));
+}
+
+#[cfg(target_os = "macos")]
+#[link(name = "CoreFoundation", kind = "framework")]
+unsafe extern "C" {
+    static kCFRunLoopDefaultMode: *const std::ffi::c_void;
+    fn CFRunLoopRunInMode(mode: *const std::ffi::c_void, seconds: f64, return_after_source_handled: u8) -> i32;
+}
+
+/// Run the main run loop for up to 5 ms: WebKit's replies and the main dispatch queue are
+/// served there. tao's own loop never runs here.
+#[cfg(target_os = "macos")]
+fn pump() {
+    // SAFETY: runs the calling thread's run loop in CoreFoundation's own default mode; nothing
+    // else is required. That thread is the main one: tao refuses to build its loop elsewhere.
+    turn(|| unsafe { CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.005, 1) });
+}
