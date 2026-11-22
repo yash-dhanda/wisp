@@ -60,7 +60,8 @@ const CONTENT_TOP: u32 = 0;
 
 /// Runs in every page: the browser shortcuts, since a bare web view has none. Ctrl here means
 /// Cmd on macOS. Ctrl+K asks for the sidebar's profile switcher, Ctrl+1..9 for the awake profile
-/// in that place (the way browsers pick a tab), Ctrl+L for the address box; Ctrl+R reloads and
+/// in that place (the way browsers pick a tab), Ctrl+L for the address box, Ctrl+F for find in
+/// page; Ctrl+R reloads and
 /// Alt+Left/Right or Ctrl+[ / ] go back and forward; Ctrl with + - 0 zooms. It listens last and stands down if the site
 /// already used the key (Slack, Discord and GitHub have their own Ctrl+K).
 ///
@@ -79,6 +80,7 @@ window.addEventListener('keydown', e => {
     else if (k === '-') say = 'zoomout';
     else if (k === '0') say = 'zoom0';
     else if (k === 'l') say = 'address';
+    else if (k === 'f') say = 'find';
     else if (/^[1-9]$/.test(k)) say = 'nth' + k;
     else if (k === 'r') location.reload();
     else if (k === '[') history.back();
@@ -369,6 +371,10 @@ impl App {
         match (word, word.strip_prefix("nth").and_then(|n| n.parse::<usize>().ok())) {
             ("switcher", _) => self.switcher(asker),
             ("address", _) => self.address(asker),
+            ("find", _) if self.active.as_deref() == Some(asker) => {
+                let _ = self.ui.focus();
+                let _ = self.ui.evaluate_script("seek()");
+            }
             ("zoomin", _) => self.zoom(asker, 1)?,
             ("zoomout", _) => self.zoom(asker, -1)?,
             ("zoom0", _) => self.zoom(asker, 0)?,
@@ -886,6 +892,12 @@ impl App {
                 self.evict();
             }
             "go" => drop(self.active_view().map(|v| v.load_url(arg)).transpose()?),
+            // Find in page, forwards or backwards: window.find(text, match case, backwards, wrap).
+            // `{arg:?}` is a JS string literal (see `sync`), so the text cannot run as script.
+            "seekf" | "seekb" => {
+                let js = format!("window.find({arg:?},false,{},true)", cmd == "seekb");
+                self.active_view().map(|v| v.evaluate_script(&js)).transpose()?;
+            }
             "back" => drop(self.active_view().map(|v| v.evaluate_script("history.back()")).transpose()?),
             "fwd" => drop(self.active_view().map(|v| v.evaluate_script("history.forward()")).transpose()?),
             "reload" => drop(self.active_view().map(|v| v.reload()).transpose()?),

@@ -95,6 +95,8 @@
   .field input { flex: 1; min-width: 0; height: 100%; background: none; border: 0; outline: 0; }
   .field input:disabled { cursor: default; }
   .addr { margin-top: 6px; }
+  .seek { margin-top: 6px; }
+  .seek[hidden] { display: none; }
 
   /* Address at rest: host in full strength, the rest stepped back. Editing shows the raw URL. */
   #pretty { position: absolute; inset: 0 9px; display: flex; align-items: center; gap: 6px; pointer-events: none; white-space: nowrap; overflow: hidden; }
@@ -200,6 +202,11 @@
 <form class="field addr" onsubmit="go($('url').value); $('url').blur(); return false">
   <input id="url" aria-label="Address" autocomplete="off" spellcheck="false" onfocus="this.select()">
   <div id="pretty" aria-hidden="true"></div>
+</form>
+
+<form class="field seek" id="seek" hidden onsubmit="return false">
+  <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.25"/><path d="m10.2 10.2 3.3 3.3"/></svg>
+  <input id="seekbox" placeholder="Find in page" aria-label="Find in page. Enter for next, Shift+Enter for previous, Escape to close" autocomplete="off" spellcheck="false">
 </form>
 
 <section class="gauge" aria-label="Awake profiles and memory">
@@ -326,6 +333,21 @@
       $('find').blur();
     }
   }
+  // Find in page: Ctrl/Cmd+F here or in a page opens the box. Enter finds the next match,
+  // Shift+Enter the previous one, Escape closes.
+  function seek() {
+    if (!S.active) return;
+    $('seek').hidden = false;
+    const box = $('seekbox'); box.focus(); box.select();
+  }
+  $('seekbox').onkeydown = e => {
+    if (e.isComposing) return;
+    if (e.key === 'Escape') { e.preventDefault(); $('seek').hidden = true; }
+    else if (e.key === 'Enter') {
+      e.preventDefault();
+      if (e.target.value) post((e.shiftKey ? 'seekb:' : 'seekf:') + e.target.value);
+    }
+  };
   function highlight(name) {
     hiName = name;
     decorate();
@@ -336,6 +358,7 @@
   }
   document.addEventListener('keydown', e => {
     if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'k') { e.preventDefault(); focusFind(true); }
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'f') { e.preventDefault(); seek(); }
     // Ctrl/Cmd+1..9: the awake profile in that place, like tabs. Same order as the Awake list.
     if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && /^[1-9]$/.test(e.key)) {
       const live = new Set(S.live), target = S.all.filter(n => live.has(n))[e.key - 1];

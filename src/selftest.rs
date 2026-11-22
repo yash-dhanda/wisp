@@ -159,6 +159,12 @@ fn checks(app: &mut App, site: &Site, root: &Path) -> Result<(), String> {
         settle(200);
         same("width after reset", width(app)?, normal)
     })?;
+    check("find in page selects the next match", || {
+        ui(app, "seekf:needle \"one\"")?; // quotes in the text stay text
+        ui(app, "seekf:needle")?;
+        let page = app.active_view().ok_or("no page is showing")?;
+        same("selected text", ask(page, "String(getSelection())")?.as_str(), "\"needle\"")
+    })?;
     check("rename moves the folder", || {
         ui(app, "ren:c:z")?;
         ensure(root.join("z").is_dir() && !root.join("c").exists(), || "c was not moved to z".into())?;
@@ -279,7 +285,8 @@ impl Site {
                 let path = String::from_utf8_lossy(&buf[..n]).split_whitespace().nth(1).unwrap_or("").to_string();
                 let body = if path.starts_with("/page") {
                     format!(
-                        "<img src='http://localhost:{port}/hit'><img src='http://127.0.0.1:{port}/control'>\
+                        "<p>wisp needle one</p><p>wisp needle two</p>\
+                         <img src='http://localhost:{port}/hit'><img src='http://127.0.0.1:{port}/control'>\
                          <script>new Image().src='/ck?'+encodeURIComponent(document.cookie);\
                          document.cookie='who='+location.pathname+';max-age=3600'</script>"
                     )

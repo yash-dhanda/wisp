@@ -27,6 +27,8 @@ Ctrl+1 to Ctrl+9 (Cmd on macOS) show the awake profile with that number in the s
 Also from any page: Ctrl+L goes to the address box, Ctrl+R reloads, Alt+Left / Alt+Right or
 Ctrl+[ / Ctrl+] go back and forward, and Ctrl with + / - / 0 zooms the page (Cmd in place of
 Ctrl on macOS). Zoom is remembered per profile.
+Ctrl+F opens a find-in-page box in the sidebar: Enter for the next match, Shift+Enter for the
+previous one, Escape to close.
 
 A profile is one page: a link or script that asks for a new window opens in that same page.
 Sign-in popups that report back to the page that opened them may not finish.
