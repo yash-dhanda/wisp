@@ -23,6 +23,7 @@ Switching profiles from the keyboard: Ctrl+K (Cmd+K on macOS) from the sidebar o
 jumps to that box with the previous profile already picked, so Ctrl+K then Enter flips between
 two profiles; type a few letters or use the arrow keys for any other. A site that uses the key
 itself (Slack, Discord, GitHub) keeps it while its page has focus.
+Ctrl+1 to Ctrl+9 (Cmd on macOS) show the awake profile with that number in the sidebar, like tabs.
 
 ## Check
 

@@ -58,17 +58,21 @@ const CONTENT_TOP: u32 = mac::window::TITLEBAR;
 #[cfg(not(target_os = "macos"))]
 const CONTENT_TOP: u32 = 0;
 
-/// Runs in every page: Ctrl+K / Cmd+K asks for the sidebar's profile switcher. It listens last
-/// and stands down if the site already used the key (Slack, Discord and GitHub have their own).
+/// Runs in every page. With Ctrl (Cmd on macOS): K asks for the sidebar's profile switcher, and
+/// 1 to 9 ask for the awake profile in that place, the way browsers pick a tab. It listens last
+/// and stands down if the site already used the key (Slack, Discord and GitHub have their own K).
 const PAGE_KEYS: &str = "window.addEventListener('keydown',e=>{\
-if(e.defaultPrevented||!(e.metaKey||e.ctrlKey)||e.altKey||e.shiftKey||e.key.toLowerCase()!=='k')return;\
-window.ipc.postMessage('switcher');e.preventDefault()})";
+if(e.defaultPrevented||!(e.metaKey||e.ctrlKey)||e.altKey||e.shiftKey)return;\
+const k=e.key.toLowerCase(),m=k==='k'?'switcher':/^[1-9]$/.test(k)?'nth'+k:'';\
+if(m){window.ipc.postMessage(m);e.preventDefault()}})";
 
 enum Msg {
     /// Command from the sidebar page.
     Ui(String),
     /// The page of this profile asked for the profile switcher (see `PAGE_KEYS`).
     Switcher(String),
+    /// The page of this profile asked for the awake profile in this place, counting from 1.
+    Nth(String, usize),
     /// A profile finished loading a page.
     Loaded(String),
     /// A profile's web process ended on its own: (profile, engine's reason).
@@ -306,6 +310,16 @@ impl App {
         }
     }
 
+    /// Show the awake profile in `place` (from 1) of the sidebar's Awake list, which is in name
+    /// order like `live`. Only the visible profile's page may ask. Returns whether it switched.
+    fn nth(&mut self, asker: &str, place: usize) -> Res<bool> {
+        let target = self.live.keys().nth(place.wrapping_sub(1)).cloned();
+        match target {
+            Some(name) if self.active.as_deref() == Some(asker) => self.open(&name, None).map(|()| true),
+            _ => Ok(false),
+        }
+    }
+
     fn watch_ghost(&mut self, name: &str) {
         self.ghosts.retain(|(_, until)| Instant::now() < *until);
         self.ghosts.push((name.to_string(), Instant::now() + Self::GHOST_WINDOW));
@@ -374,8 +388,11 @@ impl App {
             .with_initialization_script(PAGE_KEYS)
             // Pages are untrusted: this one fixed word is all they can say to wisp.
             .with_ipc_handler(move |request| {
+                let place = request.body().strip_prefix("nth").and_then(|n| n.parse().ok()).filter(|n| (1..=9).contains(n));
                 if request.body() == "switcher" {
                     let _ = keys.send_event(Msg::Switcher(asker.clone()));
+                } else if let Some(place) = place {
+                    let _ = keys.send_event(Msg::Nth(asker.clone(), place));
                 }
             })
             .with_on_page_load_handler(move |event, _| {
@@ -1225,6 +1242,10 @@ fn main() -> Res {
                 }
             }
             Event::UserEvent(Msg::Switcher(asker)) => app.switcher(&asker),
+            Event::UserEvent(Msg::Nth(asker, place)) => {
+                let error = app.nth(&asker, place).err().map(|e| e.to_string()).unwrap_or_default();
+                app.sync(&error);
+            }
             Event::UserEvent(Msg::Loaded(name)) => {
                 let error = app.loaded(&name).err().map(|e| e.to_string()).unwrap_or_default();
                 app.sync(&error);

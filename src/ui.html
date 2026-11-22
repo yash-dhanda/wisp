@@ -150,6 +150,8 @@
   .open { flex: 1; min-width: 0; align-self: stretch; display: flex; align-items: center; gap: 8px; padding: 0 8px; text-align: left; color: var(--muted); }
   .open:focus-visible { outline-offset: -2px; }
   .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .num { flex: none; min-width: 16px; text-align: center; font-size: 11px; color: var(--muted); }
+  li:hover .num, li:focus-within .num { display: none; }
   .awake .open { color: var(--text); }
   .current .open { font-weight: 600; }
   .create .open { color: var(--accent-text); }
@@ -334,6 +336,11 @@
   }
   document.addEventListener('keydown', e => {
     if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'k') { e.preventDefault(); focusFind(true); }
+    // Ctrl/Cmd+1..9: the awake profile in that place, like tabs. Same order as the Awake list.
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && /^[1-9]$/.test(e.key)) {
+      const live = new Set(S.live), target = S.all.filter(n => live.has(n))[e.key - 1];
+      if (target) { e.preventDefault(); post('open:' + target); }
+    }
   }, true);
 
   function dressAddress() {
@@ -414,7 +421,7 @@
 
   const rowLabel = n => n + (S.live.includes(n) ? '' : ', asleep') + (P.has(n) ? ', pinned' : '') + (L.has(n) ? ', lite mode' : '') + (LD.has(n) ? ', loading' : '');
 
-  function row(n, awake) {
+  function row(n, awake, place) {
     const li = el('li', { className: (awake ? 'awake ' : '') + (n === S.active ? 'current' : '') });
     if (renaming === n) {
       li.className = 'rename';
@@ -448,7 +455,8 @@
     const pinned = P.has(n), lite = L.has(n);
     const open = el('button', { className: 'open', title: awake ? n : n + ' (asleep, click to wake)', onclick: () => post('open:' + n) },
       el('span', { className: 'lamp' }), el('span', { className: 'nm', textContent: n }),
-      (pinned || lite) && el('span', { className: 'marks' }, pinned && icon('pin'), lite && icon('lite')));
+      (pinned || lite) && el('span', { className: 'marks' }, pinned && icon('pin'), lite && icon('lite')),
+      place && el('span', { className: 'num', textContent: place, title: (document.documentElement.dataset.os === 'mac' ? 'Cmd+' : 'Ctrl+') + place + ' shows this profile' }));
     open.setAttribute('data-k', 'open:' + n);
     open.setAttribute('aria-label', rowLabel(n));
     if (n === S.active) open.setAttribute('aria-current', 'true');
@@ -496,7 +504,8 @@
     }
     const group = (title, names, isAwake, total, btn) => names.length ? [
       el('div', { className: 'head' }, el('h2', {}, title + ' ', el('span', { className: 'count', textContent: total })), btn),
-      el('ul', { ariaLabel: title }, ...names.map(n => row(n, isAwake)))] : [];
+      // Places 1 to 9 of the unfiltered Awake list answer to Ctrl/Cmd+digit.
+      el('ul', { ariaLabel: title }, ...names.map((n, i) => row(n, isAwake, isAwake && !raw && i < 9 ? i + 1 : 0)))] : [];
     const parts = [...group('Awake', awake, true, awake.length, sleepAll), ...group('Asleep', some, false, asleep.length)];
     if (asleep.length > MAX_ROWS) {
       parts.push(el('p', { className: 'hint', textContent: (asleep.length - MAX_ROWS) + ' more asleep. Type in the box above to find one.' }));

@@ -105,6 +105,15 @@ fn checks(app: &mut App, site: &Site, root: &Path) -> Result<(), String> {
         let state = ask(&app.ui, "document.activeElement.id+':'+(hiName||'')")?;
         same("find box focused with the previous profile picked", state.as_str(), "\"find:c\"")
     })?;
+    check("Ctrl+digit shows the awake profile in that place", || {
+        // Awake are a and c, in that order; a is showing.
+        ensure(app.nth("a", 2).map_err(|e| e.to_string())?, || "place 2 did not switch".into())?;
+        same("showing", app.active.as_deref(), Some("c"))?;
+        ensure(!app.nth("c", 9).map_err(|e| e.to_string())?, || "an empty place switched".into())?;
+        ensure(!app.nth("a", 1).map_err(|e| e.to_string())?, || "a hidden page was allowed to switch".into())?;
+        ensure(app.nth("c", 1).map_err(|e| e.to_string())?, || "place 1 did not switch".into())?;
+        same("showing", app.active.as_deref(), Some("a"))
+    })?;
     check("rename moves the folder", || {
         ui(app, "ren:c:z")?;
         ensure(root.join("z").is_dir() && !root.join("c").exists(), || "c was not moved to z".into())?;
