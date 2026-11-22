@@ -137,6 +137,28 @@ fn checks(app: &mut App, site: &Site, root: &Path) -> Result<(), String> {
         ask(page, "(()=>{window.dispatchEvent(new KeyboardEvent('keydown',{key:'r',ctrlKey:true,cancelable:true}));return 1})()")?;
         wait(site, "the page to reload", || site.count("/page-popup") > before)
     })?;
+    check("zoom steps, resets and is kept per profile", || {
+        let width = |app: &App| -> Result<f64, String> {
+            let page = app.active_view().ok_or("no page is showing")?;
+            ask(page, "window.innerWidth")?.parse::<f64>().map_err(|e| e.to_string())
+        };
+        let normal = width(app)?;
+        app.page_said("a", "zoomin").map_err(|e| e.to_string())?;
+        app.page_said("a", "zoomin").map_err(|e| e.to_string())?;
+        settle(200);
+        ensure(width(app)? < normal, || "zooming in did not shrink the page's width in CSS px".into())?;
+        same("saved zoom", fs::read_to_string(root.join("a/zoom")).ok(), Some("1.2".to_string()))?;
+        // Asleep and awake again: the zoom comes back with the page.
+        let loads = site.count("/page-popup");
+        ui(app, "close:a")?;
+        ui(app, "open:a")?;
+        wait(site, "a to wake", || site.count("/page-popup") > loads)?;
+        settle(300);
+        ensure(width(app)? < normal, || "zoom was lost when the profile slept".into())?;
+        app.page_said("a", "zoom0").map_err(|e| e.to_string())?;
+        settle(200);
+        same("width after reset", width(app)?, normal)
+    })?;
     check("rename moves the folder", || {
         ui(app, "ren:c:z")?;
         ensure(root.join("z").is_dir() && !root.join("c").exists(), || "c was not moved to z".into())?;

@@ -25,7 +25,8 @@ two profiles; type a few letters or use the arrow keys for any other. A site tha
 itself (Slack, Discord, GitHub) keeps it while its page has focus.
 Ctrl+1 to Ctrl+9 (Cmd on macOS) show the awake profile with that number in the sidebar, like tabs.
 Also from any page: Ctrl+L goes to the address box, Ctrl+R reloads, Alt+Left / Alt+Right or
-Ctrl+[ / Ctrl+] go back and forward (Cmd in place of Ctrl on macOS).
+Ctrl+[ / Ctrl+] go back and forward, and Ctrl with + / - / 0 zooms the page (Cmd in place of
+Ctrl on macOS). Zoom is remembered per profile.
 
 A profile is one page: a link or script that asks for a new window opens in that same page.
 Sign-in popups that report back to the page that opened them may not finish.

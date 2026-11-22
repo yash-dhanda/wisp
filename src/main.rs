@@ -61,7 +61,7 @@ const CONTENT_TOP: u32 = 0;
 /// Runs in every page: the browser shortcuts, since a bare web view has none. Ctrl here means
 /// Cmd on macOS. Ctrl+K asks for the sidebar's profile switcher, Ctrl+1..9 for the awake profile
 /// in that place (the way browsers pick a tab), Ctrl+L for the address box; Ctrl+R reloads and
-/// Alt+Left/Right or Ctrl+[ / ] go back and forward. It listens last and stands down if the site
+/// Alt+Left/Right or Ctrl+[ / ] go back and forward; Ctrl with + - 0 zooms. It listens last and stands down if the site
 /// already used the key (Slack, Discord and GitHub have their own Ctrl+K).
 ///
 /// A profile is one page, so a link or script that wants a new window gets this one instead.
@@ -69,11 +69,15 @@ const CONTENT_TOP: u32 = 0;
 // the page that opened them (some "Sign in with ..." buttons) need a real second view.
 const PAGE_KEYS: &str = r#"
 window.addEventListener('keydown', e => {
-  if (e.defaultPrevented || e.shiftKey) return;
+  if (e.defaultPrevented) return;
   const k = e.key.toLowerCase(), mod = e.metaKey || e.ctrlKey;
   let say = '';
-  if (mod && !e.altKey) {
+  if (mod && !e.altKey && (k === '=' || k === '+')) say = 'zoomin'; // + needs Shift on most layouts
+  else if (e.shiftKey) return;
+  else if (mod && !e.altKey) {
     if (k === 'k') say = 'switcher';
+    else if (k === '-') say = 'zoomout';
+    else if (k === '0') say = 'zoom0';
     else if (k === 'l') say = 'address';
     else if (/^[1-9]$/.test(k)) say = 'nth' + k;
     else if (k === 'r') location.reload();
@@ -195,6 +199,8 @@ struct Profile {
     /// When it woke, until its first page finishes loading. Older than `App::LOAD_TIMEOUT`
     /// counts as finished, so a page that never reports does not hold up the wake queue.
     loading: Option<Instant>,
+    /// Page zoom, 1.0 = 100%. Kept in the profile's `zoom` file so it survives sleep.
+    zoom: f64,
 }
 
 /// Data stores of deleted profiles still to remove (macOS): id -> (tries this run, last try).
@@ -343,12 +349,29 @@ impl App {
         }
     }
 
+    const ZOOM_MIN: f64 = 0.5;
+    const ZOOM_MAX: f64 = 3.0;
+
+    /// Zoom the visible profile's page one 10% step in (1) or out (-1), or back to 100% (0).
+    fn zoom(&mut self, asker: &str, step: i32) -> Res {
+        let file = self.root.join(asker).join("zoom");
+        let Some(p) = self.live.get_mut(asker).filter(|_| self.active.as_deref() == Some(asker)) else { return Ok(()) };
+        let tenths = if step == 0 { 10.0 } else { (p.zoom * 10.0).round() + f64::from(step) };
+        p.zoom = (tenths / 10.0).clamp(Self::ZOOM_MIN, Self::ZOOM_MAX);
+        p.view.zoom(p.zoom)?;
+        let _ = fs::write(file, format!("{:.1}", p.zoom));
+        Ok(())
+    }
+
     /// Act on a word from a page (see `PAGE_KEYS`). Pages are untrusted: anything but these
     /// words is ignored. Returns whether the sidebar needs redrawing.
     fn page_said(&mut self, asker: &str, word: &str) -> Res<bool> {
         match (word, word.strip_prefix("nth").and_then(|n| n.parse::<usize>().ok())) {
             ("switcher", _) => self.switcher(asker),
             ("address", _) => self.address(asker),
+            ("zoomin", _) => self.zoom(asker, 1)?,
+            ("zoomout", _) => self.zoom(asker, -1)?,
+            ("zoom0", _) => self.zoom(asker, 0)?,
             (_, Some(place @ 1..=9)) => return self.nth(asker, place),
             _ => {}
         }
@@ -485,7 +508,15 @@ impl App {
             unsafe { webkit2gtk_sys::webkit_web_view_set_is_muted(view.webview().as_ptr(), 1) };
         }
         quiet::hidden(&view);
-        self.live.insert(name.to_string(), Profile { view, _ctx: ctx, used: 0, loading: Some(Instant::now()) });
+        let zoom = fs::read_to_string(dir.join("zoom"))
+            .ok()
+            .and_then(|z| z.trim().parse::<f64>().ok())
+            .filter(|z| (Self::ZOOM_MIN..=Self::ZOOM_MAX).contains(z))
+            .unwrap_or(1.0);
+        if (zoom - 1.0).abs() > 0.01 {
+            view.zoom(zoom)?;
+        }
+        self.live.insert(name.to_string(), Profile { view, _ctx: ctx, used: 0, loading: Some(Instant::now()), zoom });
         self.estimate(true);
         Ok(())
     }
