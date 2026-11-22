@@ -58,28 +58,46 @@ const CONTENT_TOP: u32 = mac::window::TITLEBAR;
 #[cfg(not(target_os = "macos"))]
 const CONTENT_TOP: u32 = 0;
 
-/// Runs in every page. With Ctrl (Cmd on macOS): K asks for the sidebar's profile switcher, and
-/// 1 to 9 ask for the awake profile in that place, the way browsers pick a tab. It listens last
-/// and stands down if the site already used the key (Slack, Discord and GitHub have their own K).
+/// Runs in every page: the browser shortcuts, since a bare web view has none. Ctrl here means
+/// Cmd on macOS. Ctrl+K asks for the sidebar's profile switcher, Ctrl+1..9 for the awake profile
+/// in that place (the way browsers pick a tab), Ctrl+L for the address box; Ctrl+R reloads and
+/// Alt+Left/Right or Ctrl+[ / ] go back and forward. It listens last and stands down if the site
+/// already used the key (Slack, Discord and GitHub have their own Ctrl+K).
 ///
 /// A profile is one page, so a link or script that wants a new window gets this one instead.
 // ponytail: covers the main frame's links and `window.open`. Sign-in popups that talk back to
 // the page that opened them (some "Sign in with ..." buttons) need a real second view.
-const PAGE_KEYS: &str = "window.addEventListener('keydown',e=>{\
-if(e.defaultPrevented||!(e.metaKey||e.ctrlKey)||e.altKey||e.shiftKey)return;\
-const k=e.key.toLowerCase(),m=k==='k'?'switcher':/^[1-9]$/.test(k)?'nth'+k:'';\
-if(m){window.ipc.postMessage(m);e.preventDefault()}});\
-document.addEventListener('click',e=>{const a=e.target&&e.target.closest&&e.target.closest('a[target]');\
-if(a&&!/^_(self|top|parent)$/i.test(a.target))a.target='_self'},true);\
-window.open=u=>{if(u)location.assign(u);return null}";
+const PAGE_KEYS: &str = r#"
+window.addEventListener('keydown', e => {
+  if (e.defaultPrevented || e.shiftKey) return;
+  const k = e.key.toLowerCase(), mod = e.metaKey || e.ctrlKey;
+  let say = '';
+  if (mod && !e.altKey) {
+    if (k === 'k') say = 'switcher';
+    else if (k === 'l') say = 'address';
+    else if (/^[1-9]$/.test(k)) say = 'nth' + k;
+    else if (k === 'r') location.reload();
+    else if (k === '[') history.back();
+    else if (k === ']') history.forward();
+    else return;
+  } else if (e.altKey && !mod && k === 'arrowleft') history.back();
+  else if (e.altKey && !mod && k === 'arrowright') history.forward();
+  else return;
+  if (say) window.ipc.postMessage(say);
+  e.preventDefault();
+});
+document.addEventListener('click', e => {
+  const a = e.target && e.target.closest && e.target.closest('a[target]');
+  if (a && !/^_(self|top|parent)$/i.test(a.target)) a.target = '_self';
+}, true);
+window.open = u => { if (u) location.assign(u); return null; };
+"#;
 
 enum Msg {
     /// Command from the sidebar page.
     Ui(String),
-    /// The page of this profile asked for the profile switcher (see `PAGE_KEYS`).
-    Switcher(String),
-    /// The page of this profile asked for the awake profile in this place, counting from 1.
-    Nth(String, usize),
+    /// The page of this profile said one of `PAGE_KEYS`' words: (profile, word).
+    Page(String, String),
     /// A profile finished loading a page.
     Loaded(String),
     /// A profile's web process ended on its own: (profile, engine's reason).
@@ -317,6 +335,26 @@ impl App {
         }
     }
 
+    /// Move the keyboard to the sidebar's address box. Only the visible profile's page may ask.
+    fn address(&self, asker: &str) {
+        if self.active.as_deref() == Some(asker) {
+            let _ = self.ui.focus();
+            let _ = self.ui.evaluate_script("document.getElementById('url').focus()");
+        }
+    }
+
+    /// Act on a word from a page (see `PAGE_KEYS`). Pages are untrusted: anything but these
+    /// words is ignored. Returns whether the sidebar needs redrawing.
+    fn page_said(&mut self, asker: &str, word: &str) -> Res<bool> {
+        match (word, word.strip_prefix("nth").and_then(|n| n.parse::<usize>().ok())) {
+            ("switcher", _) => self.switcher(asker),
+            ("address", _) => self.address(asker),
+            (_, Some(place @ 1..=9)) => return self.nth(asker, place),
+            _ => {}
+        }
+        Ok(false)
+    }
+
     /// Show the awake profile in `place` (from 1) of the sidebar's Awake list, which is in name
     /// order like `live`. Only the visible profile's page may ask. Returns whether it switched.
     fn nth(&mut self, asker: &str, place: usize) -> Res<bool> {
@@ -395,11 +433,9 @@ impl App {
             .with_initialization_script(PAGE_KEYS)
             // Pages are untrusted: this one fixed word is all they can say to wisp.
             .with_ipc_handler(move |request| {
-                let place = request.body().strip_prefix("nth").and_then(|n| n.parse().ok()).filter(|n| (1..=9).contains(n));
-                if request.body() == "switcher" {
-                    let _ = keys.send_event(Msg::Switcher(asker.clone()));
-                } else if let Some(place) = place {
-                    let _ = keys.send_event(Msg::Nth(asker.clone(), place));
+                let word = request.body();
+                if word.len() <= 8 {
+                    let _ = keys.send_event(Msg::Page(asker.clone(), word.clone()));
                 }
             })
             .with_on_page_load_handler(move |event, _| {
@@ -1248,11 +1284,11 @@ fn main() -> Res {
                     done = b.step(&mut app); // sidebar is up: start the run
                 }
             }
-            Event::UserEvent(Msg::Switcher(asker)) => app.switcher(&asker),
-            Event::UserEvent(Msg::Nth(asker, place)) => {
-                let error = app.nth(&asker, place).err().map(|e| e.to_string()).unwrap_or_default();
-                app.sync(&error);
-            }
+            Event::UserEvent(Msg::Page(asker, word)) => match app.page_said(&asker, &word) {
+                Ok(false) => {}
+                Ok(true) => app.sync(""),
+                Err(e) => app.sync(&e.to_string()),
+            },
             Event::UserEvent(Msg::Loaded(name)) => {
                 let error = app.loaded(&name).err().map(|e| e.to_string()).unwrap_or_default();
                 app.sync(&error);

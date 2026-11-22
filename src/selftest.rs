@@ -127,6 +127,16 @@ fn checks(app: &mut App, site: &Site, root: &Path) -> Result<(), String> {
         wait(site, "window.open to load in this profile", || site.count("/page-popup") >= 1)?;
         same("still one page per profile", live(app), "a,c")
     })?;
+    check("Ctrl+L and Ctrl+R work from a page", || {
+        ensure(!app.page_said("a", "del:a").map_err(|e| e.to_string())?, || "a page word was not ignored".into())?;
+        same("a page cannot run sidebar commands", live(app), "a,c")?;
+        app.page_said("a", "address").map_err(|e| e.to_string())?;
+        same("address box focused", ask(&app.ui, "document.activeElement.id")?.as_str(), "\"url\"")?;
+        let before = site.count("/page-popup");
+        let page = app.active_view().ok_or("no page is showing")?;
+        ask(page, "(()=>{window.dispatchEvent(new KeyboardEvent('keydown',{key:'r',ctrlKey:true,cancelable:true}));return 1})()")?;
+        wait(site, "the page to reload", || site.count("/page-popup") > before)
+    })?;
     check("rename moves the folder", || {
         ui(app, "ren:c:z")?;
         ensure(root.join("z").is_dir() && !root.join("c").exists(), || "c was not moved to z".into())?;

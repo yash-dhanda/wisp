@@ -24,6 +24,8 @@ jumps to that box with the previous profile already picked, so Ctrl+K then Enter
 two profiles; type a few letters or use the arrow keys for any other. A site that uses the key
 itself (Slack, Discord, GitHub) keeps it while its page has focus.
 Ctrl+1 to Ctrl+9 (Cmd on macOS) show the awake profile with that number in the sidebar, like tabs.
+Also from any page: Ctrl+L goes to the address box, Ctrl+R reloads, Alt+Left / Alt+Right or
+Ctrl+[ / Ctrl+] go back and forward (Cmd in place of Ctrl on macOS).
 
 A profile is one page: a link or script that asks for a new window opens in that same page.
 Sign-in popups that report back to the page that opened them may not finish.
