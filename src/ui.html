@@ -297,7 +297,12 @@
   }
 
   // Quick switcher: Cmd+K (or Ctrl+K) to the find box, arrows through the rows, Enter opens.
-  function focusFind() { const f = $('find'); f.focus(); f.select(); }
+  // `jump` (the shortcut): with nothing typed, start on the profile shown before this one, so
+  // shortcut then Enter flips between two profiles.
+  function focusFind(jump) {
+    const f = $('find'); f.focus(); f.select();
+    if (jump && !f.value.trim() && visible.includes(S.prev)) highlight(S.prev);
+  }
   function findKey(e) {
     if (e.isComposing) return;
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
@@ -328,7 +333,7 @@
     $('say').textContent = rowLabel(name) + ', ' + (visible.indexOf(name) + 1) + ' of ' + visible.length;
   }
   document.addEventListener('keydown', e => {
-    if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'k') { e.preventDefault(); focusFind(); }
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'k') { e.preventDefault(); focusFind(true); }
   }, true);
 
   function dressAddress() {
@@ -552,6 +557,7 @@
     const num = v => typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0;
     S = { all: names(all), live: names(live), active: active || '', address: address || '', max: num(max),
           pinned: names(x.pinned), lite: names(x.lite), loading: names(x.loading),
+          prev: typeof x.prev === 'string' ? x.prev : '',
           wispMB: num(x.wispMB), freeMB: num(x.freeMB), floorMB: num(x.floorMB) };
     P = new Set(S.pinned); L = new Set(S.lite); LD = new Set(S.loading);
     draw();

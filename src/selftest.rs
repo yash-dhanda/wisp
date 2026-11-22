@@ -90,6 +90,21 @@ fn checks(app: &mut App, site: &Site, root: &Path) -> Result<(), String> {
         same("address", app.active_view().and_then(|v| v.url().ok()), Some(site.page("a")))?;
         same("awake profiles", live(app), "a,c")
     })?;
+    check("Ctrl+K in a page reaches the switcher", || {
+        // Page half: wisp's listener takes the key, which also proves the page could post it.
+        let page = app.active_view().ok_or("no page is showing")?;
+        let taken = ask(
+            page,
+            "(()=>{const e=new KeyboardEvent('keydown',{key:'k',ctrlKey:true,cancelable:true,bubbles:true});\
+             window.dispatchEvent(e);return e.defaultPrevented})()",
+        )?;
+        same("page listener took the key", taken.as_str(), "true")?;
+        // Sidebar half: what the event loop does when that message arrives. c was shown before a.
+        app.sync("");
+        app.switcher("a");
+        let state = ask(&app.ui, "document.activeElement.id+':'+(hiName||'')")?;
+        same("find box focused with the previous profile picked", state.as_str(), "\"find:c\"")
+    })?;
     check("rename moves the folder", || {
         ui(app, "ren:c:z")?;
         ensure(root.join("z").is_dir() && !root.join("c").exists(), || "c was not moved to z".into())?;
@@ -108,6 +123,24 @@ fn checks(app: &mut App, site: &Site, root: &Path) -> Result<(), String> {
         settle(600);
         same("profiles", app.names(), ["b"])
     })
+}
+
+/// Evaluate `js` in `view` and return its JSON result, running the main loop until it arrives.
+/// Asked again every second: WebKit drops a script that lands while the page is still loading.
+fn ask(view: &wry::WebView, js: &str) -> Result<String, String> {
+    let answer = Arc::new(Mutex::new(None));
+    for _ in 0..8 {
+        let slot = answer.clone();
+        view.evaluate_script_with_callback(js, move |json| *slot.lock().unwrap() = Some(json)).map_err(|e| e.to_string())?;
+        let end = Instant::now() + Duration::from_secs(1);
+        while Instant::now() < end {
+            if let Some(json) = answer.lock().unwrap().take() {
+                return Ok(json);
+            }
+            pump();
+        }
+    }
+    Err(format!("no answer from the page to {js}"))
 }
 
 /// Run one check: print `ok  <name>` if it passes, else fail with "<name>: <why>".

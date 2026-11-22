@@ -19,6 +19,11 @@ Profiles live in `~/.local/share/wisp/profiles` (Linux), `~/Library/Application 
 The sidebar is the whole browser chrome: page controls, address, how many profiles are awake
 against the limit, and one box that finds a profile or creates it (type a name, press Enter).
 
+Switching profiles from the keyboard: Ctrl+K (Cmd+K on macOS) from the sidebar or from any page
+jumps to that box with the previous profile already picked, so Ctrl+K then Enter flips between
+two profiles; type a few letters or use the arrow keys for any other. A site that uses the key
+itself (Slack, Discord, GitHub) keeps it while its page has focus.
+
 ## Check
 
     cargo test -- --include-ignored

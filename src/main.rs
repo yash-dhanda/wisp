@@ -58,9 +58,17 @@ const CONTENT_TOP: u32 = mac::window::TITLEBAR;
 #[cfg(not(target_os = "macos"))]
 const CONTENT_TOP: u32 = 0;
 
+/// Runs in every page: Ctrl+K / Cmd+K asks for the sidebar's profile switcher. It listens last
+/// and stands down if the site already used the key (Slack, Discord and GitHub have their own).
+const PAGE_KEYS: &str = "window.addEventListener('keydown',e=>{\
+if(e.defaultPrevented||!(e.metaKey||e.ctrlKey)||e.altKey||e.shiftKey||e.key.toLowerCase()!=='k')return;\
+window.ipc.postMessage('switcher');e.preventDefault()})";
+
 enum Msg {
     /// Command from the sidebar page.
     Ui(String),
+    /// The page of this profile asked for the profile switcher (see `PAGE_KEYS`).
+    Switcher(String),
     /// A profile finished loading a page.
     Loaded(String),
     /// A profile's web process ended on its own: (profile, engine's reason).
@@ -198,6 +206,8 @@ struct App {
     tick: u64,
     /// RAM bench run: media may autoplay (worst-case load) and every page is muted.
     bench: bool,
+    /// The profile shown before the current one: the switcher offers it first.
+    previous: Option<String>,
     /// Names just renamed away or deleted, each with the time it stops being watched. WebKitGTK's
     /// network process outlives the webview by a moment and writes a `storage` folder back at
     /// the old path, which would show up as a profile nobody made. See `sweep_ghosts`.
@@ -266,6 +276,7 @@ impl App {
             forget,
             tick: 0,
             bench: false,
+            previous: None,
             ghosts: Vec::new(),
         };
         for name in app.names() {
@@ -285,21 +296,28 @@ impl App {
         fs::read_to_string(root.join(file)).ok()?.trim().parse().ok()
     }
 
+    /// Move the keyboard to the sidebar's find box, with the previous profile picked, so
+    /// "shortcut, Enter" flips between two profiles and "shortcut, a few letters, Enter" reaches
+    /// any other. Only the visible profile's page may ask.
+    fn switcher(&self, asker: &str) {
+        if self.active.as_deref() == Some(asker) {
+            let _ = self.ui.focus();
+            let _ = self.ui.evaluate_script("focusFind(true)");
+        }
+    }
+
     fn watch_ghost(&mut self, name: &str) {
         self.ghosts.retain(|(_, until)| Instant::now() < *until);
         self.ghosts.push((name.to_string(), Instant::now() + Self::GHOST_WINDOW));
     }
 
-    /// Remove what WebKit wrote back under a name that was just renamed away or deleted. Only a
-    /// folder holding nothing but `storage` goes, and only while the name is watched and not in
-    /// use again, so a profile the user has since made under that name is never touched.
+    /// Remove what WebKit wrote back under a name that was just renamed away or deleted. Only
+    /// while the name is watched and asleep: making a profile under that name again goes through
+    /// `load`, which stops the watch first, so a folder found here was not made by the user.
     fn sweep_ghosts(&self) {
         for (name, until) in &self.ghosts {
-            let dir = self.root.join(name);
-            let entries: Vec<_> = fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.file_name()).collect();
-            let debris = !entries.is_empty() && entries.iter().all(|e| e == "storage");
-            if Instant::now() < *until && !self.live.contains_key(name) && debris {
-                let _ = fs::remove_dir_all(&dir);
+            if Instant::now() < *until && !self.live.contains_key(name) {
+                let _ = fs::remove_dir_all(self.root.join(name));
             }
         }
     }
@@ -347,11 +365,19 @@ impl App {
         // One data folder per profile = separate cookies, storage and cache.
         let mut ctx = WebContext::new(Some(dir.clone()));
         let (proxy, owner) = (self.proxy.clone(), name.to_string());
+        let (keys, asker) = (self.proxy.clone(), name.to_string());
         let builder = WebViewBuilder::new_with_web_context(&mut ctx)
             .with_url(url)
             .with_visible(false)
             .with_autoplay(self.bench)
             .with_bounds(self.host.rects().1)
+            .with_initialization_script(PAGE_KEYS)
+            // Pages are untrusted: this one fixed word is all they can say to wisp.
+            .with_ipc_handler(move |request| {
+                if request.body() == "switcher" {
+                    let _ = keys.send_event(Msg::Switcher(asker.clone()));
+                }
+            })
             .with_on_page_load_handler(move |event, _| {
                 if matches!(event, PageLoadEvent::Finished) {
                     let _ = proxy.send_event(Msg::Loaded(owner.clone()));
@@ -415,7 +441,8 @@ impl App {
             }
         }
         if self.active.as_deref() != Some(name) {
-            if let Some(prev) = self.active_view() {
+            self.previous = self.active.take();
+            if let Some(prev) = self.previous.as_ref().and_then(|p| self.live.get(p)).map(|p| &p.view) {
                 quiet::hidden(prev);
             }
             if let Some(p) = self.live.get(name) {
@@ -730,6 +757,9 @@ impl App {
                 self.close(old);
                 fs::rename(self.root.join(old), self.root.join(new))?;
                 self.watch_ghost(old);
+                if self.previous.as_deref() == Some(old) {
+                    self.previous = Some(new.to_string());
+                }
                 // The marker files moved with the folder.
                 for set in [&mut self.pinned, &mut self.lite] {
                     if set.remove(old) {
@@ -784,7 +814,8 @@ impl App {
         let lite: Vec<&String> = self.lite.iter().collect();
         let loading: Vec<&String> = self.loading().collect();
         let extra = format!(
-            "{{pinned:{pinned:?},lite:{lite:?},loading:{loading:?},wispMB:{},freeMB:{},floorMB:{}}}",
+            "{{pinned:{pinned:?},lite:{lite:?},loading:{loading:?},prev:{:?},wispMB:{},freeMB:{},floorMB:{}}}",
+            self.previous.as_deref().unwrap_or(""),
             self.wisp_kb / 1024,
             self.free_kb / 1024,
             self.floor_mb
@@ -1193,6 +1224,7 @@ fn main() -> Res {
                     done = b.step(&mut app); // sidebar is up: start the run
                 }
             }
+            Event::UserEvent(Msg::Switcher(asker)) => app.switcher(&asker),
             Event::UserEvent(Msg::Loaded(name)) => {
                 let error = app.loaded(&name).err().map(|e| e.to_string()).unwrap_or_default();
                 app.sync(&error);
