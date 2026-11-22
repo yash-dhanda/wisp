@@ -75,6 +75,11 @@ It behaves like a Mac app:
 - Two-finger swipe on the trackpad goes back and forward.
 - The window has the Mac look: traffic lights in the sidebar, light or dark following System Settings.
 
+Not checked on a Mac yet: the page shortcuts above (switcher, numbers, address, reload, zoom,
+find) were built and tested on Linux. The web view library says Cmd+key does not reach page
+scripts in wisp's kind of view, so on macOS they may answer only to Control (Ctrl+K and so on)
+until they are added to the menu bar.
+
 `--bench` RAM numbers on macOS are physical footprint (what Activity Monitor shows), not PSS as on
 Linux, so do not compare the two. Bench pages are muted by a script, so a few may still make sound.
 

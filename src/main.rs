@@ -66,6 +66,10 @@ const CONTENT_TOP: u32 = 0;
 /// already used the key (Slack, Discord and GitHub have their own Ctrl+K).
 ///
 /// A profile is one page, so a link or script that wants a new window gets this one instead.
+// shortcut: on macOS wry answers NO to performKeyEquivalent for child webviews (its
+// wry_web_view.rs says Cmd+key then never reaches JavaScript), so there these keys probably
+// only work with Control, not Cmd. Not checked on a Mac. Upgrade: menu items in
+// src/mac/menu.rs with Cmd key equivalents that call `App::page_said` with the same words.
 // ponytail: covers the main frame's links and `window.open`. Sign-in popups that talk back to
 // the page that opened them (some "Sign in with ..." buttons) need a real second view.
 const PAGE_KEYS: &str = r#"
