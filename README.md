@@ -25,6 +25,9 @@ two profiles; type a few letters or use the arrow keys for any other. A site tha
 itself (Slack, Discord, GitHub) keeps it while its page has focus.
 Ctrl+1 to Ctrl+9 (Cmd on macOS) show the awake profile with that number in the sidebar, like tabs.
 
+A profile is one page: a link or script that asks for a new window opens in that same page.
+Sign-in popups that report back to the page that opened them may not finish.
+
 ## Check
 
     cargo test -- --include-ignored

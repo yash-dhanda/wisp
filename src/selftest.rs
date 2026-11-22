@@ -114,6 +114,19 @@ fn checks(app: &mut App, site: &Site, root: &Path) -> Result<(), String> {
         ensure(app.nth("c", 1).map_err(|e| e.to_string())?, || "place 1 did not switch".into())?;
         same("showing", app.active.as_deref(), Some("a"))
     })?;
+    check("a link or script that wants a new window opens in the same profile", || {
+        let page = app.active_view().ok_or("no page is showing")?;
+        ask(
+            page,
+            "(()=>{const a=document.createElement('a');a.href='/page-link';a.target='_blank';\
+             document.body.append(a);a.click();return 1})()",
+        )?;
+        wait(site, "the new-window link to load in this profile", || site.count("/page-link") >= 1)?;
+        let page = app.active_view().ok_or("no page is showing")?;
+        ask(page, "(()=>{window.open('/page-popup');return 1})()")?;
+        wait(site, "window.open to load in this profile", || site.count("/page-popup") >= 1)?;
+        same("still one page per profile", live(app), "a,c")
+    })?;
     check("rename moves the folder", || {
         ui(app, "ren:c:z")?;
         ensure(root.join("z").is_dir() && !root.join("c").exists(), || "c was not moved to z".into())?;

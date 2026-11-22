@@ -61,10 +61,17 @@ const CONTENT_TOP: u32 = 0;
 /// Runs in every page. With Ctrl (Cmd on macOS): K asks for the sidebar's profile switcher, and
 /// 1 to 9 ask for the awake profile in that place, the way browsers pick a tab. It listens last
 /// and stands down if the site already used the key (Slack, Discord and GitHub have their own K).
+///
+/// A profile is one page, so a link or script that wants a new window gets this one instead.
+// ponytail: covers the main frame's links and `window.open`. Sign-in popups that talk back to
+// the page that opened them (some "Sign in with ..." buttons) need a real second view.
 const PAGE_KEYS: &str = "window.addEventListener('keydown',e=>{\
 if(e.defaultPrevented||!(e.metaKey||e.ctrlKey)||e.altKey||e.shiftKey)return;\
 const k=e.key.toLowerCase(),m=k==='k'?'switcher':/^[1-9]$/.test(k)?'nth'+k:'';\
-if(m){window.ipc.postMessage(m);e.preventDefault()}})";
+if(m){window.ipc.postMessage(m);e.preventDefault()}});\
+document.addEventListener('click',e=>{const a=e.target&&e.target.closest&&e.target.closest('a[target]');\
+if(a&&!/^_(self|top|parent)$/i.test(a.target))a.target='_self'},true);\
+window.open=u=>{if(u)location.assign(u);return null}";
 
 enum Msg {
     /// Command from the sidebar page.
