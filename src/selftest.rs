@@ -100,6 +100,13 @@ fn checks(app: &mut App, site: &Site, root: &Path) -> Result<(), String> {
         ui(app, "del:z")?;
         ensure(!root.join("z").exists(), || "z is still on disk".into())?;
         same("profiles", app.names(), ["a", "b"])
+    })?;
+    // WebKitGTK's network process outlives the webview and writes `storage` back at the old
+    // path; neither a rename nor a delete of an awake profile may leave that behind as a profile.
+    check("deleting an awake profile leaves no ghost", || {
+        ui(app, "del:a")?;
+        settle(600);
+        same("profiles", app.names(), ["b"])
     })
 }
 

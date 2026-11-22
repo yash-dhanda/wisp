@@ -198,9 +198,15 @@ struct App {
     tick: u64,
     /// RAM bench run: media may autoplay (worst-case load) and every page is muted.
     bench: bool,
+    /// Names just renamed away or deleted, each with the time it stops being watched. WebKitGTK's
+    /// network process outlives the webview by a moment and writes a `storage` folder back at
+    /// the old path, which would show up as a profile nobody made. See `sweep_ghosts`.
+    ghosts: Vec<(String, Instant)>,
 }
 
 impl App {
+    /// How long a renamed or deleted name is watched for WebKit writing its folder back.
+    const GHOST_WINDOW: Duration = Duration::from_secs(30);
     /// Free RAM the pool keeps until the user picks another floor.
     const DEFAULT_FLOOR_MB: u64 = 2048;
     /// How often RAM is measured when nothing else happens.
@@ -260,6 +266,7 @@ impl App {
             forget,
             tick: 0,
             bench: false,
+            ghosts: Vec::new(),
         };
         for name in app.names() {
             let dir = app.root.join(&name);
@@ -278,10 +285,30 @@ impl App {
         fs::read_to_string(root.join(file)).ok()?.trim().parse().ok()
     }
 
+    fn watch_ghost(&mut self, name: &str) {
+        self.ghosts.retain(|(_, until)| Instant::now() < *until);
+        self.ghosts.push((name.to_string(), Instant::now() + Self::GHOST_WINDOW));
+    }
+
+    /// Remove what WebKit wrote back under a name that was just renamed away or deleted. Only a
+    /// folder holding nothing but `storage` goes, and only while the name is watched and not in
+    /// use again, so a profile the user has since made under that name is never touched.
+    fn sweep_ghosts(&self) {
+        for (name, until) in &self.ghosts {
+            let dir = self.root.join(name);
+            let entries: Vec<_> = fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.file_name()).collect();
+            let debris = !entries.is_empty() && entries.iter().all(|e| e == "storage");
+            if Instant::now() < *until && !self.live.contains_key(name) && debris {
+                let _ = fs::remove_dir_all(&dir);
+            }
+        }
+    }
+
     /// Every profile folder on disk, sorted.
     // ponytail: re-reads the folder and resends every name on each update. Fine for thousands
     // (measured: sidebar handles 20,000); cache the list if counts go far past that.
     fn names(&self) -> Vec<String> {
+        self.sweep_ghosts();
         let mut names: Vec<String> = fs::read_dir(&self.root)
             .into_iter()
             .flatten()
@@ -312,6 +339,7 @@ impl App {
         if self.live.contains_key(name) {
             return Ok(());
         }
+        self.ghosts.retain(|(ghost, _)| ghost != name); // the name is a real profile again
         let dir = self.root.join(name);
         fs::create_dir_all(&dir)?;
         let last = fs::read_to_string(dir.join("last_url")).unwrap_or_default();
@@ -686,6 +714,7 @@ impl App {
                 #[cfg(target_os = "macos")]
                 self.forget_stores();
                 fs::remove_dir_all(&dir)?;
+                self.watch_ghost(arg);
                 self.pinned.remove(arg);
                 self.lite.remove(arg);
             }
@@ -700,6 +729,7 @@ impl App {
                 let reopen = self.active.as_deref() == Some(old);
                 self.close(old);
                 fs::rename(self.root.join(old), self.root.join(new))?;
+                self.watch_ghost(old);
                 // The marker files moved with the folder.
                 for set in [&mut self.pinned, &mut self.lite] {
                     if set.remove(old) {
