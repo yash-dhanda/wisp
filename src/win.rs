@@ -1,23 +1,42 @@
 //! Windows-only parts (WebView2). main.rs calls them by the same names as the macOS ones.
 
-/// Ad and tracker blocking. WebView2 has no rule lists, so every request of a page is checked
-/// against the host list as it is made, and blocked ones get an empty 403 instead.
+/// Ad and tracker blocking, and lite mode. WebView2 has no rule lists, so every request of a page
+/// is checked as it is made, and blocked ones get an empty 403 instead.
 pub mod adblock {
-    use crate::rules::blocked_url;
+    use crate::rules::{Kind, blocked_url, lite_blocks};
+    use std::{cell::Cell, collections::HashMap, rc::Rc};
     use webview2_com::{Microsoft::Web::WebView2::Win32::*, WebResourceRequestedEventHandler, take_pwstr};
     use windows_core::{HSTRING, Interface, PWSTR};
     use wry::WebViewExtWindows;
 
+    thread_local! {
+        /// Each hooked webview's lite switch, by its COM pointer. An entry whose hook is gone
+        /// (its webview closed) holds the only count left and is dropped on the next `apply`.
+        static LITE: std::cell::RefCell<HashMap<usize, Rc<Cell<bool>>>> = Default::default();
+    }
+
     pub fn init(_: &std::path::Path) {}
 
     pub fn apply(view: &wry::WebView) {
+        let lite = Rc::new(Cell::new(false));
+        let webview = view.webview();
+        LITE.with_borrow_mut(|all| {
+            all.retain(|_, on| Rc::strong_count(on) > 1);
+            all.insert(webview.as_raw() as usize, lite.clone());
+        });
         // SAFETY: COM calls on the thread that made the webview, as wry makes them.
-        if let Err(e) = unsafe { hook(&view.webview(), view.environment()) } {
+        if let Err(e) = unsafe { hook(&webview, view.environment(), lite) } {
             eprintln!("ad blocking is off for this page: {e}");
         }
     }
 
-    unsafe fn hook(webview: &ICoreWebView2, env: ICoreWebView2Environment) -> windows_core::Result<()> {
+    /// Lite mode for this webview: images, media, fonts and other sites' scripts are blocked.
+    pub fn set_lite(view: &wry::WebView, on: bool) {
+        let key = view.webview().as_raw() as usize;
+        LITE.with_borrow(|all| all.get(&key).map(|lite| lite.set(on)));
+    }
+
+    unsafe fn hook(webview: &ICoreWebView2, env: ICoreWebView2Environment, lite: Rc<Cell<bool>>) -> windows_core::Result<()> {
         let every = HSTRING::from("*");
         unsafe {
             // Newer runtimes also send iframe and worker requests through the hook when asked to.
@@ -29,11 +48,33 @@ pub mod adblock {
                 )?,
                 Err(_) => webview.AddWebResourceRequestedFilter(&every, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)?,
             }
-            let handler = WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
+            let handler = WebResourceRequestedEventHandler::create(Box::new(move |sender, args| {
                 let Some(args) = args else { return Ok(()) };
                 let mut uri = PWSTR::null();
                 args.Request()?.Uri(&mut uri)?;
-                if blocked_url(&take_pwstr(uri)) {
+                let url = take_pwstr(uri);
+                let mut block = blocked_url(&url);
+                if !block && lite.get() {
+                    let mut context = COREWEBVIEW2_WEB_RESOURCE_CONTEXT::default();
+                    args.ResourceContext(&mut context)?;
+                    let kind = if context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE
+                        || context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA
+                        || context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT
+                    {
+                        Kind::Heavy
+                    } else if context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT {
+                        Kind::Script
+                    } else {
+                        Kind::Other
+                    };
+                    let mut page = PWSTR::null();
+                    let page = match sender {
+                        Some(webview) => webview.Source(&mut page).map(|()| take_pwstr(page)).unwrap_or_default(),
+                        None => String::new(),
+                    };
+                    block = lite_blocks(kind, &url, &page);
+                }
+                if block {
                     let reply = env.CreateWebResourceResponse(None, 403, &HSTRING::from("Blocked"), &HSTRING::new())?;
                     args.SetResponse(&reply)?;
                 }

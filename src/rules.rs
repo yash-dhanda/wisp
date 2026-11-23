@@ -24,19 +24,57 @@ fn hosts() -> impl Iterator<Item = &'static str> {
         .filter(|h| !h.is_empty() && !h.starts_with('#'))
 }
 
-/// Whether `url` goes to a blocked host or one of its subdomains: the same match as each rule of
-/// `rules_json`, for Windows, which has no rule lists and asks per request.
+/// The host of a URL with a `scheme://` part, lowercased, without port, user or trailing dot.
 #[cfg_attr(not(any(windows, test)), allow(dead_code))]
-pub fn blocked_url(url: &str) -> bool {
-    let Some((_, rest)) = url.split_once("://") else { return false };
+fn host_of(url: &str) -> Option<String> {
+    let (_, rest) = url.split_once("://")?;
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
     let host_port = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
     let host = match host_port.strip_prefix('[') {
         Some(v6) => v6.split(']').next().unwrap_or(""),
         None => host_port.split(':').next().unwrap_or(""),
     };
-    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    Some(host.trim_end_matches('.').to_ascii_lowercase())
+}
+
+/// Whether `url` goes to a blocked host or one of its subdomains: the same match as each rule of
+/// `rules_json`, for Windows, which has no rule lists and asks per request.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+pub fn blocked_url(url: &str) -> bool {
+    let Some(host) = host_of(url) else { return false };
     hosts().any(|h| host == h || host.strip_suffix(h).is_some_and(|sub| sub.ends_with('.')))
+}
+
+/// What a request is for, as far as lite mode cares.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+#[derive(Clone, Copy)]
+pub enum Kind {
+    Heavy, // image, video or audio, web font
+    Script,
+    Other,
+}
+
+/// Lite mode's rule (see `lite_rules_json`) for Windows, which asks per request: block heavy
+/// resources, and scripts from another site than the page's.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+pub fn lite_blocks(kind: Kind, url: &str, page: &str) -> bool {
+    match kind {
+        Kind::Heavy => true,
+        Kind::Other => false,
+        Kind::Script => match (host_of(url), host_of(page)) {
+            (Some(a), Some(b)) => site(&a) != site(&b),
+            _ => false,
+        },
+    }
+}
+
+/// A host's site: its last two labels. shortcut: wrong for two-part suffixes like `co.uk`, where
+/// it calls every `*.co.uk` one site; use the public suffix list if that matters.
+fn site(host: &str) -> &str {
+    match host.rmatch_indices('.').nth(1) {
+        Some((i, _)) => &host[i + 1..],
+        None => host,
+    }
 }
 
 /// The host list as a WebKit content-blocker rule list (one "block" rule per host).
@@ -131,6 +169,19 @@ mod tests {
         ] {
             assert!(!b(miss), "{miss} should not be blocked");
         }
+    }
+
+    #[test]
+    fn lite_blocks_heavy_and_other_sites_scripts_only() {
+        use super::{Kind, lite_blocks as lite};
+        let page = "https://www.youtube.com/watch?v=1";
+        assert!(lite(Kind::Heavy, "https://i.ytimg.com/a.jpg", page));
+        assert!(lite(Kind::Heavy, "https://www.youtube.com/a.woff2", page), "heavy is blocked even from the page's own site");
+        assert!(!lite(Kind::Script, "https://www.youtube.com/s/player.js", page));
+        assert!(!lite(Kind::Script, "https://m.youtube.com/s/x.js", page), "same site, other subdomain");
+        assert!(lite(Kind::Script, "https://www.googletagmanager.com/gtm.js", page));
+        assert!(!lite(Kind::Other, "https://anything.example/x", page));
+        assert!(!lite(Kind::Script, "https://a.example/x.js", "about:blank"), "no page host: leave it");
     }
 
     #[test]

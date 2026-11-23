@@ -40,10 +40,13 @@ mod pool;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod selftest;
 
-/// Lite mode per profile (a second rule list). macOS only for now.
+/// Lite mode per profile: a second rule list on macOS, a per-request check on Windows. Not on
+/// Linux yet.
 #[cfg(target_os = "macos")]
 use mac::adblock::set_lite;
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+use win::adblock::set_lite;
+#[cfg(target_os = "linux")]
 fn set_lite(_: &WebView, _: bool) {}
 
 /// Hidden profiles stop media; sleeping ones give back their disk cache. macOS and Windows
