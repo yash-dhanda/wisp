@@ -8,7 +8,7 @@ WebView2 on Windows).
   unloaded and reopens on the same page when clicked.
 - Ad and tracker hosts in `src/blocked_hosts.txt` are blocked, with their subdomains. Autoplay is off.
 - A pinned profile is never put to sleep automatically. Lite mode, per profile, blocks images,
-  video, fonts and other sites' scripts to save RAM (macOS and Windows; not Linux yet).
+  video, fonts and other sites' scripts to save RAM.
 
 ## Run
 

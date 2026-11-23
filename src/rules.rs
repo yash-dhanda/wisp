@@ -92,8 +92,7 @@ pub fn rules_json() -> String {
 /// Lite mode's rule list: blocks what makes heavy pages heavy in RAM (images, video and audio,
 /// web fonts, scripts from other sites) and leaves the page itself, its own scripts and its
 /// style sheets alone, so logins and layout mostly keep working.
-// Linux reads the same format; it calls this once lite mode lands there.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(windows, allow(dead_code))]
 pub fn lite_rules_json() -> String {
     concat!(
         r#"[{"trigger":{"url-filter":".*","resource-type":["image","media","font"]},"action":{"type":"block"}},"#,

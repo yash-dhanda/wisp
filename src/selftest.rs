@@ -183,6 +183,17 @@ fn checks(app: &mut App, site: &Site, root: &Path) -> Result<(), String> {
         let page = app.active_view().ok_or("no page is showing")?;
         same("selected text", ask(page, "String(getSelection())")?.as_str(), "\"needle\"")
     })?;
+    check("lite mode blocks images and the page still loads", || {
+        // a is on /page-popup, whose image comes from its own site: lite blocks it anyway.
+        let (images, loads) = (site.count("/control"), site.count("/page-popup"));
+        ui(app, "lite:a")?;
+        wait(site, "a to reload in lite mode", || site.count("/page-popup") > loads)?;
+        settle(500);
+        same("images loaded in lite mode", site.count("/control"), images)?;
+        let loads = site.count("/page-popup");
+        ui(app, "unlite:a")?;
+        wait(site, "a to reload with its image", || site.count("/page-popup") > loads && site.count("/control") > images)
+    })?;
     check("rename moves the folder", || {
         ui(app, "ren:c:z")?;
         ensure(root.join("z").is_dir() && !root.join("c").exists(), || "c was not moved to z".into())?;

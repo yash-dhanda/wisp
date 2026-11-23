@@ -40,14 +40,13 @@ mod pool;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod selftest;
 
-/// Lite mode per profile: a second rule list on macOS, a per-request check on Windows. Not on
-/// Linux yet.
+/// Lite mode per profile: a second rule list on Linux and macOS, a per-request check on Windows.
+#[cfg(target_os = "linux")]
+use adblock::set_lite;
 #[cfg(target_os = "macos")]
 use mac::adblock::set_lite;
 #[cfg(windows)]
 use win::adblock::set_lite;
-#[cfg(target_os = "linux")]
-fn set_lite(_: &WebView, _: bool) {}
 
 /// Hidden profiles stop media; sleeping ones give back their disk cache. macOS and Windows
 /// (see `mac::quiet`, `win::quiet`); nothing yet on Linux.
@@ -1245,63 +1244,94 @@ mod mem {
 mod adblock {
     use gtk::gio::ffi::GAsyncResult;
     use gtk::glib::{self, ffi::gpointer, gobject_ffi::GObject, object::ObjectType, translate::ToGlibPtr};
-    use crate::rules::rules_json;
+    use crate::rules::{lite_rules_json, rules_json};
     use std::{cell::Cell, ffi::CString, path::Path, ptr};
     use webkit2gtk_sys as wk;
 
+    type Filter = *mut wk::WebKitUserContentFilter;
+
     thread_local! {
-        /// Null until WebKit has compiled the rules, a few ms after start. A profile opened
-        /// before that runs unfiltered until it is next loaded.
-        static FILTER: Cell<*mut wk::WebKitUserContentFilter> = const { Cell::new(ptr::null_mut()) };
+        /// Null until WebKit has compiled each list, a few ms after start. A profile opened
+        /// before that runs without it until it is next loaded.
+        static HOSTS: Cell<Filter> = const { Cell::new(ptr::null_mut()) };
+        /// Lite mode's list (see `set_lite`).
+        static LITE: Cell<Filter> = const { Cell::new(ptr::null_mut()) };
     }
 
     pub fn init(store_dir: &Path) {
-        let json = glib::Bytes::from_owned(rules_json().into_bytes());
         let _ = std::fs::create_dir_all(store_dir);
         let Ok(dir) = CString::new(store_dir.to_string_lossy().as_bytes()) else { return };
-        // SAFETY: all pointers are valid for the call; WebKit copies the path and takes its own
-        // reference on the bytes. The store is deliberately never freed (it lives as long as the app).
+        // SAFETY: all pointers are valid for the calls; WebKit copies the path and identifiers
+        // and takes its own reference on the bytes. The store is deliberately never freed (it
+        // lives as long as the app).
         unsafe {
             let store = wk::webkit_user_content_filter_store_new(dir.as_ptr());
-            wk::webkit_user_content_filter_store_save(
-                store,
-                c"wisp-hosts".as_ptr(),
-                json.to_glib_none().0,
-                ptr::null_mut(),
-                Some(saved),
-                ptr::null_mut(),
-            );
+            for (id, json, done) in [
+                (c"wisp-hosts", rules_json(), saved_hosts as Saved),
+                (c"wisp-lite", lite_rules_json(), saved_lite as Saved),
+            ] {
+                let json = glib::Bytes::from_owned(json.into_bytes());
+                wk::webkit_user_content_filter_store_save(store, id.as_ptr(), json.to_glib_none().0, ptr::null_mut(), Some(done), ptr::null_mut());
+            }
         }
     }
 
-    unsafe extern "C" fn saved(store: *mut GObject, result: *mut GAsyncResult, _: gpointer) {
+    type Saved = unsafe extern "C" fn(*mut GObject, *mut GAsyncResult, gpointer);
+
+    unsafe extern "C" fn saved_hosts(store: *mut GObject, result: *mut GAsyncResult, _: gpointer) {
+        // SAFETY: GLib calls this on the main thread with the store and result of its save.
+        unsafe { keep(store, result, &HOSTS, "ad blocking is off") }
+    }
+
+    unsafe extern "C" fn saved_lite(store: *mut GObject, result: *mut GAsyncResult, _: gpointer) {
+        // SAFETY: as `saved_hosts`.
+        unsafe { keep(store, result, &LITE, "lite mode is off") }
+    }
+
+    /// Finish a save and keep the compiled filter (an owned reference, for the life of the app).
+    unsafe fn keep(store: *mut GObject, result: *mut GAsyncResult, slot: &'static std::thread::LocalKey<Cell<Filter>>, off: &str) {
         let mut error = ptr::null_mut();
-        // SAFETY: called by GLib on the main thread with the store and result of the save above.
+        // SAFETY: the store and result come straight from GLib's callback for this save.
         let filter = unsafe { wk::webkit_user_content_filter_store_save_finish(store.cast(), result, &mut error) };
         if filter.is_null() {
-            eprintln!("ad blocking is off: the rule list did not compile");
+            eprintln!("{off}: the rule list did not compile");
             if !error.is_null() {
                 // SAFETY: a non-null GError out-param is owned by the caller.
                 unsafe { glib::ffi::g_error_free(error) };
             }
             return;
         }
-        FILTER.with(|f| f.set(filter)); // owned reference, kept for the life of the app
+        slot.with(|f| f.set(filter));
     }
 
-    pub fn apply(view: &wry::WebView) {
+    /// Add or remove one of the compiled lists on a page. Nothing happens before it compiled.
+    fn switch(view: &wry::WebView, list: &'static std::thread::LocalKey<Cell<Filter>>, on: bool) {
         use wry::WebViewExtUnix;
-        let filter = FILTER.with(Cell::get);
+        let filter = list.with(Cell::get);
         if filter.is_null() {
             return;
         }
         let webview = view.webview();
-        // SAFETY: `webview` is alive for both calls; the manager belongs to it and takes its
-        // own reference on the filter.
+        // SAFETY: `webview` is alive for both calls; the manager belongs to it and takes (or
+        // drops) its own reference on the filter.
         unsafe {
             let manager = wk::webkit_web_view_get_user_content_manager(webview.as_ptr());
-            wk::webkit_user_content_manager_add_filter(manager, filter);
+            if on {
+                wk::webkit_user_content_manager_add_filter(manager, filter);
+            } else {
+                wk::webkit_user_content_manager_remove_filter(manager, filter);
+            }
         }
+    }
+
+    pub fn apply(view: &wry::WebView) {
+        switch(view, &HOSTS, true);
+    }
+
+    /// Lite mode for this page: images, media, fonts and other sites' scripts are blocked. The
+    /// page reloads, so what it already loaded goes too (or comes back).
+    pub fn set_lite(view: &wry::WebView, on: bool) {
+        switch(view, &LITE, on);
     }
 }
 
