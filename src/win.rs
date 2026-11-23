@@ -166,17 +166,19 @@ pub fn on_crash(view: &wry::WebView, proxy: tao::event_loop::EventLoopProxy<crat
     }
 }
 
-/// Hidden profiles ask WebView2 to use less memory: it then frees caches and may page the
-/// background page out. Sleeping profiles need nothing more on Windows.
+/// Hidden profiles stop playing media (see `crate::quiet_media`) and ask WebView2 to use less
+/// memory: it then frees caches and may page the background page out.
 pub mod quiet {
     use wry::{MemoryUsageLevel, WebViewExtWindows};
 
     pub fn hidden(view: &wry::WebView) {
+        let _ = view.evaluate_script(&crate::quiet_media(true));
         let _ = view.set_memory_usage_level(MemoryUsageLevel::Low);
     }
 
     pub fn shown(view: &wry::WebView) {
         let _ = view.set_memory_usage_level(MemoryUsageLevel::Normal);
+        let _ = view.evaluate_script(&crate::quiet_media(false));
     }
 
     pub fn trim(_: &std::path::Path) {}

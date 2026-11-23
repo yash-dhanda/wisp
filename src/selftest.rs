@@ -77,6 +77,12 @@ fn checks(app: &mut App, site: &Site, root: &Path) -> Result<(), String> {
         let saved = fs::read_to_string(root.join("a/last_url")).map_err(|e| format!("a/last_url: {e}"))?;
         same("saved address", saved, site.page("a"))
     })?;
+    #[cfg(target_os = "linux")]
+    check("asleep profile gave back its disk cache", || {
+        ensure(root.join("b/WebKitCache").exists(), || "an awake profile has no WebKitCache to compare with".into())?;
+        ensure(!root.join("a/WebKitCache").exists(), || "a is asleep but kept its WebKitCache".into())?;
+        ensure(root.join("a/cookies").exists(), || "a lost its cookies file".into())
+    })?;
     check("ad block", || {
         ensure(site.count("/hit") == 0, || format!("the blocked host was requested; the site saw {:?}", site.seen()))
     })?;
@@ -193,6 +199,10 @@ fn checks(app: &mut App, site: &Site, root: &Path) -> Result<(), String> {
         let loads = site.count("/page-popup");
         ui(app, "unlite:a")?;
         wait(site, "a to reload with its image", || site.count("/page-popup") > loads && site.count("/control") > images)
+    })?;
+    check("hidden profiles pause their media and get it back when shown", || {
+        let page = app.active_view().ok_or("no page is showing")?;
+        same("media check run in the page", ask(page, &fake_media_page())?.as_str(), "\"ok\"")
     })?;
     check("rename moves the folder", || {
         ui(app, "ren:c:z")?;
@@ -381,4 +391,59 @@ fn pump() {
     // SAFETY: runs the calling thread's run loop in CoreFoundation's own default mode; nothing
     // else is required. That thread is the main one: tao refuses to build its loop elsewhere.
     turn(|| unsafe { CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.005, 1) });
+}
+
+/// A page with a playing video, a paused audio, a call's video and a same-origin iframe with
+/// a playing audio. `HIDDEN` and `SHOWN` are replaced by the scripts wisp runs.
+const FAKE_PAGE: &str = r#"(() => {
+  const fail = msg => { throw new Error(msg) };
+  const media = (localName, paused, srcObject = null) => ({
+    localName, paused, srcObject, dataset: {},
+    pause() { this.paused = true },
+    play() { this.paused = false; return Promise.resolve() },
+  });
+  const page = (items, frames) => ({
+    defaultView: { listeners: [], addEventListener(type, fn, capture) { this.listeners.push({ type, fn, capture }) } },
+    querySelectorAll: sel => ({
+      'video, audio': items,
+      '[data-wisp-paused]': items.filter(m => 'wispPaused' in m.dataset),
+      'iframe, frame': frames,
+    })[sel] ?? fail('unexpected selector ' + sel),
+  });
+  const video = media('video', false), audio = media('audio', true);
+  const call = media('video', false, { getTracks: () => [] }), inner = media('audio', false);
+  const items = [video, audio, call];
+  const document = page(items, [{ contentDocument: page([inner], []) }, { contentDocument: null }]);
+  const listeners = document.defaultView.listeners;
+  const play = (m, isTrusted = true) => { m.paused = false; listeners[0].fn({ type: 'play', target: m, isTrusted }) };
+
+  HIDDEN;
+  if (!video.paused || !inner.paused) fail('playing media is paused, in iframes too');
+  if (call.paused) fail('a call keeps playing');
+  if ('wispPaused' in audio.dataset) fail('media the page had paused is not marked');
+  const [first] = listeners;
+  if (listeners.length !== 1 || first.type !== 'play' || first.capture !== true) fail('one capture-phase play listener');
+  const late = media('video', true), fake = media('audio', true);
+  items.push(late, fake);
+  play(late);
+  if (!late.paused) fail('media started while hidden is paused');
+  play(fake, false);
+  if (fake.paused) fail('a synthetic play event is ignored');
+  fake.paused = true;
+  HIDDEN;
+  if (listeners.length !== 1) fail('the listener is added once');
+
+  SHOWN;
+  if (video.paused || inner.paused || late.paused) fail('what wisp paused plays again');
+  if (!audio.paused || !fake.paused) fail('what the page paused stays paused');
+  if (items.some(m => 'wispPaused' in m.dataset)) fail('the marks are gone');
+  const next = media('video', true);
+  play(next);
+  if (next.paused) fail('shown pages play freely');
+  return 'ok';
+})()"#;
+
+/// `FAKE_PAGE` with wisp's hide and show scripts in it: run in a page, it returns `"ok"`.
+pub fn fake_media_page() -> String {
+    FAKE_PAGE.replace("HIDDEN", &crate::quiet_media(true)).replace("SHOWN", &crate::quiet_media(false))
 }

@@ -48,13 +48,23 @@ use mac::adblock::set_lite;
 #[cfg(windows)]
 use win::adblock::set_lite;
 
-/// Hidden profiles stop media; sleeping ones give back their disk cache. macOS and Windows
-/// (see `mac::quiet`, `win::quiet`); nothing yet on Linux.
+/// Hidden profiles stop playing media (see `quiet_media`); one put to sleep gives back its disk
+/// cache, so hundreds of sleeping profiles do not fill the disk. Cookies, storage and logins
+/// stay. macOS and Windows have their own (`mac::quiet`, `win::quiet`).
 #[cfg(target_os = "linux")]
 mod quiet {
-    pub fn hidden(_: &wry::WebView) {}
-    pub fn shown(_: &wry::WebView) {}
-    pub fn trim(_: &std::path::Path) {}
+    pub fn hidden(view: &wry::WebView) {
+        let _ = view.evaluate_script(&crate::quiet_media(true));
+    }
+
+    pub fn shown(view: &wry::WebView) {
+        let _ = view.evaluate_script(&crate::quiet_media(false));
+    }
+
+    /// WebKitGTK keeps the HTTP cache in `WebKitCache` inside the profile's folder.
+    pub fn trim(dir: &std::path::Path) {
+        let _ = std::fs::remove_dir_all(dir.join("WebKitCache"));
+    }
 }
 
 /// Logical px between the top of the window and the page view. On macOS the transparent title
@@ -100,6 +110,47 @@ window.addEventListener('keydown', e => {
   e.preventDefault();
 });
 "#;
+
+/// Runs in the page with `true` when the profile is hidden and `false` when it is shown again,
+/// so a hidden profile spends no CPU decoding media nobody sees or hears.
+///
+/// Hiding pauses every playing `video` and `audio` and marks it `data-wisp-paused`. While hidden,
+/// a capture-phase `play` listener pauses whatever the page starts, and marks it too; synthetic
+/// `play` events are ignored. Showing resumes only marked media, so what the user paused stays
+/// paused. Media fed by a call (`srcObject` is a stream) keeps playing: the call runs either
+/// way, so pausing it saves little and would cut the user off.
+///
+/// ponytail: cross-origin iframes, shadow roots and media never put in the page (`new Audio()`)
+/// are out of reach, and iframes added or pages loaded while hidden get no listener.
+const QUIET_MEDIA: &str = r#"(hide => {
+  const live = m => !!m.srcObject && 'getTracks' in m.srcObject;
+  const pause = m => { m.dataset.wispPaused = ''; m.pause(); };
+  const each = d => {
+    const w = d.defaultView;
+    if (!w) return;
+    if (!('__wispHidden' in w)) {
+      w.addEventListener('play', e => {
+        if (w.__wispHidden && e.isTrusted && !live(e.target)) pause(e.target);
+      }, true);
+    }
+    w.__wispHidden = hide;
+    if (hide) {
+      for (const m of d.querySelectorAll('video, audio')) if (!m.paused && !live(m)) pause(m);
+    } else {
+      for (const m of d.querySelectorAll('[data-wisp-paused]')) {
+        delete m.dataset.wispPaused;
+        if (m.paused) m.play()?.catch(() => {});
+      }
+    }
+    for (const f of d.querySelectorAll('iframe, frame')) if (f.contentDocument) each(f.contentDocument);
+  };
+  each(document);
+})"#;
+
+/// The script hiding (`true`) or showing (`false`) a profile runs in its page.
+fn quiet_media(hide: bool) -> String {
+    format!("{QUIET_MEDIA}({hide})")
+}
 
 /// Runs in every page. A profile is one page, so a link or script that wants a new window gets
 /// this one instead.
