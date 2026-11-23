@@ -45,6 +45,31 @@ pub mod adblock {
     }
 }
 
+/// Tell the event loop when a profile's page dies: its renderer or its browser process ended.
+/// main.rs then puts the profile to sleep with a message, as on Linux and macOS. GPU, utility
+/// and iframe processes are left alone: WebView2 restarts those by itself.
+pub fn on_crash(view: &wry::WebView, proxy: tao::event_loop::EventLoopProxy<crate::Msg>, name: String) {
+    use webview2_com::{Microsoft::Web::WebView2::Win32::*, ProcessFailedEventHandler};
+    use wry::WebViewExtWindows;
+    let handler = ProcessFailedEventHandler::create(Box::new(move |_, args| {
+        let Some(args) = args else { return Ok(()) };
+        let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+        // SAFETY: a valid out-pointer for the event's own args, on the UI thread.
+        unsafe { args.ProcessFailedKind(&mut kind)? };
+        if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED
+            || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED
+        {
+            let _ = proxy.send_event(crate::Msg::Died(name.clone(), "crashed".to_string()));
+        }
+        Ok(())
+    }));
+    let mut token = 0;
+    // SAFETY: COM call on the thread that made the webview, as wry makes them.
+    if let Err(e) = unsafe { view.webview().add_ProcessFailed(&handler, &mut token) } {
+        eprintln!("a crashed page will show blank instead of going to sleep: {e}");
+    }
+}
+
 /// Hidden profiles ask WebView2 to use less memory: it then frees caches and may page the
 /// background page out. Sleeping profiles need nothing more on Windows.
 pub mod quiet {

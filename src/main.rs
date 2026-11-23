@@ -122,7 +122,6 @@ enum Msg {
     /// A profile finished loading a page.
     Loaded(String),
     /// A profile's web process ended on its own: (profile, engine's reason).
-    #[cfg_attr(windows, allow(dead_code))] // WebView2 hookup comes with the Windows work
     Died(String, String),
 }
 
@@ -539,6 +538,8 @@ impl App {
                 None
             });
         }
+        #[cfg(windows)]
+        win::on_crash(&view, self.proxy.clone(), name.to_string());
         #[cfg(target_os = "linux")]
         if self.bench {
             use gtk::glib::object::ObjectType;
