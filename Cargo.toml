@@ -21,7 +21,9 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-core-foundation", "NSApplication", "NSAppearance", "NSMenu", "NSMenuItem", "NSResponder", "NSWindow", "NSView", "NSVisualEffectView", "NSColor", "NSColorList", "NSEvent"] }
 objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "WKContentRuleList", "WKContentRuleListStore", "WKUserContentController", "WKWebsiteDataStore", "WKWebsiteDataRecord"] }
 
-# Also already in Cargo.lock through wry: the WebView2 request hook for ad blocking.
+# Also already in Cargo.lock through wry: the WebView2 request hook for ad blocking, and the
+# process and memory calls for RAM numbers.
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.39"
 windows-core = "0.62"
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Diagnostics_ToolHelp", "Win32_System_ProcessStatus", "Win32_System_SystemInformation", "Win32_System_Threading"] }

@@ -60,3 +60,114 @@ pub mod quiet {
 
     pub fn trim(_: &std::path::Path) {}
 }
+
+/// RAM and CPU of wisp and the WebView2 processes under it (the browser, renderer, GPU and
+/// utility processes, all `msedgewebview2.exe`), and the machine's free RAM. Feeds the pool's
+/// RAM floor and `--bench`.
+pub mod mem {
+    use std::collections::{BTreeMap, HashMap};
+    use windows::Win32::{
+        Foundation::{CloseHandle, FILETIME, HANDLE},
+        System::{
+            Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS},
+            ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX},
+            SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX},
+            Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
+        },
+    };
+
+    pub const METRIC: &str = "private bytes (the Commit size column in Task Manager's Details tab)";
+
+    /// Every process in wisp's tree: (pid, exe name).
+    fn tree() -> Vec<(u32, String)> {
+        let (mut parent, mut name) = (HashMap::new(), HashMap::new());
+        // SAFETY: a process snapshot walked with a correctly sized entry, then closed.
+        unsafe {
+            let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return Vec::new() };
+            let mut entry = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+            let mut more = Process32FirstW(snap, &mut entry).is_ok();
+            while more {
+                parent.insert(entry.th32ProcessID, entry.th32ParentProcessID);
+                let len = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
+                name.insert(entry.th32ProcessID, String::from_utf16_lossy(&entry.szExeFile[..len]));
+                more = Process32NextW(snap, &mut entry).is_ok();
+            }
+            let _ = CloseHandle(snap);
+        }
+        let me = std::process::id();
+        // Windows reuses process ids, so a parent id can point at an unrelated newer process and
+        // even loop; 64 steps up is far deeper than any real tree.
+        let mine = |mut pid: u32| {
+            for _ in 0..64 {
+                if pid == me {
+                    return true;
+                }
+                match parent.get(&pid) {
+                    Some(&up) if up != pid && up != 0 => pid = up,
+                    _ => return false,
+                }
+            }
+            false
+        };
+        name.into_iter().filter(|(pid, _)| mine(*pid)).collect()
+    }
+
+    /// Run `read` on a handle to `pid` that may only query it, then close the handle.
+    fn query<T>(pid: u32, read: impl FnOnce(HANDLE) -> Option<T>) -> Option<T> {
+        // SAFETY: the handle is used only inside `read` and closed right after.
+        unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+            let out = read(handle);
+            let _ = CloseHandle(handle);
+            out
+        }
+    }
+
+    fn private_kb(pid: u32) -> Option<u64> {
+        query(pid, |handle| {
+            let mut counters = PROCESS_MEMORY_COUNTERS_EX::default();
+            let size = size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
+            // SAFETY: the _EX struct starts with the plain one and `size` says which it is.
+            unsafe { GetProcessMemoryInfo(handle, (&raw mut counters).cast::<PROCESS_MEMORY_COUNTERS>(), size) }.ok()?;
+            Some(counters.PrivateUsage as u64 / 1024)
+        })
+    }
+
+    pub fn tree_pss_by_name() -> BTreeMap<String, (u32, u64)> {
+        let mut by_name = BTreeMap::new();
+        for (pid, name) in tree() {
+            let Some(kb) = private_kb(pid) else { continue };
+            let slot: &mut (u32, u64) = by_name.entry(name).or_default();
+            slot.0 += 1;
+            slot.1 += kb;
+        }
+        by_name
+    }
+
+    pub fn tree_pss_kb() -> u64 {
+        tree_pss_by_name().values().map(|v| v.1).sum()
+    }
+
+    /// CPU time the whole tree has used, in hundredths of a second like Linux clock ticks.
+    pub fn tree_cpu_ticks() -> u64 {
+        let ticks = |pid| {
+            query(pid, |handle| {
+                let [mut created, mut exited, mut kernel, mut user] = [FILETIME::default(); 4];
+                // SAFETY: four valid out-pointers for a handle that may query the process.
+                unsafe { GetProcessTimes(handle, &mut created, &mut exited, &mut kernel, &mut user) }.ok()?;
+                let hns = |t: FILETIME| (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime);
+                Some((hns(kernel) + hns(user)) / 100_000) // 100 ns units to 1/100 s
+            })
+        };
+        tree().into_iter().filter_map(|(pid, _)| ticks(pid)).sum()
+    }
+
+    pub fn available_kb() -> u64 {
+        let mut status = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+        // SAFETY: a correctly sized struct that Windows fills in.
+        match unsafe { GlobalMemoryStatusEx(&mut status) } {
+            Ok(()) => status.ullAvailPhys / 1024,
+            Err(_) => 0,
+        }
+    }
+}

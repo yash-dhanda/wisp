@@ -2494,6 +2494,7 @@ dependencies = [
  "tao",
  "webkit2gtk-sys",
  "webview2-com",
+ "windows",
  "windows-core",
  "wry",
 ]

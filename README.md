@@ -54,7 +54,8 @@ Opens up to 20 throwaway profiles on that address, lets them run, then prints RA
 and per engine process, CPU in use, video state and disk per profile, and deletes them.
 Give a big count (say 500) to find the ceiling: it stops opening profiles once free RAM drops
 under 5 GB. In a bench run pages are muted and media may autoplay, so it measures the worst case.
-Linux and macOS (see the macOS section for what the numbers mean there); not Windows yet.
+The numbers are PSS on Linux, physical footprint on macOS and private bytes on Windows, so do not
+compare them across systems.
 
 ## NVIDIA on Linux
 
@@ -110,4 +111,5 @@ are not in the repo.
 Push to GitHub: the `build` workflow uploads `wisp.exe` as an artifact.
 Ad blocking on Windows checks each request against the host list as it is made. Profiles in the
 background ask WebView2 to use less memory. Both were written and type-checked on Linux and have
-not run on Windows yet. No RAM numbers on Windows yet, so the pool there goes by the limit only.
+not run on Windows yet. RAM numbers on Windows are private bytes of wisp and its WebView2
+processes, read the same way Task Manager does; the pool's RAM floor and `--bench` use them.

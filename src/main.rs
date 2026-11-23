@@ -35,7 +35,7 @@ use mac::{adblock, mem, quiet};
 #[cfg(windows)]
 mod win;
 #[cfg(windows)]
-use win::{adblock, quiet};
+use win::{adblock, mem, quiet};
 mod pool;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod selftest;
@@ -1273,9 +1273,8 @@ mod adblock {
     }
 }
 
-// ponytail: no RAM numbers on Windows yet. Add a job-object / process-tree working-set sum
-// when the Windows build lands.
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+/// Other systems: no RAM numbers, so the pool goes by the profile limit only.
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 mod mem {
     pub const METRIC: &str = "none";
     pub fn tree_pss_by_name() -> std::collections::BTreeMap<String, (u32, u64)> {
