@@ -95,7 +95,9 @@ pub const DATA_FILE: &str = "webview2_data";
 const PENDING: &str = ".webview2_forget";
 
 /// Note where WebView2 keeps this profile's site data, so deleting the profile can remove it.
-pub fn remember_data(view: &wry::WebView, dir: &std::path::Path) {
+/// An error means this WebView2 runtime has no profiles (older than 101): wry then puts every
+/// webview in the same default profile, which would mix logins, so the caller must not use it.
+pub fn remember_data(view: &wry::WebView, dir: &std::path::Path) -> windows_core::Result<()> {
     use webview2_com::{Microsoft::Web::WebView2::Win32::ICoreWebView2_13, take_pwstr};
     use windows_core::{Interface, PWSTR};
     use wry::WebViewExtWindows;
@@ -106,16 +108,16 @@ pub fn remember_data(view: &wry::WebView, dir: &std::path::Path) {
             profile.ProfilePath(&mut path).map(|()| take_pwstr(path))
         })
     };
-    match path {
-        Ok(path) => drop(std::fs::write(dir.join(DATA_FILE), path)),
-        Err(e) => eprintln!("deleting this profile will leave its site data behind: {e}"),
-    }
+    let _ = std::fs::write(dir.join(DATA_FILE), path?);
+    Ok(())
 }
 
-/// Remove a deleted profile's site data now, or at the next start if WebView2 still holds it.
-/// Only a folder strictly inside wisp's shared WebView2 folder is ever removed.
+/// Remove a deleted profile's site data now, and again at the next start: the shared browser
+/// process may still hold the profile and write files back after a removal that looked done.
+/// Only a profile folder inside wisp's shared WebView2 folder is ever removed (see `ours`).
 pub fn forget(root: &std::path::Path, data: &std::path::Path) {
-    if ours(root, data) && std::fs::remove_dir_all(data).is_err() {
+    if ours(root, data) {
+        let _ = std::fs::remove_dir_all(data);
         use std::io::Write;
         if let Ok(mut list) = std::fs::OpenOptions::new().create(true).append(true).open(root.join(PENDING)) {
             let _ = writeln!(list, "{}", data.display());
@@ -137,9 +139,16 @@ pub fn forget_pending(root: &std::path::Path) {
     let _ = if left.is_empty() { std::fs::remove_file(&file) } else { std::fs::write(&file, left.join("\n")) };
 }
 
+/// WebView2 keeps a profile at `.webview2\EBWebView\<name>`: at least two levels down, so a
+/// damaged `webview2_data` naming `.webview2\EBWebView` (every profile) is refused.
 fn ours(root: &std::path::Path, data: &std::path::Path) -> bool {
-    crate::strictly_inside(&root.join(SHARED), data)
+    crate::inside_at_depth(&root.join(SHARED), data, 2)
 }
+
+/// The folder the sidebar's webview keeps its (empty) data in: wisp's own, so wisp runs from a
+/// folder it cannot write to, like Program Files. Not the profiles' shared one, whose browser
+/// is started with other options.
+pub const SIDEBAR: &str = ".webview2-sidebar";
 
 /// Tell the event loop when a profile's page dies: its renderer or its browser process ended.
 /// main.rs then puts the profile to sleep with a message, as on Linux and macOS. GPU, utility
@@ -232,7 +241,11 @@ pub mod mem {
             }
             false
         };
-        name.into_iter().filter(|(pid, _)| mine(*pid)).collect()
+        // Only wisp and WebView2's processes: a leftover process whose dead parent's id went to
+        // wisp would otherwise be counted too.
+        name.into_iter()
+            .filter(|(pid, exe)| *pid == me || (exe.eq_ignore_ascii_case("msedgewebview2.exe") && mine(*pid)))
+            .collect()
     }
 
     /// Run `read` on a handle to `pid` that may only query it, then close the handle.

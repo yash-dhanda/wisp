@@ -195,11 +195,13 @@ fn data_root() -> PathBuf {
     base.join("wisp").join("profiles")
 }
 
-/// Whether `path` lies strictly inside `dir`, with no `..` that could climb back out. Guards
-/// removals of folders whose path came from a file (Windows site data, see `win::forget`).
+/// Whether `path` lies at least `depth` levels inside `dir`, with no `..` that could climb back
+/// out. Guards removals of folders whose path came from a file (Windows site data, see
+/// `win::forget`).
 #[cfg(any(windows, test))]
-fn strictly_inside(dir: &Path, path: &Path) -> bool {
-    path != dir && path.starts_with(dir) && !path.components().any(|c| matches!(c, std::path::Component::ParentDir))
+fn inside_at_depth(dir: &Path, path: &Path, depth: usize) -> bool {
+    !path.components().any(|c| matches!(c, std::path::Component::ParentDir))
+        && path.strip_prefix(dir).is_ok_and(|rest| rest.components().count() >= depth.max(1))
 }
 
 /// A profile's site-data id on macOS (data store) and Windows (WebView2 profile name): 16 random
@@ -350,8 +352,15 @@ impl App {
         // Lets the sidebar's stylesheet leave room for the traffic lights.
         #[cfg(target_os = "macos")]
         let html = html.replacen(r#"<html lang="en">"#, r#"<html lang="en" data-os="mac">"#, 1);
+        // Windows: a data folder of wisp's own (see `win::SIDEBAR`), kept for the app's life.
+        #[cfg(windows)]
+        let sidebar = Box::leak(Box::new(WebContext::new(Some(root.join(win::SIDEBAR)))));
+        #[cfg(windows)]
+        let builder = WebViewBuilder::new_with_web_context(sidebar);
+        #[cfg(not(windows))]
+        let builder = WebViewBuilder::new();
         let ui = host.attach(
-            WebViewBuilder::new()
+            builder
                 .with_html(html)
                 .with_bounds(host.rects().0)
                 .with_ipc_handler(move |req| drop(ipc.send_event(Msg::Ui(req.into_body())))),
@@ -594,7 +603,9 @@ impl App {
         };
         let view = self.host.attach(builder)?;
         #[cfg(windows)]
-        win::remember_data(&view, &dir);
+        win::remember_data(&view, &dir).map_err(|e| {
+            format!("This WebView2 is too old to keep profiles apart ({e}). Update Microsoft Edge WebView2 Runtime.")
+        })?;
         adblock::apply(&view);
         if self.lite.contains(name) {
             set_lite(&view, true);
@@ -1542,13 +1553,16 @@ mod tests {
     }
 
     #[test]
-    fn strictly_inside_refuses_the_folder_itself_siblings_and_climbing_out() {
-        use super::strictly_inside as inside;
+    fn inside_at_depth_refuses_shallow_paths_siblings_and_climbing_out() {
+        use super::inside_at_depth as inside;
         use std::path::Path;
         let dir = Path::new("/p/.webview2");
-        assert!(inside(dir, Path::new("/p/.webview2/EBWebView/ab12")));
-        for bad in ["/p/.webview2", "/p/.webview2/", "/p", "/p/.webview2x/a", "/p/.webview2/../a", "/p/.webview2/a/../../b", "", "a"] {
-            assert!(!inside(dir, Path::new(bad)), "{bad}");
+        assert!(inside(dir, Path::new("/p/.webview2/EBWebView/ab12"), 2));
+        assert!(inside(dir, Path::new("/p/.webview2/EBWebView"), 1));
+        assert!(!inside(dir, Path::new("/p/.webview2/EBWebView"), 2), "every profile lives there");
+        assert!(inside(dir, Path::new("/p/.webview2/x"), 0) && !inside(dir, dir, 0), "depth 0 still means inside");
+        for bad in ["/p/.webview2", "/p/.webview2/", "/p", "/p/.webview2x/a/b", "/p/.webview2/a/../b/c", "/p/.webview2/../a/b", "", "a"] {
+            assert!(!inside(dir, Path::new(bad), 2), "{bad}");
         }
     }
 
