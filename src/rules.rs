@@ -1,5 +1,5 @@
-//! The ad and tracker host list as a WebKit content-blocker rule list. WebKitGTK (Linux) and
-//! macOS WebKit read the same format, so both platforms build it here.
+//! The ad and tracker host list. WebKitGTK (Linux) and macOS WebKit take it as a content-blocker
+//! rule list (`rules_json`); Windows checks each request against it (`blocked_url`).
 
 // ponytail: ~70 hand-picked ad/tracker hosts, matched by host only. Swap in EasyList
 // (adblock crate, content-blocking feature) when this list falls short.
@@ -14,13 +14,35 @@ const TEST_HOST: &str = "localhost";
 /// see a blocked host. Tests always include it.
 pub static SELFTEST: AtomicBool = AtomicBool::new(false);
 
-/// The host list as a WebKit content-blocker rule list (one "block" rule per host).
-pub fn rules_json() -> String {
-    let rules: Vec<String> = HOSTS
+/// The blocked hosts: the list's lines without blanks and comments, plus the test host when
+/// tests or `--selftest` run.
+fn hosts() -> impl Iterator<Item = &'static str> {
+    HOSTS
         .lines()
         .chain((cfg!(test) || SELFTEST.load(Ordering::Relaxed)).then_some(TEST_HOST))
         .map(str::trim)
         .filter(|h| !h.is_empty() && !h.starts_with('#'))
+}
+
+/// Whether `url` goes to a blocked host or one of its subdomains: the same match as each rule of
+/// `rules_json`, for Windows, which has no rule lists and asks per request.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+pub fn blocked_url(url: &str) -> bool {
+    let Some((_, rest)) = url.split_once("://") else { return false };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host_port = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    let host = match host_port.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or(""),
+        None => host_port.split(':').next().unwrap_or(""),
+    };
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    hosts().any(|h| host == h || host.strip_suffix(h).is_some_and(|sub| sub.ends_with('.')))
+}
+
+/// The host list as a WebKit content-blocker rule list (one "block" rule per host).
+#[cfg_attr(windows, allow(dead_code))]
+pub fn rules_json() -> String {
+    let rules: Vec<String> = hosts()
         .map(|h| {
             let host = h.replace('.', r"\\.");
             format!(r#"{{"trigger":{{"url-filter":"^[^:]+://+([^:/]+\\.)?{host}[:/]"}},"action":{{"type":"block"}}}}"#)
@@ -33,7 +55,7 @@ pub fn rules_json() -> String {
 /// web fonts, scripts from other sites) and leaves the page itself, its own scripts and its
 /// style sheets alone, so logins and layout mostly keep working.
 // Linux reads the same format; it calls this once lite mode lands there.
-#[cfg_attr(target_os = "linux", allow(dead_code))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn lite_rules_json() -> String {
     concat!(
         r#"[{"trigger":{"url-filter":".*","resource-type":["image","media","font"]},"action":{"type":"block"}},"#,
@@ -81,6 +103,33 @@ mod tests {
         assert!(json.contains(heavy) && json.contains(scripts), "{json}");
         for kept in ["document", "style-sheet", "raw", "first-party"] {
             assert!(!json.contains(kept), "lite mode must leave {kept} alone");
+        }
+    }
+
+    #[test]
+    fn blocked_url_matches_the_host_and_its_subdomains_only() {
+        use super::blocked_url as b;
+        for hit in [
+            "https://doubleclick.net/x",
+            "https://ad.doubleclick.net/x?y=1",
+            "http://a.b.doubleclick.net:8080/",
+            "https://AD.DoubleClick.NET./x",
+            "https://user:pw@doubleclick.net/",
+            "http://localhost:9/hit",
+        ] {
+            assert!(b(hit), "{hit} should be blocked");
+        }
+        for miss in [
+            "https://notdoubleclick.net/",
+            "https://doubleclick.net.example.com/",
+            "https://example.com/doubleclick.net",
+            "https://example.com/?u=https://doubleclick.net/",
+            "https://example.com#doubleclick.net",
+            "about:blank",
+            "data:text/html,doubleclick.net",
+            "http://[::1]:9/x",
+        ] {
+            assert!(!b(miss), "{miss} should not be blocked");
         }
     }
 

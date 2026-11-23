@@ -2493,6 +2493,8 @@ dependencies = [
  "objc2-web-kit",
  "tao",
  "webkit2gtk-sys",
+ "webview2-com",
+ "windows-core",
  "wry",
 ]
 

@@ -6,7 +6,7 @@ WebView2 on Windows).
 - Each profile has its own folder, so cookies, logins and storage never mix.
 - Only `limit` profiles stay in RAM. Past that, the least recently used one is
   unloaded and reopens on the same page when clicked.
-- Ad and tracker hosts in `src/blocked_hosts.txt` are blocked (Linux and macOS; not Windows yet). Autoplay is off.
+- Ad and tracker hosts in `src/blocked_hosts.txt` are blocked, with their subdomains. Autoplay is off.
 
 ## Run
 
@@ -108,4 +108,6 @@ are not in the repo.
 ## Windows build
 
 Push to GitHub: the `build` workflow uploads `wisp.exe` as an artifact.
-No ad blocking and no RAM numbers on Windows yet.
+Ad blocking on Windows checks each request against the host list as it is made. Profiles in the
+background ask WebView2 to use less memory. Both were written and type-checked on Linux and have
+not run on Windows yet. No RAM numbers on Windows yet, so the pool there goes by the limit only.

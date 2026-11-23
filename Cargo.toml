@@ -20,3 +20,8 @@ objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSString", "NSArray", "NSError", "NSURL", "NSObject", "NSThread", "NSDate", "NSSet", "NSUUID"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-core-foundation", "NSApplication", "NSAppearance", "NSMenu", "NSMenuItem", "NSResponder", "NSWindow", "NSView", "NSVisualEffectView", "NSColor", "NSColorList", "NSEvent"] }
 objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "WKContentRuleList", "WKContentRuleListStore", "WKUserContentController", "WKWebsiteDataStore", "WKWebsiteDataRecord"] }
+
+# Also already in Cargo.lock through wry: the WebView2 request hook for ad blocking.
+[target.'cfg(windows)'.dependencies]
+webview2-com = "0.39"
+windows-core = "0.62"

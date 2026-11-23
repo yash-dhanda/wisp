@@ -27,12 +27,15 @@ const DEFAULT_MAX_LIVE: usize = 30;
 
 type Res<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod rules;
 #[cfg(target_os = "macos")]
 mod mac;
 #[cfg(target_os = "macos")]
 use mac::{adblock, mem, quiet};
+#[cfg(windows)]
+mod win;
+#[cfg(windows)]
+use win::{adblock, quiet};
 mod pool;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod selftest;
@@ -43,8 +46,9 @@ use mac::adblock::set_lite;
 #[cfg(not(target_os = "macos"))]
 fn set_lite(_: &WebView, _: bool) {}
 
-/// Hidden profiles stop media; sleeping ones give back their disk cache. macOS only for now.
-#[cfg(not(target_os = "macos"))]
+/// Hidden profiles stop media; sleeping ones give back their disk cache. macOS and Windows
+/// (see `mac::quiet`, `win::quiet`); nothing yet on Linux.
+#[cfg(target_os = "linux")]
 mod quiet {
     pub fn hidden(_: &wry::WebView) {}
     pub fn shown(_: &wry::WebView) {}
@@ -1267,14 +1271,6 @@ mod adblock {
             wk::webkit_user_content_manager_add_filter(manager, filter);
         }
     }
-}
-
-// ponytail: no ad blocking on Windows yet. Hook WebView2's WebResourceRequested with the same
-// host list once there is a Windows machine to run it on.
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-mod adblock {
-    pub fn init(_: &std::path::Path) {}
-    pub fn apply(_: &wry::WebView) {}
 }
 
 // ponytail: no RAM numbers on Windows yet. Add a job-object / process-tree working-set sum
