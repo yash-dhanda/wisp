@@ -45,6 +45,61 @@ pub mod adblock {
     }
 }
 
+/// The WebView2 folder all profiles share, inside wisp's profiles folder. Its dot keeps it out
+/// of the profile list.
+pub const SHARED: &str = ".webview2";
+/// File in a profile's folder holding where WebView2 keeps that profile's site data.
+pub const DATA_FILE: &str = "webview2_data";
+/// Deleted profiles' site-data folders that WebView2 still held, one per line, for next start.
+const PENDING: &str = ".webview2_forget";
+
+/// Note where WebView2 keeps this profile's site data, so deleting the profile can remove it.
+pub fn remember_data(view: &wry::WebView, dir: &std::path::Path) {
+    use webview2_com::{Microsoft::Web::WebView2::Win32::ICoreWebView2_13, take_pwstr};
+    use windows_core::{Interface, PWSTR};
+    use wry::WebViewExtWindows;
+    // SAFETY: COM calls on the thread that made the webview; the string is taken (and freed) once.
+    let path = unsafe {
+        view.webview().cast::<ICoreWebView2_13>().and_then(|w| w.Profile()).and_then(|profile| {
+            let mut path = PWSTR::null();
+            profile.ProfilePath(&mut path).map(|()| take_pwstr(path))
+        })
+    };
+    match path {
+        Ok(path) => drop(std::fs::write(dir.join(DATA_FILE), path)),
+        Err(e) => eprintln!("deleting this profile will leave its site data behind: {e}"),
+    }
+}
+
+/// Remove a deleted profile's site data now, or at the next start if WebView2 still holds it.
+/// Only a folder strictly inside wisp's shared WebView2 folder is ever removed.
+pub fn forget(root: &std::path::Path, data: &std::path::Path) {
+    if ours(root, data) && std::fs::remove_dir_all(data).is_err() {
+        use std::io::Write;
+        if let Ok(mut list) = std::fs::OpenOptions::new().create(true).append(true).open(root.join(PENDING)) {
+            let _ = writeln!(list, "{}", data.display());
+        }
+    }
+}
+
+/// Retry the removals `forget` could not finish. Run before any webview opens the folder.
+pub fn forget_pending(root: &std::path::Path) {
+    let file = root.join(PENDING);
+    let Ok(list) = std::fs::read_to_string(&file) else { return };
+    let left: Vec<&str> = list
+        .lines()
+        .filter(|line| {
+            let data = std::path::Path::new(line.trim());
+            ours(root, data) && data.exists() && std::fs::remove_dir_all(data).is_err()
+        })
+        .collect();
+    let _ = if left.is_empty() { std::fs::remove_file(&file) } else { std::fs::write(&file, left.join("\n")) };
+}
+
+fn ours(root: &std::path::Path, data: &std::path::Path) -> bool {
+    crate::strictly_inside(&root.join(SHARED), data)
+}
+
 /// Tell the event loop when a profile's page dies: its renderer or its browser process ended.
 /// main.rs then puts the profile to sleep with a message, as on Linux and macOS. GPU, utility
 /// and iframe processes are left alone: WebView2 restarts those by itself.

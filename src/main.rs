@@ -142,9 +142,16 @@ fn data_root() -> PathBuf {
     base.join("wisp").join("profiles")
 }
 
-/// A profile's macOS data-store id: 16 random bytes made once and kept in its folder, so a
-/// renamed profile keeps its logins.
-#[cfg(any(target_os = "macos", test))]
+/// Whether `path` lies strictly inside `dir`, with no `..` that could climb back out. Guards
+/// removals of folders whose path came from a file (Windows site data, see `win::forget`).
+#[cfg(any(windows, test))]
+fn strictly_inside(dir: &Path, path: &Path) -> bool {
+    path != dir && path.starts_with(dir) && !path.components().any(|c| matches!(c, std::path::Component::ParentDir))
+}
+
+/// A profile's site-data id on macOS (data store) and Windows (WebView2 profile name): 16 random
+/// bytes made once and kept in its folder, so a renamed profile keeps its logins.
+#[cfg(any(target_os = "macos", windows, test))]
 fn store_id(dir: &Path) -> std::io::Result<[u8; 16]> {
     use std::hash::{BuildHasher, Hasher, RandomState};
     let file = dir.join("store_id");
@@ -280,6 +287,8 @@ impl App {
 
     fn new(host: Host, proxy: EventLoopProxy<Msg>, root: PathBuf) -> Res<Self> {
         fs::create_dir_all(&root)?;
+        #[cfg(windows)]
+        win::forget_pending(&root); // before any webview holds the shared folder
         adblock::init(&root.join(".filters"));
         let max_live = Self::setting(&root, ".max_live").unwrap_or(DEFAULT_MAX_LIVE);
         let floor_mb = Self::setting(&root, ".floor_mb").unwrap_or(Self::DEFAULT_FLOOR_MB);
@@ -480,8 +489,14 @@ impl App {
         fs::create_dir_all(&dir)?;
         let last = fs::read_to_string(dir.join("last_url")).unwrap_or_default();
         let url = url.unwrap_or(if last.starts_with("http") { last.trim() } else { HOME });
-        // One data folder per profile = separate cookies, storage and cache.
+        // One data folder per profile = separate cookies, storage and cache. Not on Windows: one
+        // WebView2 folder per profile would also mean one browser and GPU process per profile.
+        // There all profiles share wisp's WebView2 folder, and so those processes, and each
+        // gets its own WebView2 profile inside it (below), which keeps site data apart.
+        #[cfg(not(windows))]
         let mut ctx = WebContext::new(Some(dir.clone()));
+        #[cfg(windows)]
+        let mut ctx = WebContext::new(Some(self.root.join(win::SHARED)));
         let (proxy, owner) = (self.proxy.clone(), name.to_string());
         let (keys, asker) = (self.proxy.clone(), name.to_string());
         let builder = WebViewBuilder::new_with_web_context(&mut ctx)
@@ -518,7 +533,15 @@ impl App {
         };
         #[cfg(not(target_os = "macos"))]
         let builder = builder.with_initialization_script(PAGE_KEYS);
+        #[cfg(windows)]
+        let builder = {
+            use wry::WebViewBuilderExtWindows;
+            let id: String = store_id(&dir)?.iter().map(|b| format!("{b:02x}")).collect();
+            builder.with_profile_name(id)
+        };
         let view = self.host.attach(builder)?;
+        #[cfg(windows)]
+        win::remember_data(&view, &dir);
         adblock::apply(&view);
         if self.lite.contains(name) {
             set_lite(&view, true);
@@ -871,6 +894,11 @@ impl App {
                 }
                 #[cfg(target_os = "macos")]
                 self.forget_stores();
+                // Windows: the profile's site data is in the shared WebView2 folder.
+                #[cfg(windows)]
+                if let Ok(data) = fs::read_to_string(dir.join(win::DATA_FILE)) {
+                    win::forget(&self.root, Path::new(data.trim()));
+                }
                 fs::remove_dir_all(&dir)?;
                 self.watch_ghost(arg);
                 self.pinned.remove(arg);
@@ -1426,6 +1454,17 @@ mod tests {
         }
         for bad in ["", "..", "a/b", "a\\b", "a b", "a:b", "é", &"x".repeat(65)] {
             assert!(!valid_name(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn strictly_inside_refuses_the_folder_itself_siblings_and_climbing_out() {
+        use super::strictly_inside as inside;
+        use std::path::Path;
+        let dir = Path::new("/p/.webview2");
+        assert!(inside(dir, Path::new("/p/.webview2/EBWebView/ab12")));
+        for bad in ["/p/.webview2", "/p/.webview2/", "/p", "/p/.webview2x/a", "/p/.webview2/../a", "/p/.webview2/a/../../b", "", "a"] {
+            assert!(!inside(dir, Path::new(bad)), "{bad}");
         }
     }
 

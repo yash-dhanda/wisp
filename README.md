@@ -109,6 +109,11 @@ are not in the repo.
 ## Windows build
 
 Push to GitHub: the `build` workflow uploads `wisp.exe` as an artifact.
+On Windows all profiles share one WebView2 folder (`profiles\.webview2`), so they also share one
+browser and GPU process instead of starting their own; each profile is a separate WebView2 profile
+in it, which keeps cookies and site data apart. Deleting a profile removes its site data, or does
+so at the next start if WebView2 still holds it.
+
 Ad blocking on Windows checks each request against the host list as it is made. Profiles in the
 background ask WebView2 to use less memory. Both were written and type-checked on Linux and have
 not run on Windows yet. RAM numbers on Windows are private bytes of wisp and its WebView2
