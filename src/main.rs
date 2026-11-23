@@ -932,8 +932,8 @@ impl App {
         match cmd {
             "open" => self.open(arg, None)?,
             "close" => self.close(arg),
-            // ponytail: on Windows, delete/rename straight after closing a live profile can fail
-            // while WebView2 still holds the folder. Retry after its process exits when that bites.
+            // On Windows WebView2 keeps site data in the shared `.webview2` folder, never in the
+            // profile's own, so deleting or renaming that one is not blocked by a running page.
             "del" if valid_name(arg) => {
                 self.close(arg);
                 let dir = self.root.join(arg);
