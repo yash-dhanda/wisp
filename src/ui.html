@@ -356,11 +356,14 @@
     r.li.scrollIntoView({ block: 'nearest' });
     $('say').textContent = rowLabel(name) + ', ' + (visible.indexOf(name) + 1) + ' of ' + visible.length;
   }
+  // Cmd on macOS (where the menu bar usually takes these first), Ctrl elsewhere. Never Control on
+  // a Mac: there Control+K and Control+F are text editing keys.
   document.addEventListener('keydown', e => {
-    if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'k') { e.preventDefault(); focusFind(true); }
-    if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'f') { e.preventDefault(); seek(); }
-    // Ctrl/Cmd+1..9: the awake profile in that place, like tabs. Same order as the Awake list.
-    if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && /^[1-9]$/.test(e.key)) {
+    const mod = (document.documentElement.dataset.os === 'mac' ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) && !e.altKey && !e.shiftKey;
+    if (mod && e.key.toLowerCase() === 'k') { e.preventDefault(); focusFind(true); }
+    if (mod && e.key.toLowerCase() === 'f') { e.preventDefault(); seek(); }
+    // 1..9: the awake profile in that place, like tabs. Same order as the Awake list.
+    if (mod && /^[1-9]$/.test(e.key)) {
       const live = new Set(S.live), target = S.all.filter(n => live.has(n))[e.key - 1];
       if (target) { e.preventDefault(); post('open:' + target); }
     }

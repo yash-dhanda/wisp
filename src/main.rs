@@ -58,20 +58,17 @@ const CONTENT_TOP: u32 = mac::window::TITLEBAR;
 #[cfg(not(target_os = "macos"))]
 const CONTENT_TOP: u32 = 0;
 
-/// Runs in every page: the browser shortcuts, since a bare web view has none. Ctrl here means
-/// Cmd on macOS. Ctrl+K asks for the sidebar's profile switcher, Ctrl+1..9 for the awake profile
-/// in that place (the way browsers pick a tab), Ctrl+L for the address box, Ctrl+F for find in
-/// page; Ctrl+R reloads and
-/// Alt+Left/Right or Ctrl+[ / ] go back and forward; Ctrl with + - 0 zooms. It listens last and stands down if the site
-/// already used the key (Slack, Discord and GitHub have their own Ctrl+K).
+/// Runs in every page on Linux and Windows: the browser shortcuts, since a bare web view has
+/// none. Ctrl+K asks for the sidebar's profile switcher, Ctrl+1..9 for the awake profile in that
+/// place (the way browsers pick a tab), Ctrl+L for the address box, Ctrl+F for find in page;
+/// Ctrl+R reloads, Alt+Left/Right or Ctrl+[ / ] go back and forward, Ctrl with + - 0 zooms.
+/// It listens last and stands down if the site already used the key (Slack, Discord and GitHub
+/// have their own Ctrl+K).
 ///
-/// A profile is one page, so a link or script that wants a new window gets this one instead.
-// shortcut: on macOS wry answers NO to performKeyEquivalent for child webviews (its
-// wry_web_view.rs says Cmd+key then never reaches JavaScript), so there these keys probably
-// only work with Control, not Cmd. Not checked on a Mac. Upgrade: menu items in
-// src/mac/menu.rs with Cmd key equivalents that call `App::page_said` with the same words.
-// ponytail: covers the main frame's links and `window.open`. Sign-in popups that talk back to
-// the page that opened them (some "Sign in with ..." buttons) need a real second view.
+/// macOS gets these as Cmd shortcuts in the menu bar instead (see `mac::menu`): wry keeps Cmd+key
+/// from ever reaching a page there, and Control+key is text editing (Control+K deletes to the
+/// end of the line, Control+F moves the caret), which a page listener would break.
+#[cfg(not(target_os = "macos"))]
 const PAGE_KEYS: &str = r#"
 window.addEventListener('keydown', e => {
   if (e.defaultPrevented) return;
@@ -96,6 +93,13 @@ window.addEventListener('keydown', e => {
   if (say) window.ipc.postMessage(say);
   e.preventDefault();
 });
+"#;
+
+/// Runs in every page. A profile is one page, so a link or script that wants a new window gets
+/// this one instead.
+// ponytail: covers the main frame's links and `window.open`. Sign-in popups that talk back to
+// the page that opened them (some "Sign in with ..." buttons) need a real second view.
+const PAGE_WINDOWS: &str = r#"
 document.addEventListener('click', e => {
   const a = e.target && e.target.closest && e.target.closest('a[target]');
   if (a && !/^_(self|top|parent)$/i.test(a.target)) a.target = '_self';
@@ -108,6 +112,9 @@ enum Msg {
     Ui(String),
     /// The page of this profile said one of `PAGE_KEYS`' words: (profile, word).
     Page(String, String),
+    /// A wisp shortcut picked in the macOS menu bar: its word (see `mac::menu`).
+    #[cfg(target_os = "macos")]
+    Menu(&'static str),
     /// A profile finished loading a page.
     Loaded(String),
     /// A profile's web process ended on its own: (profile, engine's reason).
@@ -388,6 +395,22 @@ impl App {
         Ok(false)
     }
 
+    /// A shortcut from the macOS menu bar (see `mac::menu`). It acts on the visible profile
+    /// wherever the keyboard is, sidebar included. Returns whether the sidebar needs redrawing.
+    #[cfg(target_os = "macos")]
+    fn menu(&mut self, word: &str) -> Res<bool> {
+        if word == "switcher" {
+            let _ = self.ui.focus();
+            let _ = self.ui.evaluate_script("focusFind(true)");
+            return Ok(false);
+        }
+        let Some(active) = self.active.clone() else { return Ok(false) };
+        match word {
+            "reload" | "back" | "fwd" => self.on_ui(word).map(|()| false),
+            _ => self.page_said(&active, word),
+        }
+    }
+
     /// Show the awake profile in `place` (from 1) of the sidebar's Awake list, which is in name
     /// order like `live`. Only the visible profile's page may ask. Returns whether it switched.
     fn nth(&mut self, asker: &str, place: usize) -> Res<bool> {
@@ -463,7 +486,7 @@ impl App {
             .with_visible(false)
             .with_autoplay(self.bench)
             .with_bounds(self.host.rects().1)
-            .with_initialization_script(PAGE_KEYS)
+            .with_initialization_script(PAGE_WINDOWS)
             // Pages are untrusted: this one fixed word is all they can say to wisp.
             .with_ipc_handler(move |request| {
                 let word = request.body();
@@ -490,6 +513,8 @@ impl App {
                 });
             if self.bench { builder.with_initialization_script(mac::MUTE_MEDIA) } else { builder }
         };
+        #[cfg(not(target_os = "macos"))]
+        let builder = builder.with_initialization_script(PAGE_KEYS);
         let view = self.host.attach(builder)?;
         adblock::apply(&view);
         if self.lite.contains(name) {
@@ -1304,7 +1329,7 @@ fn main() -> Res {
 
     let event_loop = EventLoopBuilder::<Msg>::with_user_event().build();
     #[cfg(target_os = "macos")]
-    mac::menu::install();
+    mac::menu::install(event_loop.create_proxy());
     let builder = WindowBuilder::new().with_title("wisp").with_inner_size(LogicalSize::new(1280, 800));
     #[cfg(target_os = "macos")]
     let builder = mac::window::configure(builder);
@@ -1332,6 +1357,12 @@ fn main() -> Res {
                 }
             }
             Event::UserEvent(Msg::Page(asker, word)) => match app.page_said(&asker, &word) {
+                Ok(false) => {}
+                Ok(true) => app.sync(""),
+                Err(e) => app.sync(&e.to_string()),
+            },
+            #[cfg(target_os = "macos")]
+            Event::UserEvent(Msg::Menu(word)) => match app.menu(word) {
                 Ok(false) => {}
                 Ok(true) => app.sync(""),
                 Err(e) => app.sync(&e.to_string()),

@@ -1,18 +1,97 @@
 //! The macOS menu bar. Without it Cmd+C, Cmd+V, Cmd+X and Cmd+A do nothing in a page: wry hands
 //! a child webview's key equivalents to the main menu, and a bare AppKit app has none. tao 0.37
 //! never sets a main menu itself (its menus moved to the separate `muda` crate), so this one stays.
+//!
+//! wisp's own shortcuts (switch profile, Cmd+1..9, reload, zoom, find...) live here too. On Linux
+//! and Windows a script in each page catches them, but on macOS wry answers NO to
+//! `performKeyEquivalent:` for child web views, so Cmd+key never reaches a page; the menu bar is
+//! where AppKit offers it next.
 
-use objc2::{MainThreadMarker, MainThreadOnly, rc::Retained, runtime::Sel, sel};
+use crate::Msg;
+use objc2::{
+    DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
+    rc::Retained,
+    runtime::{NSObject, NSObjectProtocol, Sel},
+    sel,
+};
 use objc2_app_kit::{NSApplication, NSEventModifierFlags as Mods, NSMenu, NSMenuItem};
 use objc2_foundation::NSString;
+use tao::event_loop::EventLoopProxy;
+
+/// wisp's own shortcuts, all with Cmd: (menu, title, word for `App::menu`, key). A menu item's tag
+/// is its place in this list, which is how a click finds its word.
+const SHORTCUTS: [(&str, &str, &str, &str); 18] = [
+    ("View", "Reload Page", "reload", "r"),
+    ("View", "Zoom In", "zoomin", "="),
+    ("View", "Zoom Out", "zoomout", "-"),
+    ("View", "Actual Size", "zoom0", "0"),
+    ("View", "Find in Page…", "find", "f"),
+    ("Go", "Switch Profile…", "switcher", "k"),
+    ("Go", "Open Location…", "address", "l"),
+    ("Go", "Back", "back", "["),
+    ("Go", "Forward", "fwd", "]"),
+    ("Go", "Awake Profile 1", "nth1", "1"),
+    ("Go", "Awake Profile 2", "nth2", "2"),
+    ("Go", "Awake Profile 3", "nth3", "3"),
+    ("Go", "Awake Profile 4", "nth4", "4"),
+    ("Go", "Awake Profile 5", "nth5", "5"),
+    ("Go", "Awake Profile 6", "nth6", "6"),
+    ("Go", "Awake Profile 7", "nth7", "7"),
+    ("Go", "Awake Profile 8", "nth8", "8"),
+    ("Go", "Awake Profile 9", "nth9", "9"),
+];
+
+define_class!(
+    // SAFETY: NSObject has no subclassing requirements, and `Target` has no `dealloc`.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "WispMenuTarget"]
+    #[ivars = EventLoopProxy<Msg>]
+    struct Target;
+
+    // SAFETY: `NSObjectProtocol` has no safety requirements.
+    unsafe impl NSObjectProtocol for Target {}
+
+    impl Target {
+        /// The action of every item in `SHORTCUTS`: hand its word to the event loop.
+        #[unsafe(method(wispShortcut:))]
+        fn shortcut(&self, sender: Option<&NSMenuItem>) {
+            let place = sender.and_then(|item| usize::try_from(item.tag()).ok());
+            if let Some(&(_, _, word, _)) = place.and_then(|i| SHORTCUTS.get(i)) {
+                let _ = self.ivars().send_event(Msg::Menu(word));
+            }
+        }
+    }
+);
 
 /// Install wisp's menu bar. Called once on the main thread after the event loop is built and
 /// before the window is created.
 ///
 /// After the event loop, not before: building it makes tao's `NSApplication` subclass the shared
 /// application, and an earlier `sharedApplication` call would create a plain one instead.
-pub fn install() {
+pub fn install(proxy: EventLoopProxy<Msg>) {
     let mtm = MainThreadMarker::new().expect("the menu bar is installed on the main thread");
+    // A menu item holds its target weakly, so this one is kept for the life of the app.
+    let target: &'static Target = Box::leak(Box::new({
+        let this = Target::alloc(mtm).set_ivars(proxy);
+        // SAFETY: NSObject's `init` on a freshly allocated object, as every subclass does.
+        let this: Retained<Target> = unsafe { msg_send![super(this), init] };
+        this
+    }));
+    let ours = |menu: &str| -> Vec<Retained<NSMenuItem>> {
+        SHORTCUTS
+            .iter()
+            .enumerate()
+            .filter(|(_, (m, ..))| *m == menu)
+            .map(|(tag, &(_, title, _, key))| {
+                let item = item(mtm, title, sel!(wispShortcut:), key, Mods::Command);
+                item.setTag(tag as isize);
+                // SAFETY: `Target` implements `wispShortcut:`, the action set just above.
+                unsafe { item.setTarget(Some(target)) };
+                item
+            })
+            .collect()
+    };
     let cmd = Mods::Command;
     let none = Mods::empty();
     let bar = NSMenu::new(mtm);
@@ -42,9 +121,11 @@ pub fn install() {
         item(mtm, "Paste", sel!(paste:), "v", cmd),
         item(mtm, "Select All", sel!(selectAll:), "a", cmd),
     ]);
-    add_menu(&bar, "View", &[
-        item(mtm, "Enter Full Screen", sel!(toggleFullScreen:), "f", cmd | Mods::Control),
-    ]);
+    let mut view = ours("View");
+    view.push(NSMenuItem::separatorItem(mtm));
+    view.push(item(mtm, "Enter Full Screen", sel!(toggleFullScreen:), "f", cmd | Mods::Control));
+    add_menu(&bar, "View", &view);
+    add_menu(&bar, "Go", &ours("Go"));
     let window = add_menu(&bar, "Window", &[
         item(mtm, "Minimize", sel!(performMiniaturize:), "m", cmd),
         item(mtm, "Zoom", sel!(performZoom:), "", none),
@@ -72,7 +153,8 @@ fn add_menu(bar: &NSMenu, title: &str, items: &[Retained<NSMenuItem>]) -> Retain
     menu
 }
 
-/// A menu item with a nil target, so `action` goes to whatever in the responder chain handles it.
+/// A menu item with a nil target, so `action` goes to whatever in the responder chain handles it
+/// (wisp's own shortcuts then get `Target` as their target).
 /// `key` is the shortcut's key ("" for none), pressed together with `mods`.
 fn item(mtm: MainThreadMarker, title: &str, action: Sel, key: &str, mods: Mods) -> Retained<NSMenuItem> {
     let (title, key) = (NSString::from_str(title), NSString::from_str(key));

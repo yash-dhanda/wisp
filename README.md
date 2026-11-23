@@ -41,6 +41,11 @@ A few quick logic checks plus one that opens a real window against a local test 
 the live pool, address restore, per-profile cookies, ad blocking, rename and delete. Needs a display.
 On macOS use the command in the macOS section.
 
+The macOS code can be type-checked from Linux (`rustup target add aarch64-apple-darwin` once);
+`DOCS_RS=1` skips a small Objective-C helper that only Apple's compiler builds:
+
+    DOCS_RS=1 cargo check --target aarch64-apple-darwin
+
 ## Measure RAM
 
     cargo run --release -- --bench https://example.com 20
@@ -75,10 +80,13 @@ It behaves like a Mac app:
 - Two-finger swipe on the trackpad goes back and forward.
 - The window has the Mac look: traffic lights in the sidebar, light or dark following System Settings.
 
-Not checked on a Mac yet: the page shortcuts above (switcher, numbers, address, reload, zoom,
-find) were built and tested on Linux. The web view library says Cmd+key does not reach page
-scripts in wisp's kind of view, so on macOS they may answer only to Control (Ctrl+K and so on)
-until they are added to the menu bar.
+- wisp's shortcuts are in the menu bar, with Cmd: View has Reload (Cmd+R), Zoom In / Out /
+  Actual Size (Cmd+= / Cmd+- / Cmd+0) and Find in Page (Cmd+F); Go has Switch Profile (Cmd+K),
+  Open Location (Cmd+L), Back / Forward (Cmd+[ / Cmd+]) and Awake Profile 1 to 9 (Cmd+1..9).
+  They work wherever the keyboard is, so a site's own Cmd+K (Slack, Discord) does not get it.
+  Control+K, Control+F and the rest stay text editing keys.
+
+Not run on a Mac yet: the menu shortcuts were written on Linux and only type-checked for macOS.
 
 `--bench` RAM numbers on macOS are physical footprint (what Activity Monitor shows), not PSS as on
 Linux, so do not compare the two. Bench pages are muted by a script, so a few may still make sound.

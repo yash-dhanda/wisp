@@ -90,6 +90,7 @@ fn checks(app: &mut App, site: &Site, root: &Path) -> Result<(), String> {
         same("address", app.active_view().and_then(|v| v.url().ok()), Some(site.page("a")))?;
         same("awake profiles", live(app), "a,c")
     })?;
+    #[cfg(not(target_os = "macos"))]
     check("Ctrl+K in a page reaches the switcher", || {
         // Page half: wisp's listener takes the key, which also proves the page could post it.
         let page = app.active_view().ok_or("no page is showing")?;
@@ -104,6 +105,18 @@ fn checks(app: &mut App, site: &Site, root: &Path) -> Result<(), String> {
         app.switcher("a");
         let state = ask(&app.ui, "document.activeElement.id+':'+(hiName||'')")?;
         same("find box focused with the previous profile picked", state.as_str(), "\"find:c\"")
+    })?;
+    // macOS: the shortcuts come from the menu bar, wherever the keyboard is (see `mac::menu`).
+    #[cfg(target_os = "macos")]
+    check("Cmd+K in the menu bar opens the switcher", || {
+        app.sync("");
+        turn(|| app.menu("switcher")).map_err(|e| e.to_string())?;
+        let state = ask(&app.ui, "document.activeElement.id+':'+(hiName||'')")?;
+        same("find box focused with the previous profile picked", state.as_str(), "\"find:c\"")?;
+        ensure(turn(|| app.menu("nth2")).map_err(|e| e.to_string())?, || "Cmd+2 did not switch".into())?;
+        same("showing", app.active.as_deref(), Some("c"))?;
+        ensure(turn(|| app.menu("nth1")).map_err(|e| e.to_string())?, || "Cmd+1 did not switch".into())?;
+        same("showing", app.active.as_deref(), Some("a"))
     })?;
     check("Ctrl+digit shows the awake profile in that place", || {
         // Awake are a and c, in that order; a is showing.
@@ -133,8 +146,13 @@ fn checks(app: &mut App, site: &Site, root: &Path) -> Result<(), String> {
         app.page_said("a", "address").map_err(|e| e.to_string())?;
         same("address box focused", ask(&app.ui, "document.activeElement.id")?.as_str(), "\"url\"")?;
         let before = site.count("/page-popup");
-        let page = app.active_view().ok_or("no page is showing")?;
-        ask(page, "(()=>{window.dispatchEvent(new KeyboardEvent('keydown',{key:'r',ctrlKey:true,cancelable:true}));return 1})()")?;
+        #[cfg(not(target_os = "macos"))]
+        {
+            let page = app.active_view().ok_or("no page is showing")?;
+            ask(page, "(()=>{window.dispatchEvent(new KeyboardEvent('keydown',{key:'r',ctrlKey:true,cancelable:true}));return 1})()")?;
+        }
+        #[cfg(target_os = "macos")]
+        turn(|| app.menu("reload")).map_err(|e| e.to_string())?;
         wait(site, "the page to reload", || site.count("/page-popup") > before)
     })?;
     check("zoom steps, resets and is kept per profile", || {
