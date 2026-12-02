@@ -571,7 +571,7 @@ class PoolTest {
     @Test fun capZeroMeansNoCap() = assertEquals(emptyList<String>(), Pool.toSleep(awake("a b c"), null, limits()))
 
     @Test fun activeAndPinnedAreNeverChosen() =
-        assertEquals(listOf("c"), Pool.toSleep(awake("a b* c d"), "a", limits(maxLive = 2)))
+        assertEquals(listOf("c"), Pool.toSleep(awake("a b* c d"), "a", limits(maxLive = 3)))
 
     @Test fun floorWithKnownAverageCoversTheDeficitRoundedUp() =
         assertEquals(listOf("a", "b"), Pool.toSleep(awake("a b c d"), "d", limits(floorKb = 1000, freeKb = 700, avgKb = 200)))
