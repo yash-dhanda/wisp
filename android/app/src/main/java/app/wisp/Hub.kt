@@ -18,6 +18,7 @@ import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.widget.FrameLayout
 import androidx.core.view.drawToBitmap
+import androidx.webkit.Profile
 import androidx.webkit.ProfileStore
 import java.io.File
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -107,7 +108,10 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
         profiles.create(name)
         val page = Engine.create(context, name, profiles.engineId(name), rules, name in lite, this)
         live[name] = Live(page, 0)
-        page.view.loadUrl(profiles.lastUrl(name) ?: HOME)
+        try { page.view.loadUrl(profiles.lastUrl(name) ?: HOME) } catch (e: Throwable) {
+            live.remove(name); runCatching { page.view.destroy() }; throw e
+        }
+        guarded("saveAwake") { saveAwake() }
         keeperUpdate()
     }
 
@@ -135,7 +139,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
         val l = live.remove(name) ?: return
         guarded("removeView") { (l.page.view.parent as? ViewGroup)?.removeView(l.page.view) }
         l.page.view.destroy() // first: a dead WebView must never be left alive by a later failure
-        if (active == name) active = null
+        if (active == name) { active = null; host?.showFullscreen(null, null) }
         guarded("saveAwake") { saveAwake() }
         guarded("keeperUpdate") { keeperUpdate() }
     }
@@ -290,6 +294,11 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
     fun restore() {
         if (restored || !Engine.supported()) return
         restored = true
+        runCatching {
+            val keep = profiles.names().mapNotNull { profiles.existingEngineId(it) }.toSet() + Profile.DEFAULT_PROFILE_NAME
+            val store = ProfileStore.getInstance()
+            store.allProfileNames.filter { it !in keep }.forEach { runCatching { store.deleteProfile(it) } }
+        }
         val order = Pool.wakeOrder(profiles.lastAwake(), pinned.toList())
         fun next(rest: List<String>) {
             if (rest.isEmpty()) { evict(); return publish() }
@@ -310,10 +319,11 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
 
     // ---- keeper ----
 
-    private fun keeperUpdate() { if (keeper) KeeperService.update(app, live.size) }
+    fun keeperUpdate() { if (keeper) KeeperService.update(app, live.size) }
 
     // ---- PageEvents ----
 
+    override fun isActive(profile: String) = profile == active
     override fun onLoading(profile: String, loading: Boolean) { live[profile]?.loading = loading; publish() }
     override fun onUrl(profile: String, url: String) {
         if (url.startsWith("http")) profiles.setLastUrl(profile, url)

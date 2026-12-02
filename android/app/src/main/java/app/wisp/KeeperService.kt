@@ -24,14 +24,15 @@ class KeeperService : Service() {
         private const val ID = 1
         private const val SLEEP_ALL = "app.wisp.SLEEP_ALL"
         @Volatile private var running = false
+        @Volatile private var starting = false // startForegroundService sent, onStartCommand not run yet
 
         fun update(context: Context, awake: Int) {
             val intent = Intent(context, KeeperService::class.java)
             when {
-                awake == 0 -> context.stopService(intent)
+                awake == 0 -> if (!starting) { running = false; context.stopService(intent) } // else onStartCommand sees 0 and stops itself
                 // Already running: refresh the notification in place; startForegroundService is refused from the background.
                 running -> runCatching { NotificationManagerCompat.from(context).notify(ID, notification(context, awake)) }
-                else -> runCatching { context.startForegroundService(intent) } // refused while wisp is in the background
+                else -> runCatching { context.startForegroundService(intent); starting = true } // refused while wisp is in the background
             }
         }
 
@@ -59,11 +60,11 @@ class KeeperService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val hub = (application as WispApp).hub
         if (intent?.action == SLEEP_ALL) hub.sleepEverything() // the user is stopping background running: pinned and active too
-        running = true
+        running = true; starting = false
         val awake = hub.state.value.live.size
         val type = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
         ServiceCompat.startForeground(this, ID, notification(this, awake), type) // always first: Android kills a started service that skips it
-        if (awake == 0) { stopSelf(); return START_NOT_STICKY }
+        if (awake == 0) { running = false; stopSelf(); return START_NOT_STICKY }
         if (wake == null) {
             wake = (getSystemService(POWER_SERVICE) as PowerManager)
                 .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "wisp:keeper").apply { setReferenceCounted(false); acquire() }

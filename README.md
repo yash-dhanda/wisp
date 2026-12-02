@@ -88,7 +88,7 @@ That makes `target/release/wisp.app`, signed ad hoc for this Mac (not notarized)
 It behaves like a Mac app:
 
 - The Edit menu makes Cmd+C, Cmd+V, Cmd+X, Cmd+A, Cmd+Z work in pages and in the sidebar.
-- Cmd+Q and Cmd+W save each profile's page before closing, so each one reopens where it was.
+- Cmd+Q and Cmd+W save each profile's page before closing, so each one reopens at the page it was on.
 - Two-finger swipe on the trackpad goes back and forward.
 - The window has the Mac look: traffic lights in the sidebar, light or dark following System Settings.
 
@@ -142,21 +142,35 @@ processes, read the same way Task Manager does; the pool's RAM floor and `--benc
 ## Android
 
 wisp also runs on Android (8.0 or newer) as a native app with its own multi-profile browser.
-Download `wisp-android.apk` from the latest `android-*` GitHub release and open it; Android asks
+Download `wisp-android.apk` from the newest release tagged `android-*` on GitHub and open it; Android asks
 once to allow installs from this source. Each profile has its own cookies, logins and storage, and
-profiles stay on the phone.
+profiles stay on the phone. Profiles and logins are not backed up anywhere (no Android
+backup, no cloud); uninstalling wisp or wiping the phone loses them.
 
 What keeps running: the profiles you open stay awake in the background (a small notification keeps
-the app alive). The pool watches free RAM and puts the least recently used profiles to sleep when
-memory gets low; a sleeping profile keeps its logins and reopens where it was. If Android kills a
+the app alive). While any profile is awake the keeper holds a wake lock, which costs battery;
+"Sleep all" in the notification stops it. The pool watches free RAM and puts the least recently used profiles to sleep when
+memory gets low; a sleeping profile keeps its logins and reopens at the page it was on. If Android kills a
 profile's renderer, the switcher shows that it went to sleep instead of a blank page.
 
 Battery: awake profiles keep their pages running, so many YouTube-style profiles cost battery.
 Keep few awake, or let the pool sleep them.
 
 The web engine is the system Android System WebView (or Chrome). Keep it updated in the Play Store;
-an old WebView is the first thing to check if a site misbehaves.
+an old WebView is the first thing to check if a site misbehaves. Separate profiles need an Android
+System WebView that supports them: if wisp says so, update it from the Play Store.
 
 Build it yourself with `scripts/build-android.sh` (JDK 21 and the Android SDK; signing key and
 password come from `~/.config/wisp/signing.env`, outside the repo). It writes
-`dist/wisp-android.apk`.
+`dist/wisp-android.apk`. Make a key once and put its details in that file:
+
+```
+keytool -genkeypair -v -keystore ~/.config/wisp/wisp.keystore -alias wisp \
+  -keyalg RSA -keysize 4096 -validity 10000
+```
+
+```
+WISP_KEYSTORE=/home/you/.config/wisp/wisp.keystore
+WISP_KEYSTORE_PASSWORD=your-password
+WISP_KEY_ALIAS=wisp
+```

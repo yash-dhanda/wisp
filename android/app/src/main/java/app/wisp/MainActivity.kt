@@ -56,6 +56,8 @@ class MainActivity : ComponentActivity(), HubHost {
     private val askAndroid = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { _ -> grantWhatAndroidAllows() }
     private val askNotify = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
 
+    override fun onStart() { super.onStart(); runCatching { hub.keeperUpdate() } } // retry a background start Android refused
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
@@ -182,7 +184,8 @@ class MainActivity : ComponentActivity(), HubHost {
             else request.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name)
             if (cookies != null) request.addRequestHeader("Cookie", cookies)
             getSystemService(DownloadManager::class.java).enqueue(request)
-            Toast.makeText(this, "Downloading $name", Toast.LENGTH_SHORT).show()
+            val where = if (Build.VERSION.SDK_INT <= 28) "Saved $name to Android/data/app.wisp/files/Download" else "Downloading $name"
+            Toast.makeText(this, where, Toast.LENGTH_LONG).show()
         } catch (_: Exception) {
             Toast.makeText(this, "Could not download $name.", Toast.LENGTH_LONG).show()
         }
@@ -202,6 +205,10 @@ class MainActivity : ComponentActivity(), HubHost {
             Toast.makeText(this, "wisp already runs without battery limits.", Toast.LENGTH_SHORT).show()
             return
         }
-        startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
+        try { startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName"))) }
+        catch (_: ActivityNotFoundException) {
+            try { startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
+            catch (_: ActivityNotFoundException) { Toast.makeText(this, "Open Android settings and allow wisp to run without battery limits.", Toast.LENGTH_LONG).show() }
+        }
     }
 }

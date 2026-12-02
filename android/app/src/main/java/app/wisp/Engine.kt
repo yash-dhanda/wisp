@@ -8,6 +8,8 @@ import android.view.View
 import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.ValueCallback
+import android.webkit.JsPromptResult
+import android.webkit.JsResult
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -25,6 +27,7 @@ internal inline fun guarded(what: String, block: () -> Unit) {
 
 /** What a profile's page tells the Hub. All on the main thread. */
 interface PageEvents {
+    fun isActive(profile: String): Boolean
     fun onLoading(profile: String, loading: Boolean)
     fun onUrl(profile: String, url: String)
     fun onDied(profile: String, crashed: Boolean)
@@ -42,7 +45,7 @@ class Page(val view: WebView) {
 }
 
 object Engine {
-    fun supported(): Boolean = WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
+    fun supported(): Boolean = runCatching { WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE) }.getOrDefault(false)
 
     private fun blockedReply() =
         WebResourceResponse("text/plain", "utf-8", 403, "Blocked", emptyMap(), ByteArrayInputStream(ByteArray(0)))
@@ -111,6 +114,12 @@ object Engine {
             override fun onShowFileChooser(v: WebView, cb: ValueCallback<Array<Uri>>, params: FileChooserParams) =
                 events.onFileChooser(profile, cb, params)
 
+            // A background profile must not pop a dialog over the one in front.
+            private fun hidden(r: JsResult): Boolean { if (events.isActive(profile)) return false; r.cancel(); return true }
+            override fun onJsAlert(v: WebView, u: String?, m: String?, r: JsResult) = hidden(r)
+            override fun onJsConfirm(v: WebView, u: String?, m: String?, r: JsResult) = hidden(r)
+            override fun onJsPrompt(v: WebView, u: String?, m: String?, d: String?, r: JsPromptResult) = hidden(r)
+            override fun onJsBeforeUnload(v: WebView, u: String?, m: String?, r: JsResult) = hidden(r)
             override fun onPermissionRequest(request: PermissionRequest) = events.onPermission(profile, request)
             override fun onShowCustomView(v: View, cb: CustomViewCallback) = events.onFullscreen(profile, v, cb)
             override fun onHideCustomView() = events.onFullscreen(profile, null, null)

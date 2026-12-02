@@ -43,9 +43,12 @@ class Profiles(val root: File) {
      * The name of this profile's WebView data (an androidx.webkit profile): random, made once and
      * kept in the folder, so a rename keeps the logins.
      */
+    fun existingEngineId(name: String): String? =
+        File(dir(name), "engine_id").takeIf { it.isFile }?.readText()?.trim()?.takeIf { Regex("[0-9a-f]{32}").matches(it) }?.let { "w$it" }
+
     fun engineId(name: String): String {
+        existingEngineId(name)?.let { return it }
         val f = File(dir(name), "engine_id")
-        f.takeIf { it.isFile }?.readText()?.trim()?.takeIf { Regex("[0-9a-f]{32}").matches(it) }?.let { return "w$it" }
         val bytes = ByteArray(16).also { SecureRandom().nextBytes(it) }
         val hex = bytes.joinToString("") { "%02x".format(it) }
         dir(name).mkdirs()
