@@ -463,6 +463,7 @@ extension Hub: WKUIDelegate {
         let r = await ask(frame, prompt, cancel: true, field: defaultText ?? "")
         return r.0 ? r.1 : nil
     }
+}
 
 extension Hub {
     private func topController() -> UIViewController? {
@@ -490,8 +491,6 @@ extension Hub {
             top.present(alert, animated: true)
         }
     }
-}
-
 }
 
 extension Hub: WKDownloadDelegate {
