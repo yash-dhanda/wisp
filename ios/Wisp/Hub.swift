@@ -442,7 +442,27 @@ extension Hub: WKUIDelegate {
                  initiatedBy frame: WKFrameInfo, type: WKMediaCaptureType) async -> WKPermissionDecision {
         owner[ObjectIdentifier(webView)] == active ? .prompt : .deny
     }
-}
+
+    // JavaScript alert / confirm / prompt. In the WKUIDelegate conformance itself: Swift only exposes
+    // optional protocol methods to WebKit (@objc) from the extension that declares the conformance.
+    func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String,
+                 initiatedByFrame frame: WKFrameInfo) async {
+        guard isActive(webView) else { return }
+        _ = await ask(frame, message, cancel: false, field: nil)
+    }
+
+    func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String,
+                 initiatedByFrame frame: WKFrameInfo) async -> Bool {
+        guard isActive(webView) else { return false }
+        return await ask(frame, message, cancel: true, field: nil).0
+    }
+
+    func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String,
+                 defaultText: String?, initiatedByFrame frame: WKFrameInfo) async -> String? {
+        guard isActive(webView) else { return nil }
+        let r = await ask(frame, prompt, cancel: true, field: defaultText ?? "")
+        return r.0 ? r.1 : nil
+    }
 
 extension Hub {
     private func topController() -> UIViewController? {
@@ -464,33 +484,14 @@ extension Hub {
             let alert = UIAlertController(title: frame.request.url?.host ?? "This page", message: message, preferredStyle: .alert)
             if let field { alert.addTextField { $0.text = field } }
             if cancel { alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in k.resume(returning: (false, nil)) }) }
-            alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in
-                k.resume(returning: (true, alert.textFields?.first?.text ?? ""))
+            alert.addAction(UIAlertAction(title: "OK", style: .default) { [weak alert] _ in
+                k.resume(returning: (true, alert?.textFields?.first?.text ?? ""))
             })
             top.present(alert, animated: true)
         }
     }
 }
 
-extension Hub {
-    func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String,
-                 initiatedByFrame frame: WKFrameInfo) async {
-        guard isActive(webView) else { return }
-        _ = await ask(frame, message, cancel: false, field: nil)
-    }
-
-    func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String,
-                 initiatedByFrame frame: WKFrameInfo) async -> Bool {
-        guard isActive(webView) else { return false }
-        return await ask(frame, message, cancel: true, field: nil).0
-    }
-
-    func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String,
-                 defaultText: String?, initiatedByFrame frame: WKFrameInfo) async -> String? {
-        guard isActive(webView) else { return nil }
-        let r = await ask(frame, prompt, cancel: true, field: defaultText ?? "")
-        return r.0 ? r.1 : nil
-    }
 }
 
 extension Hub: WKDownloadDelegate {
