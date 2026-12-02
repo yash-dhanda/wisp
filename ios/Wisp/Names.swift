@@ -6,7 +6,10 @@ let home = "https://duckduckgo.com"
 func validName(_ s: String) -> Bool {
     let scalars = s.unicodeScalars
     return (1...64).contains(scalars.count) && scalars.allSatisfy { c in
-        ("a"..."z").contains(c) || ("A"..."Z").contains(c) || ("0"..."9").contains(c) || c == "-" || c == "_"
+        switch c {
+        case "a"..."z", "A"..."Z", "0"..."9", "-", "_": return true
+        default: return false
+        }
     }
 }
 

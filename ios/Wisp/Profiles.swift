@@ -67,6 +67,7 @@ final class Profiles {
         guard let d = try? dir(name),
               let data = try? Data(contentsOf: d.appendingPathComponent("store_id")),
               data.count == 16 else { return nil }
+        if data.allSatisfy({ $0 == 0 }) { return nil }
         return data.withUnsafeBytes { UUID(uuid: $0.loadUnaligned(as: uuid_t.self)) }
     }
 

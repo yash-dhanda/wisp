@@ -39,6 +39,9 @@ final class Hub: NSObject, ObservableObject {
     private var snapshots = 0
     private var died = 0
     private var restored = false
+    /// Snapshot images by profile, so cards do not decode a file on every render.
+    private(set) var images: [String: UIImage] = [:]
+    private var imageLoaded: Set<String> = []
     private var pinned: Set<String>
     private var lite: Set<String>
     private var hostsList: WKContentRuleList?
@@ -61,26 +64,40 @@ final class Hub: NSObject, ObservableObject {
 
     // MARK: rules
 
-    private func compileRules(_ hostsText: String) {
+    /// A rule list from the store if it is already compiled, else compile it. The identifier carries a
+    /// hash of the JSON, so changed rules compile again and unchanged ones load at once.
+    private func loadList(_ id: String, _ json: String, _ label: String, _ apply: @escaping (WKContentRuleList) -> Void) {
         guard let store = WKContentRuleListStore.default() else { return }
-        store.compileContentRuleList(forIdentifier: "wisp-hosts", encodedContentRuleList: rulesJSON(hostsText: hostsText)) { [weak self] list, error in
+        var h: UInt64 = 14_695_981_039_346_656_037
+        for b in json.utf8 { h = (h ^ UInt64(b)) &* 1_099_511_628_211 }
+        let ident = id + "-" + String(h, radix: 16)
+        store.lookUpContentRuleList(forIdentifier: ident) { found, _ in
             MainActor.assumeIsolated {
-                guard let self, let list else {
-                    if let error { print("wisp: ad blocking is off: \(error)") }
-                    return
+                if let found { return apply(found) }
+                store.compileContentRuleList(forIdentifier: ident, encodedContentRuleList: json) { list, error in
+                    MainActor.assumeIsolated {
+                        if let list { apply(list) } else if let error { print("wisp: \(label) is off: \(error)") }
+                    }
                 }
-                self.hostsList = list
-                for l in self.live.values { l.view.configuration.userContentController.add(list) }
             }
         }
-        store.compileContentRuleList(forIdentifier: "wisp-lite", encodedContentRuleList: liteRulesJSON()) { [weak self] list, error in
-            MainActor.assumeIsolated {
-                guard let self, let list else {
-                    if let error { print("wisp: lite mode is off: \(error)") }
-                    return
-                }
-                self.liteList = list
-                for (n, l) in self.live where self.lite.contains(n) { l.view.configuration.userContentController.add(list) }
+    }
+
+    private func compileRules(_ hostsText: String) {
+        loadList("wisp-hosts", rulesJSON(hostsText: hostsText), "ad blocking") { [weak self] list in
+            guard let self else { return }
+            self.hostsList = list
+            for l in self.live.values {
+                l.view.configuration.userContentController.add(list)
+                l.view.reload()
+            }
+        }
+        loadList("wisp-lite", liteRulesJSON(), "lite mode") { [weak self] list in
+            guard let self else { return }
+            self.liteList = list
+            for (n, l) in self.live where self.lite.contains(n) {
+                l.view.configuration.userContentController.add(list)
+                l.view.reload()
             }
         }
     }
@@ -107,6 +124,7 @@ final class Hub: NSObject, ObservableObject {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = WKWebsiteDataStore(forIdentifier: try profiles.storeID(name))
         config.allowsInlineMediaPlayback = true
+        config.preferences.isElementFullscreenEnabled = true
         config.mediaTypesRequiringUserActionForPlayback = .all
         if let hostsList { config.userContentController.add(hostsList) }
         if lite.contains(name), let liteList { config.userContentController.add(liteList) }
@@ -139,12 +157,16 @@ final class Hub: NSObject, ObservableObject {
     }
 
     /// Sleep: the address and a snapshot are kept, the page is closed, the login stays.
-    func sleep(_ name: String) {
+    /// The page stays until its snapshot is taken (a closed page cannot be captured).
+    func sleep(_ name: String, snapshot wanted: Bool = true) {
         guard let l = live[name] else { return }
         if let u = l.view.url?.absoluteString { profiles.setLastUrl(name, u) }
-        snapshot(name)
-        drop(name)
-        publish()
+        let finish: () -> Void = { [weak self] in
+            guard let self, self.live[name] === l else { return } // already dropped, or woken again
+            self.drop(name)
+            self.publish()
+        }
+        if wanted { snapshot(name, then: finish) } else { finish() }
     }
 
     private func drop(_ name: String) {
@@ -165,6 +187,8 @@ final class Hub: NSObject, ObservableObject {
         guard profiles.exists(name) else { return }
         let id = profiles.existingStoreID(name)
         drop(name)
+        images.removeValue(forKey: name)
+        imageLoaded.remove(name)
         if previous == name { previous = nil }
         pinned.remove(name)
         lite.remove(name)
@@ -195,13 +219,16 @@ final class Hub: NSObject, ObservableObject {
         }
         let wasAwake = live[old] != nil
         let wasActive = active == old
-        if wasAwake { sleep(old) } // its delegates know it by the old name
+        if wasAwake { sleep(old, snapshot: false) } // its delegates know it by the old name
         guard profiles.rename(old, new) else {
             if wasActive { open(old) } else if wasAwake { try? wake(old) }
             message = "Could not rename \(old)."
             publish(); return false
         }
-        for set in [\Hub.pinned, \Hub.lite] where self[keyPath: set].remove(old) != nil { self[keyPath: set].insert(new) }
+        if pinned.remove(old) != nil { pinned.insert(new) }
+        if lite.remove(old) != nil { lite.insert(new) }
+        if let img = images.removeValue(forKey: old) { images[new] = img }
+        if imageLoaded.remove(old) != nil { imageLoaded.insert(new) }
         if previous == old { previous = new }
         if wasActive { open(new) } else if wasAwake { try? wake(new); publish() } else { publish() }
         return true
@@ -249,16 +276,33 @@ final class Hub: NSObject, ObservableObject {
 
     func snapshotActive() { if let a = active { snapshot(a) } }
 
-    private func snapshot(_ name: String) {
-        guard let view = live[name]?.view, view.window != nil, view.bounds.width > 0 else { return }
+    func image(for name: String) -> UIImage? {
+        if let img = images[name] { return img }
+        if imageLoaded.insert(name).inserted, let img = UIImage(contentsOfFile: profiles.snapshotURL(name).path) {
+            images[name] = img
+        }
+        return images[name]
+    }
+
+    /// Takes the picture, then runs `then` (at once when no picture is possible).
+    private func snapshot(_ name: String, then: (() -> Void)? = nil) {
+        guard let view = live[name]?.view, view.window != nil, view.bounds.width > 0, view.bounds.height > 0 else {
+            then?()
+            return
+        }
         let config = WKSnapshotConfiguration()
         config.snapshotWidth = 320
         let file = profiles.snapshotURL(name)
         view.takeSnapshot(with: config) { [weak self] image, _ in
             MainActor.assumeIsolated {
-                guard let self, let data = image?.jpegData(compressionQuality: 0.7) else { return }
-                try? data.write(to: file, options: .atomic)
-                self.snapshots += 1
+                guard let self else { return }
+                if let image, self.profiles.exists(name), let data = image.jpegData(compressionQuality: 0.7) {
+                    try? data.write(to: file, options: .atomic)
+                    self.images[name] = image
+                    self.imageLoaded.insert(name)
+                    self.snapshots += 1
+                }
+                then?()
                 self.publish()
             }
         }
@@ -295,6 +339,13 @@ final class Hub: NSObject, ObservableObject {
         restored = true
         let order = Pool.wakeOrder(profiles.lastAwake(), pinned: pinned.sorted())
         step(order[...])
+        Task { @MainActor [weak self] in
+            // Stores no profile owns (deleted while a page held them, or left by a failed rename).
+            guard let self else { return }
+            let ids = await WKWebsiteDataStore.fetchAllDataStoreIdentifiers()
+            let keep = Set(self.profiles.names().compactMap { self.profiles.existingStoreID($0) })
+            for id in ids where !keep.contains(id) { try? await WKWebsiteDataStore.remove(forIdentifier: id) }
+        }
     }
 
     private func step(_ rest: ArraySlice<String>) {
@@ -390,6 +441,55 @@ extension Hub: WKUIDelegate {
     func webView(_ webView: WKWebView, decideMediaCapturePermissionsFor origin: WKSecurityOrigin,
                  initiatedBy frame: WKFrameInfo, type: WKMediaCaptureType) async -> WKPermissionDecision {
         owner[ObjectIdentifier(webView)] == active ? .prompt : .deny
+    }
+}
+
+extension Hub {
+    private func topController() -> UIViewController? {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        var top = scenes.lazy.compactMap { $0.keyWindow }.first?.rootViewController
+        while let next = top?.presentedViewController { top = next }
+        return top
+    }
+
+    private func isActive(_ webView: WKWebView) -> Bool {
+        guard let name = owner[ObjectIdentifier(webView)] else { return false }
+        return name == active
+    }
+
+    /// One dialog, answered once: (ok, text typed). Anything that cannot be shown counts as cancel.
+    private func ask(_ frame: WKFrameInfo, _ message: String, cancel: Bool, field: String?) async -> (Bool, String?) {
+        guard let top = topController() else { return (false, nil) }
+        return await withCheckedContinuation { (k: CheckedContinuation<(Bool, String?), Never>) in
+            let alert = UIAlertController(title: frame.request.url?.host ?? "This page", message: message, preferredStyle: .alert)
+            if let field { alert.addTextField { $0.text = field } }
+            if cancel { alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in k.resume(returning: (false, nil)) }) }
+            alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in
+                k.resume(returning: (true, alert.textFields?.first?.text ?? ""))
+            })
+            top.present(alert, animated: true)
+        }
+    }
+}
+
+extension Hub {
+    func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String,
+                 initiatedByFrame frame: WKFrameInfo) async {
+        guard isActive(webView) else { return }
+        _ = await ask(frame, message, cancel: false, field: nil)
+    }
+
+    func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String,
+                 initiatedByFrame frame: WKFrameInfo) async -> Bool {
+        guard isActive(webView) else { return false }
+        return await ask(frame, message, cancel: true, field: nil).0
+    }
+
+    func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String,
+                 defaultText: String?, initiatedByFrame frame: WKFrameInfo) async -> String? {
+        guard isActive(webView) else { return nil }
+        let r = await ask(frame, prompt, cancel: true, field: defaultText ?? "")
+        return r.0 ? r.1 : nil
     }
 }
 

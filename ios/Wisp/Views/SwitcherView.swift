@@ -183,7 +183,7 @@ struct ProfileCard: View {
     private func preview(_ s: HubState) -> some View {
         // `s.snapshots` changes whenever a snapshot is written, so this re-reads the file then.
         let _ = s.snapshots
-        if let image = UIImage(contentsOfFile: hub.profiles.snapshotURL(name).path) {
+        if let image = hub.image(for: name) {
             Image(uiImage: image).resizable().scaledToFill()
         } else {
             let c = Color(hex: avatarColour(name))
