@@ -1,0 +1,51 @@
+name: Wisp
+options:
+  bundleIdPrefix: app.wisp
+  deploymentTarget:
+    iOS: "17.0"
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    TARGETED_DEVICE_FAMILY: "1,2"
+targets:
+  Wisp:
+    type: application
+    platform: iOS
+    scheme:
+      testTargets: [WispTests]
+    sources:
+      - path: Wisp
+        excludes: [Info.plist]
+      - path: ../src/blocked_hosts.txt
+        buildPhase: resources
+    info:
+      path: Wisp/Info.plist
+      properties:
+        CFBundleDisplayName: wisp
+        UILaunchScreen: {}
+        UIBackgroundModes: [audio]
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+        NSCameraUsageDescription: Websites you allow can use the camera, only in the profile you are browsing.
+        NSLocationWhenInUseUsageDescription: Websites you allow can ask for your location, only in the profile you are browsing.
+        NSMicrophoneUsageDescription: Websites you allow can use the microphone, only in the profile you are browsing.
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoadsInWebContent: true
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.wisp.ios
+  WispTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [WispTests]
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Wisp.app/Wisp"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+    dependencies:
+      - target: Wisp
