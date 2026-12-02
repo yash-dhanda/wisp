@@ -138,3 +138,25 @@ Ad blocking on Windows checks each request against the host list as it is made. 
 background ask WebView2 to use less memory. Both were written and type-checked on Linux and have
 not run on Windows yet. RAM numbers on Windows are private bytes of wisp and its WebView2
 processes, read the same way Task Manager does; the pool's RAM floor and `--bench` use them.
+
+## Android
+
+wisp also runs on Android (8.0 or newer) as a native app with its own multi-profile browser.
+Download `wisp-android.apk` from the latest `android-*` GitHub release and open it; Android asks
+once to allow installs from this source. Each profile has its own cookies, logins and storage, and
+profiles stay on the phone.
+
+What keeps running: the profiles you open stay awake in the background (a small notification keeps
+the app alive). The pool watches free RAM and puts the least recently used profiles to sleep when
+memory gets low; a sleeping profile keeps its logins and reopens where it was. If Android kills a
+profile's renderer, the switcher shows that it went to sleep instead of a blank page.
+
+Battery: awake profiles keep their pages running, so many YouTube-style profiles cost battery.
+Keep few awake, or let the pool sleep them.
+
+The web engine is the system Android System WebView (or Chrome). Keep it updated in the Play Store;
+an old WebView is the first thing to check if a site misbehaves.
+
+Build it yourself with `scripts/build-android.sh` (JDK 21 and the Android SDK; signing key and
+password come from `~/.config/wisp/signing.env`, outside the repo). It writes
+`dist/wisp-android.apk`.
