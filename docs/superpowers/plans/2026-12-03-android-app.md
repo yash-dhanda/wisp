@@ -716,7 +716,7 @@ class ProfilesTest {
         assertNotEquals(id, p.engineId("b"))
         assertTrue(p.rename("a", "z"))
         assertEquals(id, p.engineId("z"))
-        assertFalse(p.rename("z", "b"), "renaming onto another profile is refused")
+        assertFalse("renaming onto another profile is refused", p.rename("z", "b"))
     }
 
     @Test fun lastUrlKeepsWebAddressesOnly() {
