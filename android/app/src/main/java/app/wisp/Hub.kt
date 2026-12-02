@@ -132,11 +132,11 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
 
     private fun drop(name: String) {
         val l = live.remove(name) ?: return
-        (l.page.view.parent as? ViewGroup)?.removeView(l.page.view)
+        guarded("removeView") { (l.page.view.parent as? ViewGroup)?.removeView(l.page.view) }
         l.page.view.destroy() // first: a dead WebView must never be left alive by a later failure
         if (active == name) active = null
-        runCatching { saveAwake() }
-        runCatching { keeperUpdate() }
+        guarded("saveAwake") { saveAwake() }
+        guarded("keeperUpdate") { keeperUpdate() }
     }
 
     fun sleepAll() {
@@ -170,13 +170,13 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
         val wasActive = active == old
         if (wasAwake) sleep(old) // the page's callbacks carry its old name
         if (!profiles.rename(old, new)) {
-            if (wasAwake) runCatching { wake(old) }
-            message = "Could not rename $old."
+            if (wasActive) open(old) else if (wasAwake) guarded("wake after failed rename") { wake(old) }
+            message = "Could not rename $old." // set after open(), which clears the message
             publish(); return false
         }
         for (set in listOf(pinned, lite)) if (set.remove(old)) set.add(new)
         if (previous == old) previous = new
-        if (wasActive) open(new) else if (wasAwake) { runCatching { wake(new) }; publish() } else publish()
+        if (wasActive) open(new) else if (wasAwake) { guarded("wake after rename") { wake(new) }; publish() } else publish()
         return true
     }
 

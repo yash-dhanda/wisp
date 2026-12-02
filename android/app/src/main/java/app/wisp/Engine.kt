@@ -18,6 +18,11 @@ import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import java.io.ByteArrayInputStream
 
+/** Runs a WebView callback's work so a failure is logged instead of crashing the app. */
+internal inline fun guarded(what: String, block: () -> Unit) {
+    runCatching(block).onFailure { android.util.Log.w("wisp", what, it) }
+}
+
 /** What a profile's page tells the Hub. All on the main thread. */
 interface PageEvents {
     fun onLoading(profile: String, loading: Boolean)
@@ -75,30 +80,30 @@ object Engine {
 
             override fun onPageStarted(v: WebView, url: String, favicon: Bitmap?) {
                 page.url = url
-                runCatching { events.onUrl(profile, url); events.onLoading(profile, true) }
+                guarded("onPageStarted") { events.onUrl(profile, url); events.onLoading(profile, true) }
             }
 
             override fun onPageFinished(v: WebView, url: String) {
                 page.url = url
-                runCatching { events.onUrl(profile, url); events.onLoading(profile, false) }
+                guarded("onPageFinished") { events.onUrl(profile, url); events.onLoading(profile, false) }
             }
 
             override fun doUpdateVisitedHistory(v: WebView, url: String, isReload: Boolean) {
                 page.url = url
-                runCatching { events.onUrl(profile, url) }
+                guarded("doUpdateVisitedHistory") { events.onUrl(profile, url) }
             }
 
             override fun shouldOverrideUrlLoading(v: WebView, request: WebResourceRequest): Boolean {
                 val scheme = request.url.scheme ?: return false
                 if (scheme in setOf("http", "https", "about", "data", "blob", "javascript", "file")) return false
                 // tel:, mailto:, intent:, app links: only from a tap in the top page, never from a script or frame
-                if (request.isForMainFrame && request.hasGesture()) runCatching { events.onExternal(profile, request.url) }
+                if (request.isForMainFrame && request.hasGesture()) guarded("onExternal") { events.onExternal(profile, request.url) }
                 return true
             }
 
             // The page's engine died (crash or Android freeing memory): never let it take the app down.
             override fun onRenderProcessGone(v: WebView, detail: RenderProcessGoneDetail): Boolean {
-                runCatching { events.onDied(profile, detail.didCrash()) }
+                guarded("onRenderProcessGone") { events.onDied(profile, detail.didCrash()) }
                 return true
             }
         }

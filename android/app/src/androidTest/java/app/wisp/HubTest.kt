@@ -46,17 +46,14 @@ class HubTest {
         assertEquals("b", main { hub.state.value.active })
 
         // Kill renderers one at a time: the app keeps running, each profile goes to sleep with a message.
-        if (Build.VERSION.SDK_INT >= 29 && WebViewFeature.isFeatureSupported(WebViewFeature.GET_WEB_VIEW_RENDERER)) {
-            main { WebViewCompat.getWebViewRenderProcess(hub.pageOf("b")!!)!!.terminate() }
-            // Each multi-profile WebView profile has its own renderer, so killing b's sleeps only b.
-            waitFor("b to sleep") { main { "b" !in hub.state.value.live } }
-            assertTrue(main { hub.state.value.message } != null)
-            assertEquals(setOf("a"), main { hub.state.value.live })
-            main { WebViewCompat.getWebViewRenderProcess(hub.pageOf("a")!!)!!.terminate() } // a second death
-            waitFor("a to sleep") { main { hub.state.value.live.isEmpty() } }
-        } else {
-            main { hub.sleep("a"); hub.sleep("b") }
-        }
+        assumeTrue("needs WebViewRenderProcess.terminate()", Build.VERSION.SDK_INT >= 29 && WebViewFeature.isFeatureSupported(WebViewFeature.GET_WEB_VIEW_RENDERER))
+        main { WebViewCompat.getWebViewRenderProcess(hub.pageOf("b")!!)!!.terminate() }
+        // Each multi-profile WebView profile has its own renderer, so killing b's sleeps only b.
+        waitFor("b to sleep") { main { "b" !in hub.state.value.live } }
+        assertTrue(main { hub.state.value.message } != null)
+        assertEquals(setOf("a"), main { hub.state.value.live })
+        main { WebViewCompat.getWebViewRenderProcess(hub.pageOf("a")!!)!!.terminate() } // a second death
+        waitFor("a to sleep") { main { hub.state.value.live.isEmpty() } }
 
         // Waking a profile again restores its address and its own cookie; a rename keeps the login.
         main { assertTrue(hub.rename("a", "z")); hub.open("z") }
