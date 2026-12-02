@@ -1,0 +1,121 @@
+import Foundation
+
+/// The profiles on disk: one folder each under `root`, named by the profile. Same layout as desktop.
+final class Profiles {
+    static let pinned = "pinned"
+    static let lite = "lite"
+
+    let root: URL
+    private let fm = FileManager.default
+
+    init(root: URL) {
+        self.root = root
+        try? fm.createDirectory(at: root, withIntermediateDirectories: true)
+    }
+
+    enum Failure: LocalizedError {
+        case badName
+        var errorDescription: String? { "Names use letters, digits, - and _ only." }
+    }
+
+    private func dir(_ name: String) throws -> URL {
+        guard validName(name) else { throw Failure.badName }
+        return root.appendingPathComponent(name, isDirectory: true)
+    }
+
+    /// Flag and setting names are joined to paths too: letters, digits and _ only.
+    private func validKey(_ k: String) -> Bool { k.range(of: "^[A-Za-z0-9_]{1,32}$", options: .regularExpression) != nil }
+
+    func names() -> [String] {
+        let items = (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey])) ?? []
+        return items
+            .filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true && validName($0.lastPathComponent) }
+            .map(\.lastPathComponent)
+            .sorted()
+    }
+
+    func exists(_ name: String) -> Bool {
+        var isDir: ObjCBool = false
+        return validName(name) && fm.fileExists(atPath: root.appendingPathComponent(name).path, isDirectory: &isDir) && isDir.boolValue
+    }
+
+    func create(_ name: String) throws { try fm.createDirectory(at: dir(name), withIntermediateDirectories: true) }
+
+    func rename(_ old: String, _ new: String) -> Bool {
+        guard validName(old), validName(new), exists(old), !exists(new) else { return false }
+        return (try? fm.moveItem(at: dir(old), to: dir(new))) != nil
+    }
+
+    func delete(_ name: String) {
+        if let d = try? dir(name) { try? fm.removeItem(at: d) }
+    }
+
+    /// The profile's WebKit data store id: made once (random) and kept in its folder as 16 bytes, so a
+    /// rename keeps its logins. Same `store_id` file as the desktop macOS app.
+    func storeID(_ name: String) throws -> UUID {
+        if let id = existingStoreID(name) { return id }
+        let d = try dir(name)
+        try fm.createDirectory(at: d, withIntermediateDirectories: true)
+        let id = UUID()
+        let data = withUnsafeBytes(of: id.uuid) { Data($0) }
+        try data.write(to: d.appendingPathComponent("store_id"), options: .atomic)
+        return id
+    }
+
+    /// The id if the profile has one; never makes one (deleting must not create files).
+    func existingStoreID(_ name: String) -> UUID? {
+        guard let d = try? dir(name),
+              let data = try? Data(contentsOf: d.appendingPathComponent("store_id")),
+              data.count == 16 else { return nil }
+        return data.withUnsafeBytes { UUID(uuid: $0.loadUnaligned(as: uuid_t.self)) }
+    }
+
+    func lastUrl(_ name: String) -> String? {
+        guard let d = try? dir(name),
+              let s = try? String(contentsOf: d.appendingPathComponent("last_url"), encoding: .utf8) else { return nil }
+        let v = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        return v.hasPrefix("http://") || v.hasPrefix("https://") ? v : nil
+    }
+
+    func setLastUrl(_ name: String, _ url: String) {
+        guard url.hasPrefix("http://") || url.hasPrefix("https://"), exists(name), let d = try? dir(name) else { return }
+        try? url.write(to: d.appendingPathComponent("last_url"), atomically: true, encoding: .utf8)
+    }
+
+    func flag(_ name: String, _ flag: String) -> Bool {
+        guard validKey(flag), let d = try? dir(name) else { return false }
+        return fm.fileExists(atPath: d.appendingPathComponent(flag).path)
+    }
+
+    func setFlag(_ name: String, _ flag: String, _ on: Bool) {
+        guard validKey(flag), exists(name), let d = try? dir(name) else { return }
+        let f = d.appendingPathComponent(flag)
+        if on { fm.createFile(atPath: f.path, contents: Data()) } else { try? fm.removeItem(at: f) }
+    }
+
+    func snapshotURL(_ name: String) -> URL {
+        root.appendingPathComponent(validName(name) ? name : "_", isDirectory: true).appendingPathComponent("snapshot.jpg")
+    }
+
+    /// Profiles awake when wisp last stopped, most recently used first.
+    func lastAwake() -> [String] {
+        let s = (try? String(contentsOf: root.appendingPathComponent(".awake"), encoding: .utf8)) ?? ""
+        return s.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter(exists)
+    }
+
+    func saveAwake(_ names: [String]) {
+        try? names.joined(separator: "\n").write(to: root.appendingPathComponent(".awake"), atomically: true, encoding: .utf8)
+    }
+
+    func setting(_ key: String) -> Int? {
+        guard validKey(key) else { return nil }
+        let s = try? String(contentsOf: root.appendingPathComponent(".\(key)"), encoding: .utf8)
+        return s.flatMap { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+    }
+
+    func setSetting(_ key: String, _ value: Int?) {
+        guard validKey(key) else { return }
+        let f = root.appendingPathComponent(".\(key)")
+        if let value { try? String(value).write(to: f, atomically: true, encoding: .utf8) } else { try? fm.removeItem(at: f) }
+    }
+}
