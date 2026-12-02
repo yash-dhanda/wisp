@@ -115,7 +115,7 @@ object Engine {
             override fun onShowCustomView(v: View, cb: CustomViewCallback) = events.onFullscreen(profile, v, cb)
             override fun onHideCustomView() = events.onFullscreen(profile, null, null)
         }
-        view.setDownloadListener { url, ua, cd, mime, _ -> events.onDownload(profile, url, ua, cd, mime) }
+        view.setDownloadListener { url, ua, cd, mime, _ -> guarded("download") { events.onDownload(profile, url, ua, cd, mime) } }
         return page
     }
 }

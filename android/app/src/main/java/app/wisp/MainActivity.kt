@@ -27,6 +27,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -68,9 +69,9 @@ class MainActivity : ComponentActivity(), HubHost {
             val s = hub.state.value
             when {
                 fullscreen != null -> showFullscreen(null, null)
-                switcher && s.active != null -> switcher = false
-                s.active != null && !switcher && hub.back() -> {}
-                s.active != null && !switcher -> switcher = true
+                switcher -> if (s.active != null && hub.canGoBack()) switcher = false else moveTaskToBack(true)
+                s.active != null && hub.back() -> {}
+                s.active != null -> openSwitcher()
                 else -> moveTaskToBack(true) // pages keep running; do not finish the activity
             }
         }
@@ -78,9 +79,10 @@ class MainActivity : ComponentActivity(), HubHost {
             WispTheme {
                 val s by hub.state.collectAsState()
                 Box(Modifier.fillMaxSize()) {
-                    BrowserScreen(hub, s, onSwitcher = { switcher = true }, onBattery = ::askBattery)
+                    LaunchedEffect(s.live.size >= 2) { if (s.live.size >= 2) offerBatteryOnce() }
+                    BrowserScreen(hub, s, onSwitcher = ::openSwitcher, onBattery = ::askBattery)
                     if (switcher || s.active == null) {
-                        SwitcherScreen(hub, s, onOpen = { hub.open(it); switcher = false }, onClose = if (s.active != null) ({ switcher = false }) else null)
+                        SwitcherScreen(hub, s, onOpen = { hub.open(it); if (hub.state.value.active == it) switcher = false }, onClose = if (s.active != null) ({ switcher = false }) else null)
                     }
                     fullscreen?.let { (v, _) -> AndroidView({ v }, Modifier.fillMaxSize().background(Color.Black)) }
                 }
@@ -88,7 +90,24 @@ class MainActivity : ComponentActivity(), HubHost {
         }
     }
 
+    private fun openSwitcher() { hub.snapshotActive(); switcher = true }
+
+    /** The first time two profiles are awake, offer once to lift Android's battery limits. */
+    private fun offerBatteryOnce() {
+        if (hub.profiles.setting("battery_offered") != null) return
+        if (getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)) return
+        hub.profiles.setSetting("battery_offered", 1)
+        AlertDialog.Builder(this)
+            .setTitle("Keep pages running with the screen off?")
+            .setMessage("Android may pause wisp's pages to save battery. Allow wisp to run without battery limits?")
+            .setPositiveButton("Allow") { _, _ -> askBattery() }
+            .setNegativeButton("Not now", null)
+            .show()
+    }
+
     override fun onDestroy() {
+        showFullscreen(null, null)
+        hub.unmount()
         if (hub.host === this) hub.host = null
         hub.detachActivity()
         super.onDestroy()
@@ -153,14 +172,20 @@ class MainActivity : ComponentActivity(), HubHost {
         }
         val name = URLUtil.guessFileName(url, contentDisposition, mimeType)
         val cookies = runCatching { ProfileStore.getInstance().getProfile(engineId)?.cookieManager?.getCookie(url) }.getOrNull()
-        val request = DownloadManager.Request(Uri.parse(url))
-            .setMimeType(mimeType)
-            .addRequestHeader("User-Agent", userAgent)
-            .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-            .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name)
-        if (cookies != null) request.addRequestHeader("Cookie", cookies)
-        getSystemService(DownloadManager::class.java).enqueue(request)
-        Toast.makeText(this, "Downloading $name", Toast.LENGTH_SHORT).show()
+        try {
+            val request = DownloadManager.Request(Uri.parse(url))
+                .setMimeType(mimeType)
+                .addRequestHeader("User-Agent", userAgent)
+                .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+            // Android 8-9 would need the storage permission for the public folder; the app's own folder needs none.
+            if (Build.VERSION.SDK_INT <= 28) request.setDestinationInExternalFilesDir(this, Environment.DIRECTORY_DOWNLOADS, name)
+            else request.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name)
+            if (cookies != null) request.addRequestHeader("Cookie", cookies)
+            getSystemService(DownloadManager::class.java).enqueue(request)
+            Toast.makeText(this, "Downloading $name", Toast.LENGTH_SHORT).show()
+        } catch (_: Exception) {
+            Toast.makeText(this, "Could not download $name.", Toast.LENGTH_LONG).show()
+        }
     }
 
     override fun openExternal(uri: Uri) {

@@ -144,6 +144,9 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
         live.keys.filter { it != active && it !in pinned }.forEach { sleep(it) }
     }
 
+    /** Sleep every awake profile, pinned and active too (the notification's "Sleep all"). */
+    fun sleepEverything() { live.keys.toList().forEach { sleep(it) } }
+
     fun delete(name: String) {
         if (!profiles.exists(name)) return
         val id = profiles.engineId(name)
@@ -201,6 +204,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
 
     fun go(input: String) { addressOf(input)?.let { current()?.loadUrl(it) } }
     fun reload() { current()?.reload() }
+    fun canGoBack(): Boolean = current()?.canGoBack() == true
     fun back(): Boolean = current()?.takeIf { it.canGoBack() }?.let { it.goBack(); true } ?: false
     fun find(text: String, forward: Boolean) {
         val v = current() ?: return
@@ -221,6 +225,12 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
             frame.addView(view, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         }
     }
+
+    /** Snapshot the page on screen, so its card shows it once the switcher covers it. */
+    fun snapshotActive() { active?.let { snapshot(it) } }
+
+    /** Take the page out of its frame, so a destroyed activity does not stay referenced by it. */
+    fun unmount() { current()?.let { (it.parent as? ViewGroup)?.removeView(it) } }
 
     private fun snapshot(name: String) {
         val view = live[name]?.page?.view ?: return

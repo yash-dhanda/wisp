@@ -64,8 +64,9 @@ fun BrowserScreen(hub: Hub, s: HubState, onSwitcher: () -> Unit, onBattery: () -
     Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding()) {
         if (finding) FindBar(hub) { finding = false; hub.findClear() }
         Box(Modifier.weight(1f).fillMaxWidth()) {
-            AndroidView(factory = { FrameLayout(it) }, update = { frame -> hub.mount(frame); s.active }, modifier = Modifier.fillMaxSize())
+            AndroidView(factory = { FrameLayout(it) }, update = { frame -> hub.mount(frame); s.active /* read so this block re-runs when the active profile changes */ }, modifier = Modifier.fillMaxSize())
         }
+        s.message?.let { Banner(it) { hub.dismissMessage() } }
         if (active != null && active in s.loading) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
         Row(
             Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 4.dp),
@@ -142,9 +143,9 @@ private fun Menu(hub: Hub, s: HubState, onFind: () -> Unit, onBattery: () -> Uni
                 item("Put to sleep") { hub.sleep(active) }()
             }
             item("Keep running with screen off", enabled = true) { onBattery() }()
-            item(if (s.floorMb > 0) "Keep ${s.floorMb} MB free (tap to keep more)" else "Keep RAM free", enabled = true) {
-                // Cycles 400 MB steps over the threshold: more free RAM means fewer profiles awake.
-                hub.setFloorMb(((s.floorMb / 400) + 1) * 400 % 4000 + 400)
+            item("Keep ${s.floorMb} MB free (tap for more)", enabled = true) {
+                // Steps 400 MB up to 3600 MB, then back to the default: more free RAM means fewer profiles awake.
+                hub.setFloorMb(if (s.floorMb + 400 <= 3600) s.floorMb + 400 else null)
             }()
         }
     }

@@ -167,7 +167,7 @@ private fun Heading(title: String, count: Int) {
 }
 
 @Composable
-private fun Banner(text: String, onDismiss: (() -> Unit)?) {
+internal fun Banner(text: String, onDismiss: (() -> Unit)?) {
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
