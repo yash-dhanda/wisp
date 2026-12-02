@@ -16,6 +16,8 @@ use tao::{
     event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy},
     window::{Window, WindowBuilder},
 };
+#[cfg(not(target_os = "macos"))]
+use tao::window::{Icon, Theme};
 use wry::{
     PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder,
     dpi::{LogicalPosition, LogicalSize as WrySize},
@@ -177,6 +179,21 @@ enum Msg {
     Loaded(String),
     /// A profile's web process ended on its own: (profile, engine's reason).
     Died(String, String),
+}
+
+/// The app icon at 64 px, raw RGBA (assets/icon-64.rgba, rendered from assets/wisp.svg). The exe
+/// carries its own copy (assets/wisp.res) for Explorer; this one is the window's and taskbar's.
+#[cfg(not(target_os = "macos"))]
+fn window_icon() -> Option<Icon> {
+    Icon::from_rgba(include_bytes!("../assets/icon-64.rgba").to_vec(), 64, 64).ok()
+}
+
+/// The window's own background, under the page area while no page is drawn there: the sidebar's
+/// ground colour for the theme (see ui.html), so it is never a white void in dark mode.
+#[cfg(not(target_os = "macos"))]
+fn paint_ground(window: &Window, theme: Theme) {
+    let ground = if theme == Theme::Dark { (32, 32, 32, 255) } else { (243, 243, 243, 255) };
+    window.set_background_color(Some(ground));
 }
 
 /// Profile names double as folder names, so this is the path-traversal guard.
@@ -1504,7 +1521,11 @@ fn main() -> Res {
     let builder = WindowBuilder::new().with_title("wisp").with_inner_size(LogicalSize::new(1280, 800));
     #[cfg(target_os = "macos")]
     let builder = mac::window::configure(builder);
+    #[cfg(not(target_os = "macos"))]
+    let builder = builder.with_window_icon(window_icon());
     let window = builder.build(&event_loop)?;
+    #[cfg(not(target_os = "macos"))]
+    paint_ground(&window, window.theme());
     #[cfg(target_os = "macos")]
     mac::window::after_build(&window);
     let mut app = App::new(Host::new(window), event_loop.create_proxy(), root.clone())?;
@@ -1553,6 +1574,8 @@ fn main() -> Res {
                 }
             },
             Event::WindowEvent { event: WindowEvent::Resized(_), .. } => app.layout(),
+            #[cfg(not(target_os = "macos"))]
+            Event::WindowEvent { event: WindowEvent::ThemeChanged(theme), .. } => paint_ground(&app.host.window, theme),
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
                 if bench.is_none() {
                     app.save_awake(); // which profiles to wake next start

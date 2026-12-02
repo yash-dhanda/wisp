@@ -1,0 +1,27 @@
+// Windows resources: the exe's icon and the name Task Manager and Explorer show.
+// scripts/build-windows.sh makes wisp.res from this, with @VERSION@ and @VERSION_COMMAS@ filled in.
+1 ICON "wisp.ico"
+
+1 VERSIONINFO
+FILEVERSION @VERSION_COMMAS@,0
+PRODUCTVERSION @VERSION_COMMAS@,0
+FILEOS 0x40004
+FILETYPE 0x1
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "FileDescription", "wisp"
+      VALUE "ProductName", "wisp"
+      VALUE "FileVersion", "@VERSION@"
+      VALUE "ProductVersion", "@VERSION@"
+      VALUE "InternalName", "wisp"
+      VALUE "OriginalFilename", "wisp.exe"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END
