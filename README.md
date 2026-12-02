@@ -117,6 +117,25 @@ Needs Rust (https://rustup.rs). Linux also needs `webkit2gtk-4.1`; macOS (14 or 
 Windows need nothing else. Profiles stay on the machine that made them: they hold logins, so they
 are not in the repo.
 
+## iPhone
+
+Native Swift app in `ios/` (iOS 17 or newer). Each profile is a WebKit view with a data store of its
+own, so logins never mix; ad blocking and lite mode use the same rules as desktop.
+
+Build it on a Mac with Xcode 15 or newer:
+
+    brew install xcodegen
+    cd ios && xcodegen generate && open Wisp.xcodeproj
+
+Pick your Apple ID team under Signing & Capabilities, plug in the iPhone, and press Run. For a
+sideload IPA instead (iloader / SideStore), run `ios/build-ipa.sh`; it writes `dist/wisp-ios.ipa`.
+If Xcode says the bundle id `app.wisp.ios` is taken, change `PRODUCT_BUNDLE_IDENTIFIER` in
+`ios/project.yml`.
+
+Limits iOS sets: pages in the background run only while one plays audio; everything else pauses
+until you come back. Hidden pages are slowed down by WebKit. When iOS needs memory it closes pages;
+those profiles go to sleep and reload when tapped. Unit tests: open the project and press Cmd+U.
+
 ## Windows build
 
 From Linux:
