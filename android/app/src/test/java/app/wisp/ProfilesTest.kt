@@ -1,0 +1,68 @@
+package app.wisp
+
+import java.io.File
+import java.nio.file.Files
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ProfilesTest {
+    private val root: File = Files.createTempDirectory("wisp-profiles").toFile()
+    private val p = Profiles(root)
+
+    @Test fun listsValidFoldersSortedAndSkipsSettings() {
+        p.create("work"); p.create("art")
+        File(root, ".awake").writeText("work")
+        File(root, "bad name").mkdirs()
+        assertEquals(listOf("art", "work"), p.names())
+    }
+
+    @Test fun invalidNamesAreRefused() {
+        assertFalse(p.rename("work", "../x"))
+        assertTrue(runCatching { p.create("../x") }.isFailure)
+        assertFalse(File(root.parentFile, "x").exists())
+    }
+
+    @Test fun engineIdIsStablePerProfileAndSurvivesRename() {
+        p.create("a"); p.create("b")
+        val id = p.engineId("a")
+        assertTrue(id, Regex("w[0-9a-f]{32}").matches(id))
+        assertEquals(id, p.engineId("a"))
+        assertNotEquals(id, p.engineId("b"))
+        assertTrue(p.rename("a", "z"))
+        assertEquals(id, p.engineId("z"))
+        assertFalse("renaming onto another profile is refused", p.rename("z", "b"))
+    }
+
+    @Test fun lastUrlKeepsWebAddressesOnly() {
+        p.create("a")
+        assertNull(p.lastUrl("a"))
+        p.setLastUrl("a", "https://example.com/x")
+        assertEquals("https://example.com/x", p.lastUrl("a"))
+        p.setLastUrl("a", "about:blank")
+        assertEquals("https://example.com/x", p.lastUrl("a"))
+    }
+
+    @Test fun flagsAwakeListAndSettings() {
+        p.create("a"); p.create("b")
+        p.setFlag("a", Profiles.PINNED, true)
+        assertTrue(p.flag("a", Profiles.PINNED))
+        p.setFlag("a", Profiles.PINNED, false)
+        assertFalse(p.flag("a", Profiles.PINNED))
+        p.saveAwake(listOf("b", "gone", "a"))
+        assertEquals(listOf("b", "a"), p.lastAwake())
+        assertNull(p.setting("floor_mb"))
+        p.setSetting("floor_mb", 900)
+        assertEquals(900L, p.setting("floor_mb"))
+        p.setSetting("floor_mb", null)
+        assertNull(p.setting("floor_mb"))
+    }
+
+    @Test fun deleteRemovesTheFolder() {
+        p.create("a"); p.delete("a")
+        assertFalse(File(root, "a").exists())
+    }
+}

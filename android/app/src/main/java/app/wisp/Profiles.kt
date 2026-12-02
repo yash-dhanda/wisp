@@ -1,0 +1,76 @@
+package app.wisp
+
+import java.io.File
+import java.security.SecureRandom
+
+/** The profiles on disk: one folder each under [root], named by the profile. Same layout as desktop. */
+class Profiles(val root: File) {
+    companion object {
+        const val PINNED = "pinned"
+        const val LITE = "lite"
+    }
+
+    init { root.mkdirs() }
+
+    private fun dir(name: String): File {
+        require(validName(name)) { "Names use letters, digits, - and _ only." }
+        return File(root, name)
+    }
+
+    fun names(): List<String> =
+        root.listFiles()?.filter { it.isDirectory && validName(it.name) }?.map { it.name }?.sorted() ?: emptyList()
+
+    fun exists(name: String) = validName(name) && File(root, name).isDirectory
+
+    fun create(name: String) { dir(name).mkdirs() }
+
+    fun rename(old: String, new: String): Boolean {
+        if (!validName(old) || !validName(new) || exists(new) || !exists(old)) return false
+        return dir(old).renameTo(dir(new))
+    }
+
+    fun delete(name: String) { dir(name).deleteRecursively() }
+
+    /**
+     * The name of this profile's WebView data (an androidx.webkit profile): random, made once and
+     * kept in the folder, so a rename keeps the logins.
+     */
+    fun engineId(name: String): String {
+        val f = File(dir(name), "engine_id")
+        f.takeIf { it.isFile }?.readText()?.trim()?.takeIf { Regex("[0-9a-f]{32}").matches(it) }?.let { return "w$it" }
+        val bytes = ByteArray(16).also { SecureRandom().nextBytes(it) }
+        val hex = bytes.joinToString("") { "%02x".format(it) }
+        dir(name).mkdirs()
+        f.writeText(hex)
+        return "w$hex"
+    }
+
+    fun lastUrl(name: String): String? =
+        File(dir(name), "last_url").takeIf { it.isFile }?.readText()?.trim()?.takeIf { it.startsWith("http") }
+
+    fun setLastUrl(name: String, url: String) {
+        if (url.startsWith("http") && exists(name)) File(dir(name), "last_url").writeText(url)
+    }
+
+    fun flag(name: String, flag: String) = File(dir(name), flag).exists()
+
+    fun setFlag(name: String, flag: String, on: Boolean) {
+        val f = File(dir(name), flag)
+        if (on) { dir(name).mkdirs(); f.createNewFile() } else f.delete()
+    }
+
+    fun snapshot(name: String) = File(dir(name), "snapshot.jpg")
+
+    /** Profiles awake when wisp last stopped, most recently used first. */
+    fun lastAwake(): List<String> =
+        File(root, ".awake").takeIf { it.isFile }?.readLines()?.map { it.trim() }?.filter { exists(it) } ?: emptyList()
+
+    fun saveAwake(names: List<String>) { File(root, ".awake").writeText(names.joinToString("\n")) }
+
+    fun setting(key: String): Long? = File(root, ".$key").takeIf { it.isFile }?.readText()?.trim()?.toLongOrNull()
+
+    fun setSetting(key: String, value: Long?) {
+        val f = File(root, ".$key")
+        if (value == null) f.delete() else f.writeText(value.toString())
+    }
+}
