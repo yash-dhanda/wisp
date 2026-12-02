@@ -10,6 +10,12 @@ WebView2 on Windows).
 - A pinned profile is never put to sleep automatically. Lite mode, per profile, blocks images,
   video, fonts and other sites' scripts to save RAM.
 
+## Download (Windows)
+
+The latest Windows build is on the [Releases page](https://github.com/yash-dhanda/wisp/releases):
+download `wisp-windows-x64.zip`, extract it and run `wisp.exe`, keeping `WebView2Loader.dll` next
+to it. The exe is not signed, so SmartScreen may ask first: More info, then Run anyway.
+
 ## Run
 
     cargo run --release
@@ -18,8 +24,11 @@ Linux needs `webkit2gtk-4.1`. macOS 14 or newer and Windows 10/11 already ship t
 Profiles live in `~/.local/share/wisp/profiles` (Linux), `~/Library/Application Support/wisp/profiles`
 (macOS) or `%LOCALAPPDATA%\wisp\profiles` (Windows).
 
-The sidebar is the whole browser chrome: page controls, address, how many profiles are awake
-against the limit, and one box that finds a profile or creates it (type a name, press Enter).
+The sidebar is the whole browser chrome: page controls, address, one box that finds a profile
+(by name or by the site it is on) or creates it (type a name, press Enter), the profiles with an
+avatar each and the site each awake one is on, and at the bottom how many are awake and the RAM
+they use. With no profile on screen, the sidebar takes the whole window as a profile picker.
+The look follows Windows 11 (also on Linux); macOS gets its own.
 
 Switching profiles from the keyboard: Ctrl+K (Cmd+K on macOS) from the sidebar or from any page
 jumps to that box with the previous profile already picked, so Ctrl+K then Enter flips between
@@ -110,7 +119,16 @@ are not in the repo.
 
 ## Windows build
 
-Push to GitHub: the `build` workflow uploads `wisp.exe` as an artifact.
+From Linux:
+
+    scripts/build-windows.sh
+
+It cross-builds with zig (needs nightly Rust with the `x86_64-pc-windows-gnu` target, zig,
+`cargo install cargo-zigbuild`, llvm-rc and zip) and makes `target/wisp-windows-x64.zip`: `wisp.exe`
+plus `WebView2Loader.dll`, which the GNU target links as a DLL. It also remakes `assets/wisp.res`
+(icon and version info, from `assets/wisp.rc.in`) for the version in Cargo.toml; commit that file
+after a version bump. On Windows itself, `cargo build --release` works too and links the loader
+into the exe. The GitHub workflow is there as well, but Actions does not run on this account.
 On Windows all profiles share one WebView2 folder (`profiles\.webview2`), so they also share one
 browser and GPU process instead of starting their own; each profile is a separate WebView2 profile
 in it, which keeps cookies and site data apart. Deleting a profile removes its site data, or does
