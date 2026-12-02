@@ -21,6 +21,7 @@ class ProfilesTest {
     }
 
     @Test fun invalidNamesAreRefused() {
+        p.create("work")
         assertFalse(p.rename("work", "../x"))
         assertTrue(runCatching { p.create("../x") }.isFailure)
         assertFalse(File(root.parentFile, "x").exists())
@@ -35,6 +36,27 @@ class ProfilesTest {
         assertTrue(p.rename("a", "z"))
         assertEquals(id, p.engineId("z"))
         assertFalse("renaming onto another profile is refused", p.rename("z", "b"))
+    }
+
+    @Test fun garbageEngineIdIsReplacedWithAValidOne() {
+        p.create("a")
+        File(root, "a/engine_id").writeText("not an id")
+        val id = p.engineId("a")
+        assertTrue(id, Regex("w[0-9a-f]{32}").matches(id))
+        assertEquals(id, p.engineId("a"))
+        assertFalse(File(root, "a/engine_id.tmp").exists())
+    }
+
+    @Test fun flagAndSettingNamesAreRefused() {
+        p.create("a")
+        for (bad in listOf("../x", "a/b", ".", "")) {
+            assertTrue("setFlag $bad", runCatching { p.setFlag("a", bad, true) }.isFailure)
+            assertTrue("flag $bad", runCatching { p.flag("a", bad) }.isFailure)
+            assertTrue("setSetting $bad", runCatching { p.setSetting(bad, 1) }.isFailure)
+            assertTrue("setting $bad", runCatching { p.setting(bad) }.isFailure)
+        }
+        assertTrue(File(root, "a").isDirectory)
+        assertFalse(File(root, "x").exists())
     }
 
     @Test fun lastUrlKeepsWebAddressesOnly() {

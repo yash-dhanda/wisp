@@ -1,6 +1,8 @@
 package app.wisp
 
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.SecureRandom
 
 /** The profiles on disk: one folder each under [root], named by the profile. Same layout as desktop. */
@@ -15,6 +17,12 @@ class Profiles(val root: File) {
     private fun dir(name: String): File {
         require(validName(name)) { "Names use letters, digits, - and _ only." }
         return File(root, name)
+    }
+
+    /** Flag and setting names become file names, so they get the same guard as profile names. */
+    private fun safeKey(key: String): String {
+        require(Regex("[A-Za-z0-9_]{1,32}").matches(key)) { "Flag and setting names use letters, digits and _ only (1-32)." }
+        return key
     }
 
     fun names(): List<String> =
@@ -41,7 +49,10 @@ class Profiles(val root: File) {
         val bytes = ByteArray(16).also { SecureRandom().nextBytes(it) }
         val hex = bytes.joinToString("") { "%02x".format(it) }
         dir(name).mkdirs()
-        f.writeText(hex)
+        // Write beside the file, then rename: a crash mid-write must never leave a half-written id.
+        val tmp = File(dir(name), "engine_id.tmp")
+        tmp.writeText(hex)
+        Files.move(tmp.toPath(), f.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
         return "w$hex"
     }
 
@@ -52,10 +63,10 @@ class Profiles(val root: File) {
         if (url.startsWith("http") && exists(name)) File(dir(name), "last_url").writeText(url)
     }
 
-    fun flag(name: String, flag: String) = File(dir(name), flag).exists()
+    fun flag(name: String, flag: String) = File(dir(name), safeKey(flag)).exists()
 
     fun setFlag(name: String, flag: String, on: Boolean) {
-        val f = File(dir(name), flag)
+        val f = File(dir(name), safeKey(flag))
         if (on) { dir(name).mkdirs(); f.createNewFile() } else f.delete()
     }
 
@@ -67,10 +78,10 @@ class Profiles(val root: File) {
 
     fun saveAwake(names: List<String>) { File(root, ".awake").writeText(names.joinToString("\n")) }
 
-    fun setting(key: String): Long? = File(root, ".$key").takeIf { it.isFile }?.readText()?.trim()?.toLongOrNull()
+    fun setting(key: String): Long? = File(root, ".${safeKey(key)}").takeIf { it.isFile }?.readText()?.trim()?.toLongOrNull()
 
     fun setSetting(key: String, value: Long?) {
-        val f = File(root, ".$key")
+        val f = File(root, ".${safeKey(key)}")
         if (value == null) f.delete() else f.writeText(value.toString())
     }
 }
