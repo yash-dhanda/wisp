@@ -66,7 +66,7 @@ object Engine {
         view.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
         view.webViewClient = object : WebViewClient() {
             override fun shouldInterceptRequest(v: WebView, request: WebResourceRequest): WebResourceResponse? {
-                if (request.isForMainFrame) return null
+                if (request.isForMainFrame) { page.url = request.url.toString(); return null }
                 val url = request.url.toString()
                 if (rules.blocked(url)) return blockedReply()
                 if (page.lite && liteBlocks(kindOf(url, request.requestHeaders["Accept"]), url, page.url)) return blockedReply()
@@ -75,31 +75,30 @@ object Engine {
 
             override fun onPageStarted(v: WebView, url: String, favicon: Bitmap?) {
                 page.url = url
-                events.onUrl(profile, url)
-                events.onLoading(profile, true)
+                runCatching { events.onUrl(profile, url); events.onLoading(profile, true) }
             }
 
             override fun onPageFinished(v: WebView, url: String) {
                 page.url = url
-                events.onUrl(profile, url)
-                events.onLoading(profile, false)
+                runCatching { events.onUrl(profile, url); events.onLoading(profile, false) }
             }
 
             override fun doUpdateVisitedHistory(v: WebView, url: String, isReload: Boolean) {
                 page.url = url
-                events.onUrl(profile, url)
+                runCatching { events.onUrl(profile, url) }
             }
 
             override fun shouldOverrideUrlLoading(v: WebView, request: WebResourceRequest): Boolean {
                 val scheme = request.url.scheme ?: return false
                 if (scheme in setOf("http", "https", "about", "data", "blob", "javascript", "file")) return false
-                events.onExternal(profile, request.url) // tel:, mailto:, intent:, app links
+                // tel:, mailto:, intent:, app links: only from a tap in the top page, never from a script or frame
+                if (request.isForMainFrame && request.hasGesture()) runCatching { events.onExternal(profile, request.url) }
                 return true
             }
 
             // The page's engine died (crash or Android freeing memory): never let it take the app down.
             override fun onRenderProcessGone(v: WebView, detail: RenderProcessGoneDetail): Boolean {
-                events.onDied(profile, detail.didCrash())
+                runCatching { events.onDied(profile, detail.didCrash()) }
                 return true
             }
         }

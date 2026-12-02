@@ -133,10 +133,10 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
     private fun drop(name: String) {
         val l = live.remove(name) ?: return
         (l.page.view.parent as? ViewGroup)?.removeView(l.page.view)
-        l.page.view.destroy()
+        l.page.view.destroy() // first: a dead WebView must never be left alive by a later failure
         if (active == name) active = null
-        saveAwake()
-        keeperUpdate()
+        runCatching { saveAwake() }
+        runCatching { keeperUpdate() }
     }
 
     fun sleepAll() {
@@ -159,13 +159,21 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
 
     fun rename(old: String, new: String): Boolean {
         if (!validName(new) || profiles.exists(new) || !profiles.exists(old)) {
-            message = if (validName(new)) "A profile named $new already exists." else "Names use letters, digits, - and _ only."
+            message = when {
+                !validName(new) -> "Names use letters, digits, - and _ only."
+                !profiles.exists(old) -> "No profile named $old."
+                else -> "A profile named $new already exists."
+            }
             publish(); return false
         }
         val wasAwake = live.containsKey(old)
         val wasActive = active == old
         if (wasAwake) sleep(old) // the page's callbacks carry its old name
-        profiles.rename(old, new)
+        if (!profiles.rename(old, new)) {
+            if (wasAwake) runCatching { wake(old) }
+            message = "Could not rename $old."
+            publish(); return false
+        }
         for (set in listOf(pinned, lite)) if (set.remove(old)) set.add(new)
         if (previous == old) previous = new
         if (wasActive) open(new) else if (wasAwake) { runCatching { wake(new) }; publish() } else publish()
@@ -252,6 +260,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
 
     /** Android asks for memory back: sleep the least recently used, more the harder it asks. */
     fun onTrim(level: Int) {
+        evict() // Android 14+ only sends UI_HIDDEN and BACKGROUND, so always measure and enforce the floor
         val share = when {
             level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE -> 2
             level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL -> 2
@@ -272,12 +281,15 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
         restored = true
         val order = Pool.wakeOrder(profiles.lastAwake(), pinned.toList())
         fun next(rest: List<String>) {
-            if (rest.isEmpty()) return publish()
+            if (rest.isEmpty()) { evict(); return publish() }
             measure()
-            if (!Pool.canWake(limits(), live.size)) return publish()
-            runCatching { wake(rest.first()) }
-            live[rest.first()]?.used = ++tick
-            publish()
+            if (!Pool.canWake(limits(), live.size)) { evict(); return publish() }
+            val name = rest.first()
+            if (profiles.exists(name)) { // deleted or renamed meanwhile: do not recreate it empty
+                runCatching { wake(name) }
+                live[name]?.used = ++tick
+                publish()
+            }
             main.postDelayed({ next(rest.drop(1)) }, 400)
         }
         next(order)

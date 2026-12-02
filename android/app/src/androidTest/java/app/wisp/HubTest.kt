@@ -45,14 +45,15 @@ class HubTest {
         assertEquals(setOf("a", "b"), main { hub.state.value.live })
         assertEquals("b", main { hub.state.value.active })
 
-        // Kill the shared renderer: the app keeps running, the profiles go to sleep with a message.
+        // Kill renderers one at a time: the app keeps running, each profile goes to sleep with a message.
         if (Build.VERSION.SDK_INT >= 29 && WebViewFeature.isFeatureSupported(WebViewFeature.GET_WEB_VIEW_RENDERER)) {
             main { WebViewCompat.getWebViewRenderProcess(hub.pageOf("b")!!)!!.terminate() }
-            // WebView 133 gives each profile its own renderer, so only b's dies; a keeps running.
+            // Each multi-profile WebView profile has its own renderer, so killing b's sleeps only b.
             waitFor("b to sleep") { main { "b" !in hub.state.value.live } }
             assertTrue(main { hub.state.value.message } != null)
             assertEquals(setOf("a"), main { hub.state.value.live })
-            main { hub.sleep("a") }
+            main { WebViewCompat.getWebViewRenderProcess(hub.pageOf("a")!!)!!.terminate() } // a second death
+            waitFor("a to sleep") { main { hub.state.value.live.isEmpty() } }
         } else {
             main { hub.sleep("a"); hub.sleep("b") }
         }
@@ -62,5 +63,6 @@ class HubTest {
         waitFor("z to reload with a's cookie") { site.exactly("/ck?who%3D%2Fpage-a") == 1 }
         main { hub.sleepAll(); hub.sleep("z"); hub.delete("z"); hub.delete("b") }
         assertEquals(emptyList<String>(), main { hub.profiles.names() })
+        assertEquals("the blocked host was never asked", 0, site.count("/hit"))
     }
 }
