@@ -79,6 +79,10 @@ fn checks(app: &mut App, site: &Site, root: &Path) -> Result<(), String> {
     })?;
     #[cfg(target_os = "linux")]
     check("asleep profile gave back its disk cache", || {
+        // WebKit may write the cache back after the first trim; the event loop's next update
+        // (here a sync, as after any event) trims again.
+        settle(300);
+        app.sync("");
         ensure(root.join("b/WebKitCache").exists(), || "an awake profile has no WebKitCache to compare with".into())?;
         ensure(!root.join("a/WebKitCache").exists(), || "a is asleep but kept its WebKitCache".into())?;
         ensure(root.join("a/cookies").exists(), || "a lost its cookies file".into())

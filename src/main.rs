@@ -332,6 +332,11 @@ struct App {
     /// network process outlives the webview by a moment and writes a `storage` folder back at
     /// the old path, which would show up as a profile nobody made. See `sweep_ghosts`.
     ghosts: Vec<(String, Instant)>,
+    /// Profiles just put to sleep, each with the time it stops being watched. WebKitGTK's network
+    /// process can write the disk cache back after `quiet::trim` removed it, so `sweep_ghosts`
+    /// trims again while the profile is still asleep. Cookies and storage are never touched.
+    #[cfg(target_os = "linux")]
+    trims: Vec<(String, Instant)>,
 }
 
 impl App {
@@ -408,6 +413,8 @@ impl App {
             wide: Cell::new(true),
             title: RefCell::new(String::new()),
             ghosts: Vec::new(),
+            #[cfg(target_os = "linux")]
+            trims: Vec::new(),
         };
         for name in app.names() {
             let dir = app.root.join(&name);
@@ -512,6 +519,12 @@ impl App {
     /// while the name is watched and asleep: making a profile under that name again goes through
     /// `load`, which stops the watch first, so a folder found here was not made by the user.
     fn sweep_ghosts(&self) {
+        #[cfg(target_os = "linux")]
+        for (name, until) in &self.trims {
+            if Instant::now() < *until && !self.live.contains_key(name) {
+                quiet::trim(&self.root.join(name));
+            }
+        }
         for (name, until) in &self.ghosts {
             if Instant::now() < *until && !self.live.contains_key(name) {
                 let _ = fs::remove_dir_all(self.root.join(name));
@@ -690,6 +703,11 @@ impl App {
             }
             drop(p); // the webview goes first, then its cache
             quiet::trim(&self.root.join(name));
+            #[cfg(target_os = "linux")]
+            {
+                self.trims.retain(|(n, until)| n != name && Instant::now() < *until);
+                self.trims.push((name.to_string(), Instant::now() + Self::GHOST_WINDOW));
+            }
             self.estimate(false);
         }
         if self.active.as_deref() == Some(name) {
