@@ -1,13 +1,182 @@
 package app.wisp
 
+import android.Manifest
+import android.annotation.SuppressLint
+import android.app.AlertDialog
+import android.app.DownloadManager
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.Environment
+import android.os.PowerManager
+import android.provider.Settings
+import android.view.View
+import android.webkit.PermissionRequest
+import android.webkit.URLUtil
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
+import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.addCallback
 import androidx.activity.compose.setContent
-import androidx.compose.material3.Text
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
+import androidx.webkit.ProfileStore
+import app.wisp.ui.BrowserScreen
+import app.wisp.ui.SwitcherScreen
+import app.wisp.ui.WispTheme
 
-class MainActivity : ComponentActivity() {
+class MainActivity : ComponentActivity(), HubHost {
+    private val hub get() = (application as WispApp).hub
+    private var switcher by mutableStateOf(false)
+    private var fullscreen by mutableStateOf<Pair<View, WebChromeClient.CustomViewCallback?>?>(null)
+
+    private var files: ValueCallback<Array<Uri>>? = null
+    private val pickFiles = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+        files?.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(r.resultCode, r.data))
+        files = null
+    }
+
+    private var pending: PermissionRequest? = null
+    private val askAndroid = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { _ -> grantWhatAndroidAllows() }
+    private val askNotify = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
+
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
-        setContent { Text("wisp") }
+        hub.attachActivity(this)
+        hub.host = this
+        if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            askNotify.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        hub.restore()
+        onBackPressedDispatcher.addCallback(this) {
+            val s = hub.state.value
+            when {
+                fullscreen != null -> showFullscreen(null, null)
+                switcher && s.active != null -> switcher = false
+                s.active != null && !switcher && hub.back() -> {}
+                s.active != null && !switcher -> switcher = true
+                else -> moveTaskToBack(true) // pages keep running; do not finish the activity
+            }
+        }
+        setContent {
+            WispTheme {
+                val s by hub.state.collectAsState()
+                Box(Modifier.fillMaxSize()) {
+                    BrowserScreen(hub, s, onSwitcher = { switcher = true }, onBattery = ::askBattery)
+                    if (switcher || s.active == null) {
+                        SwitcherScreen(hub, s, onOpen = { hub.open(it); switcher = false }, onClose = if (s.active != null) ({ switcher = false }) else null)
+                    }
+                    fullscreen?.let { (v, _) -> AndroidView({ v }, Modifier.fillMaxSize().background(Color.Black)) }
+                }
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        if (hub.host === this) hub.host = null
+        hub.detachActivity()
+        super.onDestroy()
+    }
+
+    // ---- HubHost ----
+
+    override fun chooseFiles(callback: ValueCallback<Array<Uri>>, params: WebChromeClient.FileChooserParams): Boolean {
+        files?.onReceiveValue(null)
+        files = callback
+        return try { pickFiles.launch(params.createIntent()); true } catch (_: ActivityNotFoundException) { files = null; false }
+    }
+
+    override fun askPermission(profile: String, request: PermissionRequest) {
+        val wants = request.resources.mapNotNull { label(it) }.distinct()
+        if (wants.isEmpty()) return request.deny()
+        AlertDialog.Builder(this)
+            .setTitle("${request.origin.host} wants your ${wants.joinToString(" and ")}")
+            .setMessage("Only in the profile $profile, while this page is open.")
+            .setPositiveButton("Allow") { _, _ ->
+                pending?.deny()
+                pending = request
+                val android = request.resources.mapNotNull { androidPermission(it) }.toTypedArray()
+                if (android.isEmpty()) grantWhatAndroidAllows() else askAndroid.launch(android)
+            }
+            .setNegativeButton("Block") { _, _ -> request.deny() }
+            .setOnCancelListener { request.deny() }
+            .show()
+    }
+
+    private fun label(resource: String) = when (resource) {
+        PermissionRequest.RESOURCE_VIDEO_CAPTURE -> "camera"
+        PermissionRequest.RESOURCE_AUDIO_CAPTURE -> "microphone"
+        PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID -> "protected video playback"
+        else -> null
+    }
+
+    private fun androidPermission(resource: String) = when (resource) {
+        PermissionRequest.RESOURCE_VIDEO_CAPTURE -> Manifest.permission.CAMERA
+        PermissionRequest.RESOURCE_AUDIO_CAPTURE -> Manifest.permission.RECORD_AUDIO
+        else -> null
+    }
+
+    private fun grantWhatAndroidAllows() {
+        val request = pending ?: return
+        pending = null
+        val ok = request.resources.filter { r ->
+            label(r) != null && androidPermission(r)?.let { ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED } ?: true
+        }
+        if (ok.isEmpty()) request.deny() else request.grant(ok.toTypedArray())
+    }
+
+    override fun showFullscreen(view: View?, callback: WebChromeClient.CustomViewCallback?) {
+        if (view == null) { fullscreen?.second?.onCustomViewHidden(); fullscreen = null } else fullscreen = view to callback
+    }
+
+    @SuppressLint("RequiresFeature")
+    override fun download(profile: String, engineId: String, url: String, userAgent: String, contentDisposition: String, mimeType: String) {
+        if (!url.startsWith("http")) {
+            Toast.makeText(this, "This kind of download is not supported yet.", Toast.LENGTH_LONG).show()
+            return
+        }
+        val name = URLUtil.guessFileName(url, contentDisposition, mimeType)
+        val cookies = runCatching { ProfileStore.getInstance().getProfile(engineId)?.cookieManager?.getCookie(url) }.getOrNull()
+        val request = DownloadManager.Request(Uri.parse(url))
+            .setMimeType(mimeType)
+            .addRequestHeader("User-Agent", userAgent)
+            .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+            .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name)
+        if (cookies != null) request.addRequestHeader("Cookie", cookies)
+        getSystemService(DownloadManager::class.java).enqueue(request)
+        Toast.makeText(this, "Downloading $name", Toast.LENGTH_SHORT).show()
+    }
+
+    override fun openExternal(uri: Uri) {
+        try { startActivity(Intent(Intent.ACTION_VIEW, uri)) } catch (_: ActivityNotFoundException) {
+            Toast.makeText(this, "No app can open this link.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    /** Ask Android to let wisp run without battery limits, so pages keep running with the screen off. */
+    @SuppressLint("BatteryLife")
+    private fun askBattery() {
+        val pm = getSystemService(PowerManager::class.java)
+        if (pm.isIgnoringBatteryOptimizations(packageName)) {
+            Toast.makeText(this, "wisp already runs without battery limits.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
     }
 }

@@ -72,6 +72,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
     private val _state = MutableStateFlow(HubState())
     val state: StateFlow<HubState> = _state
     var host: HubHost? = null
+    fun active(): String? = active
 
     init { measure(); publish() }
 

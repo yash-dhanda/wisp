@@ -1,0 +1,170 @@
+package app.wisp.ui
+
+import android.widget.FrameLayout
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import app.wisp.Hub
+import app.wisp.HubState
+import app.wisp.hostOf
+
+@Composable
+fun BrowserScreen(hub: Hub, s: HubState, onSwitcher: () -> Unit, onBattery: () -> Unit) {
+    var editing by remember { mutableStateOf(false) }
+    var finding by remember { mutableStateOf(false) }
+    val active = s.active
+    Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding()) {
+        if (finding) FindBar(hub) { finding = false; hub.findClear() }
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            AndroidView(factory = { FrameLayout(it) }, update = { frame -> hub.mount(frame); s.active }, modifier = Modifier.fillMaxSize())
+        }
+        if (active != null && active in s.loading) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
+        Row(
+            Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = { hub.back() }, enabled = active != null) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
+            if (editing && active != null) {
+                Address(s.sites[active].orEmpty(), onGo = { hub.go(it); editing = false }, onCancel = { editing = false }, modifier = Modifier.weight(1f))
+            } else {
+                Surface(
+                    onClick = { if (active != null) editing = true else onSwitcher() },
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier.weight(1f).height(40.dp),
+                ) {
+                    Row(Modifier.padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (active != null) Avatar(active, awake = true, size = 24.dp)
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            active?.let { hostOf(s.sites[it].orEmpty())?.removePrefix("www.") ?: it } ?: "Choose a profile",
+                            maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
+                }
+            }
+            // The switcher button shows how many profiles are awake, like a browser's tab count.
+            Surface(
+                onClick = onSwitcher,
+                shape = RoundedCornerShape(6.dp),
+                border = BorderStroke(2.dp, MaterialTheme.colorScheme.onSurface),
+                color = Color.Transparent,
+                modifier = Modifier.padding(horizontal = 10.dp).size(26.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Text(if (s.live.size > 99) ":D" else s.live.size.toString(), fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium)
+                }
+            }
+            Menu(hub, s, onFind = { finding = true }, onBattery = onBattery)
+        }
+    }
+}
+
+@Composable
+private fun Address(start: String, onGo: (String) -> Unit, onCancel: () -> Unit, modifier: Modifier) {
+    var text by remember { mutableStateOf(start) }
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { focus.requestFocus() }
+    TextField(
+        value = text, onValueChange = { text = it }, singleLine = true,
+        placeholder = { Text("Search or type address") },
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
+        keyboardActions = KeyboardActions(onGo = { onGo(text) }),
+        trailingIcon = { IconButton(onClick = onCancel) { Icon(Icons.Filled.Close, "Cancel") } },
+        shape = RoundedCornerShape(20.dp),
+        colors = TextFieldDefaults.colors(focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent),
+        modifier = modifier.focusRequester(focus),
+    )
+}
+
+@Composable
+private fun Menu(hub: Hub, s: HubState, onFind: () -> Unit, onBattery: () -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    val active = s.active
+    Box {
+        IconButton(onClick = { open = true }) { Icon(Icons.Filled.MoreVert, "Menu") }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            fun item(label: String, enabled: Boolean = active != null, action: () -> Unit) =
+                @Composable { DropdownMenuItem(text = { Text(label) }, enabled = enabled, onClick = { open = false; action() }) }
+            item("Reload") { hub.reload() }()
+            item("Find in page") { onFind() }()
+            if (active != null) {
+                item(if (active in s.pinned) "Unpin (may sleep when RAM is low)" else "Pin (never sleeps on its own)") { hub.setPinned(active, active !in s.pinned) }()
+                item(if (active in s.lite) "Lite mode: off" else "Lite mode: on (no images, video, fonts)") { hub.setLite(active, active !in s.lite) }()
+                item("Put to sleep") { hub.sleep(active) }()
+            }
+            item("Keep running with screen off", enabled = true) { onBattery() }()
+            item(if (s.floorMb > 0) "Keep ${s.floorMb} MB free (tap to keep more)" else "Keep RAM free", enabled = true) {
+                // Cycles 400 MB steps over the threshold: more free RAM means fewer profiles awake.
+                hub.setFloorMb(((s.floorMb / 400) + 1) * 400 % 4000 + 400)
+            }()
+        }
+    }
+}
+
+@Composable
+private fun FindBar(hub: Hub, onClose: () -> Unit) {
+    var text by remember { mutableStateOf("") }
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { focus.requestFocus() }
+    Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        TextField(
+            value = text, onValueChange = { text = it; hub.find(it, true) }, singleLine = true,
+            placeholder = { Text("Find in page") },
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { hub.findNext(true) }),
+            modifier = Modifier.weight(1f).focusRequester(focus),
+        )
+        IconButton(onClick = { hub.findNext(false) }) { Icon(Icons.Filled.KeyboardArrowUp, "Previous match") }
+        IconButton(onClick = { hub.findNext(true) }) { Icon(Icons.Filled.KeyboardArrowDown, "Next match") }
+        IconButton(onClick = onClose) { Icon(Icons.Filled.Close, "Close find") }
+    }
+}
