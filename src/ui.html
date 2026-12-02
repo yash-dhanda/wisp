@@ -4,58 +4,131 @@
 <meta name="color-scheme" content="light dark">
 <title>wisp</title>
 <style>
-  /* Mac glass: a light, native-feeling sidebar; dark follows the system. The two grounds match the
-     window background, so keep them exact. Text colours reach 4.5:1 on every surface they sit on. */
+  /* Windows 11 (Fluent) is the base look, also used on Linux; macOS swaps in its own tokens below.
+     The grounds match the window background, so keep them exact. Every text colour reaches
+     4.5:1 on each surface it sits on. */
   :root {
     color-scheme: light dark;
-    --ground: #ebeaee;   /* sidebar */
-    --raise: #f8f8fa;    /* fields */
-    --raise-2: #dcdbe1;  /* current row, track, pressed */
-    --hover: #e4e2e8;    /* hovered or focused row */
-    --line: #cfced4;
-    --text: #1d1d1f;
-    --muted: #636368;    /* #6e6e73 reached only 4.23:1 on the ground */
-    --dot: #808085;      /* hollow asleep dot: a mark, not text */
-    --accent: #0a7cff;   /* awake dot, bar, focus rings */
-    --accent-text: #0060cc;
-    --halo: rgba(10, 124, 255, .28);
-    --select: rgba(10, 124, 255, .24);
-    --danger: #c41a1a;
-    --danger-hover: #a8141a;
+    --font: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, Roboto, "Helvetica Neue", sans-serif;
+    --size: 14px;
+    --r: 4px;            /* controls and rows */
+    --r-card: 8px;       /* flyouts and cards */
+    --ground: #f3f3f3;   /* the sidebar: Mica's colour, solid */
+    --layer: #fbfbfb;    /* fields and cards */
+    --layer-focus: #fff;
+    --layer-hover: #f6f6f6;
+    --hover: #e9e9e9;
+    --press: #e1e1e1;
+    --selected: #e6e6e6;
+    --stroke: rgba(0, 0, 0, .06);
+    --stroke-strong: rgba(0, 0, 0, .45);
+    --text: #1b1b1b;
+    --muted: #5c5c5c;
+    --asleep: #e0e0e0;   /* an asleep profile's avatar */
+    --accent: #005fb8;
+    --accent-text: #005fb8;
+    --on-accent: #fff;
+    --select: rgba(0, 95, 184, .2);
+    --danger: #c42b1c;
+    --danger-hover: #a52416;
     --on-danger: #fff;
-    --stripe: rgba(99, 99, 104, .38);
-    --shadow: 0 0 0 .5px rgba(0, 0, 0, .08), 0 1px 2px rgba(0, 0, 0, .07);
+    --stripe: rgba(92, 92, 92, .38);
+    --ring: var(--text);
+    --field: inset 0 0 0 1px var(--stroke), inset 0 -1px 0 var(--stroke-strong);
+    --field-focus: inset 0 0 0 1px var(--stroke), inset 0 -2px 0 var(--accent);
+    --card: 0 0 0 1px var(--stroke), 0 2px 4px rgba(0, 0, 0, .04);
+    --flyout: 0 0 0 1px rgba(0, 0, 0, .1), 0 8px 16px rgba(0, 0, 0, .14);
   }
   @media (prefers-color-scheme: dark) {
     :root {
+      --ground: #202020;
+      --layer: #2b2b2b;
+      --layer-focus: #1c1c1c;
+      --layer-hover: #323232;
+      --hover: #2d2d2d;
+      --press: #292929;
+      --selected: #2d2d2d;
+      --stroke: rgba(255, 255, 255, .07);
+      --stroke-strong: rgba(255, 255, 255, .55);
+      --text: #fff;
+      --muted: #b8b8b8;
+      --asleep: #383838;
+      --accent: #4cc2ff;
+      --accent-text: #6ccbff;
+      --on-accent: #000;
+      --select: rgba(76, 194, 255, .3);
+      --danger: #ff99a4;
+      --danger-hover: #ffb3bb;
+      --on-danger: #1b1b1b;
+      --stripe: rgba(184, 184, 184, .3);
+      --card: 0 0 0 1px var(--stroke), 0 2px 4px rgba(0, 0, 0, .2);
+      --flyout: 0 0 0 1px rgba(255, 255, 255, .08), 0 8px 16px rgba(0, 0, 0, .4);
+    }
+  }
+  /* macOS glass: a light, native-feeling sidebar; dark follows the system. */
+  html[data-os="mac"] {
+    --font: -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+    --size: 13px;
+    --r: 7px;
+    --r-card: 10px;
+    --ground: #ebeaee;
+    --layer: #f8f8fa;
+    --layer-focus: #f8f8fa;
+    --layer-hover: #fff;
+    --hover: #e4e2e8;
+    --press: #dcdbe1;
+    --selected: #dcdbe1;
+    --stroke: rgba(0, 0, 0, .08);
+    --text: #1d1d1f;
+    --muted: #636368;
+    --asleep: #d8d7dd;
+    --accent: #0a7cff;
+    --accent-text: #0060cc;
+    --on-accent: #fff;
+    --select: rgba(10, 124, 255, .24);
+    --danger: #c41a1a;
+    --danger-hover: #a8141a;
+    --stripe: rgba(99, 99, 104, .38);
+    --ring: var(--accent);
+    --field: 0 0 0 .5px rgba(0, 0, 0, .08), 0 1px 2px rgba(0, 0, 0, .07);
+    --field-focus: 0 0 0 2px var(--accent), 0 0 0 4.5px rgba(10, 124, 255, .28);
+    --card: 0 0 0 .5px rgba(0, 0, 0, .08), 0 1px 2px rgba(0, 0, 0, .07);
+  }
+  @media (prefers-color-scheme: dark) {
+    html[data-os="mac"] {
       --ground: #1e1e21;
-      --raise: #2a2a2e;
-      --raise-2: #36363b;
+      --layer: #2a2a2e;
+      --layer-focus: #2a2a2e;
+      --layer-hover: #333338;
       --hover: #2a2a2e;
-      --line: #3a3a40;
+      --press: #36363b;
+      --selected: #36363b;
+      --stroke: rgba(255, 255, 255, .07);
       --text: #f2f2f7;
       --muted: #a1a1a8;
-      --dot: #7c7c82;
+      --asleep: #36363b;
       --accent: #0a84ff;
       --accent-text: #4aa3ff;
-      --halo: rgba(10, 132, 255, .4);
       --select: rgba(10, 132, 255, .4);
       --danger: #ff6b62;
       --danger-hover: #ff8a82;
       --on-danger: #1e1e21;
       --stripe: rgba(161, 161, 168, .3);
-      --shadow: 0 0 0 .5px rgba(255, 255, 255, .07), 0 1px 2px rgba(0, 0, 0, .35);
+      --field: 0 0 0 .5px rgba(255, 255, 255, .07), 0 1px 2px rgba(0, 0, 0, .35);
+      --field-focus: 0 0 0 2px var(--accent), 0 0 0 4.5px rgba(10, 132, 255, .4);
+      --card: 0 0 0 .5px rgba(255, 255, 255, .07), 0 1px 2px rgba(0, 0, 0, .35);
     }
   }
+
   * { box-sizing: border-box; margin: 0; }
   [hidden] { display: none !important; }
   html, body { height: 100%; }
   body {
-    font: 13px/1.35 -apple-system, BlinkMacSystemFont, system-ui, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+    font: var(--size)/1.4 var(--font);
     font-variant-numeric: tabular-nums; -webkit-font-smoothing: antialiased;
     background: var(--ground); color: var(--text); caret-color: var(--accent);
-    display: flex; flex-direction: column; padding: 10px 10px 8px;
-    box-shadow: inset -1px 0 0 var(--line); overflow: hidden; cursor: default;
+    display: flex; flex-direction: column; padding: 8px 8px 10px;
+    box-shadow: inset -1px 0 0 var(--stroke); overflow: hidden; cursor: default;
     user-select: none; -webkit-user-select: none;
   }
   ::selection { background: var(--select); color: var(--text); }
@@ -63,129 +136,187 @@
   /* macOS: the traffic lights sit in this strip; dragging it moves the window. */
   #drag { display: none; }
   html[data-os="mac"] body { padding-top: 0; }
-  html[data-os="mac"] #drag { display: block; flex: none; height: 38px; margin: 0 -10px; }
+  html[data-os="mac"] #drag { display: block; flex: none; height: 38px; margin: 0 -8px; }
 
-  button { font: inherit; color: inherit; background: none; border: 0; padding: 0; border-radius: 7px; cursor: pointer; }
-  button:disabled { opacity: .38; cursor: default; }
+  button { font: inherit; color: inherit; background: none; border: 0; padding: 0; border-radius: var(--r); cursor: pointer; }
+  button:disabled { opacity: .4; cursor: default; }
   input { font: inherit; color: var(--text); user-select: text; -webkit-user-select: text; }
   input::placeholder { color: var(--muted); opacity: 1; }
   :focus { outline: 0; }
-  :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-  svg { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+  :focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
+  svg { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
   .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
-  .icon { width: 28px; height: 28px; flex: none; display: grid; place-items: center; color: var(--muted); transition: background .12s, color .12s; }
-  .icon:hover:not(:disabled) { background: var(--hover); color: var(--text); }
-  .icon:active:not(:disabled) { background: var(--raise-2); }
+  .icon { width: 32px; height: 32px; flex: none; display: grid; place-items: center; color: var(--text); transition: background .1s; }
+  .icon:hover:not(:disabled) { background: var(--hover); }
+  .icon:active:not(:disabled) { background: var(--press); }
+  html[data-os="mac"] .icon { width: 28px; height: 28px; color: var(--muted); }
+  html[data-os="mac"] .icon:hover:not(:disabled) { color: var(--text); }
+
+  /* Avatars: a colour per profile, so a glance finds it. Asleep ones go grey. */
+  .av { --c: #0f6cbd; width: 24px; height: 24px; flex: none; display: grid; place-items: center; position: relative;
+        border-radius: 50%; background: var(--c); color: #fff; font-size: 10.5px; font-weight: 600; letter-spacing: .02em; line-height: 1; }
+  li:not(.awake) .av { background: var(--asleep); color: var(--muted); }
+  .loading .av::after, #who.loading .av::after { content: ""; position: absolute; inset: -3px; border-radius: 50%;
+        border: 2px solid var(--accent); border-right-color: transparent; animation: spin .9s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
 
   /* Top row: page controls, and which identity you are browsing as. */
   .top { display: flex; align-items: center; gap: 2px; }
-  #who { margin-left: auto; min-width: 0; display: flex; align-items: center; gap: 7px; padding: 0 4px 0 10px; color: var(--muted); }
+  #who { margin-left: auto; min-width: 0; display: flex; align-items: center; gap: 8px; padding: 0 6px 0 8px; color: var(--muted); }
+  #who .av { width: 22px; height: 22px; font-size: 10px; }
+  #who:not(.on) .av { display: none; }
   #who span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #who.on { color: var(--text); font-weight: 600; }
 
-  .lamp { width: 8px; height: 8px; flex: none; border-radius: 50%; border: 1.5px solid var(--dot); }
-  .awake .lamp, #who.on .lamp { background: var(--accent); border-color: var(--accent); }
-  .loading .lamp, #who.loading .lamp { background: transparent; border-color: var(--accent); border-right-color: transparent; animation: spin .9s linear infinite; }
-  @keyframes spin { to { transform: rotate(360deg); } }
-
-  .field { display: flex; align-items: center; gap: 7px; height: 30px; padding: 0 9px; position: relative;
-           background: var(--raise); border-radius: 7px; box-shadow: var(--shadow); color: var(--muted); transition: box-shadow .12s; }
-  .field:focus-within { box-shadow: 0 0 0 2px var(--accent), 0 0 0 4.5px var(--halo); }
+  .field { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 10px; position: relative;
+           background: var(--layer); border-radius: var(--r); box-shadow: var(--field); color: var(--muted); transition: background .1s, box-shadow .1s; }
+  .field:hover:not(:focus-within) { background: var(--layer-focus); }
+  .field:focus-within { background: var(--layer-focus); box-shadow: var(--field-focus); }
   .field input { flex: 1; min-width: 0; height: 100%; background: none; border: 0; outline: 0; }
   .field input:disabled { cursor: default; }
   .addr { margin-top: 6px; }
   .seek { margin-top: 6px; }
-  .seek[hidden] { display: none; }
 
-  /* Address at rest: host in full strength, the rest stepped back. Editing shows the raw URL. */
-  #pretty { position: absolute; inset: 0 9px; display: flex; align-items: center; gap: 6px; pointer-events: none; white-space: nowrap; overflow: hidden; }
+  /* Address at rest: a lock, the host in full strength, the rest stepped back. Editing shows the raw URL. */
+  #pretty { position: absolute; inset: 0 10px; display: flex; align-items: center; gap: 6px; pointer-events: none; white-space: nowrap; overflow: hidden; }
+  #pretty svg { width: 13px; height: 13px; color: var(--muted); }
   #pretty .rest { color: var(--muted); overflow: hidden; text-overflow: ellipsis; }
   #pretty .host { color: var(--text); }
-  #pretty .warn { color: var(--danger); flex: none; }
+  #pretty .warn { color: var(--danger); flex: none; font-size: 12px; font-weight: 600; }
   .addr:focus-within #pretty { display: none; }
   .addr:not(:focus-within) input.dressed { color: transparent; }
 
-  /* Awake count and RAM: wisp's use against what it could use, with the floor kept free marked. */
-  .gauge { margin-top: 14px; padding: 0 2px; }
-  .load-line { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; color: var(--muted); white-space: nowrap; }
-  .load-line b { color: var(--text); font-weight: 600; }
-  #ram { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 12px; }
-  #ram-wisp:not(:empty) + #ram-free:not(:empty)::before { content: "·"; margin: 0 5px; }
-  .meter { position: relative; height: 6px; margin-top: 7px; }
-  .track { position: absolute; inset: 0; border-radius: 3px; background: var(--raise-2); overflow: hidden; }
-  #zone { position: absolute; top: 0; bottom: 0; right: 0; background: repeating-linear-gradient(135deg, var(--stripe) 0 2px, transparent 2px 4px); }
-  /* Full width, cut back by clip-path: animating the clip keeps the rounded end and moves no layout. */
-  #fill { position: absolute; inset: 0; background: var(--accent); clip-path: inset(0 100% 0 0 round 3px); transition: clip-path .28s cubic-bezier(.16, 1, .3, 1); }
-  #mark { position: absolute; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; border-radius: 1px; background: var(--text); }
-  .knobs { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 10px; font-size: 12px; color: var(--muted); }
-  .knob { display: flex; align-items: center; gap: 6px; }
-  .knob input { width: 44px; height: 22px; padding: 0 4px; text-align: center; background: var(--raise); border: 0; border-radius: 6px;
-                box-shadow: var(--shadow); appearance: textfield; -moz-appearance: textfield; transition: box-shadow .12s; }
-  .knob input::-webkit-inner-spin-button, .knob input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
-  .knob input:focus-visible { outline: 0; box-shadow: 0 0 0 2px var(--accent), 0 0 0 4px var(--halo); }
-  #full { margin-top: 8px; font-size: 12px; line-height: 1.45; color: var(--muted); }
-
-  .find { margin-top: 14px; }
-  .kbd { flex: none; font-size: 11px; color: var(--muted); }
+  .find { margin-top: 12px; }
+  .kbd { flex: none; padding: 1px 5px; border-radius: 3px; box-shadow: inset 0 0 0 1px var(--stroke); font-size: 11px; color: var(--muted); }
   .kbd::after { content: "Ctrl K"; }
+  html[data-os="mac"] .kbd { box-shadow: none; padding: 0; }
   html[data-os="mac"] .kbd::after { content: "\2318 K"; }
   .find:focus-within .kbd, #find:not(:placeholder-shown) ~ .kbd { display: none; }
 
-  #list { flex: 1; min-height: 0; overflow-y: auto; margin: 10px -10px 0; padding: 0 6px 4px; }
+  #list { flex: 1; min-height: 0; overflow-y: auto; margin: 6px -8px 0; padding: 0 4px 6px; }
   /* macOS keeps its own overlay scrollbars; elsewhere a thin one in the palette. */
-  html:not([data-os="mac"]) #list { scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
-  html:not([data-os="mac"]) #list::-webkit-scrollbar { width: 8px; }
-  html:not([data-os="mac"]) #list::-webkit-scrollbar-thumb { background: var(--line); border-radius: 4px; border: 2px solid var(--ground); }
-  .head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 22px; padding: 10px 8px 3px; }
-  .head:first-child { padding-top: 4px; }
-  h2 { font-size: 11px; font-weight: 600; color: var(--muted); }
-  h2 .count { font-weight: 400; margin-left: 1px; }
-  .link { font-size: 11px; font-weight: 500; color: var(--accent-text); padding: 2px 6px; margin-right: -6px; border-radius: 5px; transition: background .12s; }
+  html:not([data-os="mac"]) #list { scrollbar-width: thin; scrollbar-color: var(--stripe) transparent; }
+  html:not([data-os="mac"]) #list::-webkit-scrollbar { width: 6px; }
+  html:not([data-os="mac"]) #list::-webkit-scrollbar-thumb { background: var(--stripe); border-radius: 3px; }
+  .head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 24px; padding: 12px 8px 4px 12px; }
+  .head:first-child { padding-top: 6px; }
+  h2 { font-size: 12px; font-weight: 600; color: var(--muted); }
+  h2 .count { font-weight: 400; margin-left: 2px; }
+  .link { font-size: 12px; font-weight: 500; color: var(--accent-text); padding: 2px 6px; margin-right: -2px; transition: background .1s; }
   .link:hover { background: var(--hover); }
 
-  ul { list-style: none; padding: 0; display: flex; flex-direction: column; gap: 1px; }
-  li { --row: transparent; position: relative; display: flex; align-items: center; min-height: 28px; border-radius: 7px; background: var(--row); transition: background .12s; }
+  ul { list-style: none; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+  li { --row: transparent; position: relative; display: flex; align-items: center; min-height: 36px; border-radius: var(--r); background: var(--row); transition: background .1s; }
   li:hover, li:focus-within { --row: var(--hover); }
-  li.current { --row: var(--raise-2); }
+  li:active { --row: var(--press); }
+  li.current { --row: var(--selected); }
+  li.current:hover { --row: var(--press); }
   li.hi { --row: var(--hover); box-shadow: inset 0 0 0 2px var(--accent); }
-  li.current.hi { --row: var(--raise-2); }
-  .open { flex: 1; min-width: 0; align-self: stretch; display: flex; align-items: center; gap: 8px; padding: 0 8px; text-align: left; color: var(--muted); }
+  /* The Windows 11 navigation pill marks the profile on screen. */
+  li.current::before { content: ""; position: absolute; left: 0; top: 50%; width: 3px; height: 16px; margin-top: -8px; border-radius: 2px; background: var(--accent); }
+  html[data-os="mac"] li.current::before { display: none; }
+  .open { flex: 1; min-width: 0; align-self: stretch; display: flex; align-items: center; gap: 10px; padding: 4px 10px 4px 12px; text-align: left; color: var(--text); }
   .open:focus-visible { outline-offset: -2px; }
-  .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .num { flex: none; min-width: 16px; text-align: center; font-size: 11px; color: var(--muted); }
-  li:hover .num, li:focus-within .num { display: none; }
-  .awake .open { color: var(--text); }
-  .current .open { font-weight: 600; }
+  .label { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  .nm, .site { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .site { font-size: 12px; color: var(--muted); line-height: 1.3; }
+  li:not(.awake) .nm { color: var(--muted); }
+  .current .nm { font-weight: 600; }
+  .num { flex: none; min-width: 16px; text-align: center; font-size: 12px; color: var(--muted); }
+  li:hover .num, li:focus-within .num { visibility: hidden; }
   .create .open { color: var(--accent-text); }
+  .create svg { width: 24px; }
   .marks { display: flex; align-items: center; gap: 4px; color: var(--muted); }
-  .marks svg { width: 11px; height: 11px; stroke-width: 1.7; }
+  .marks svg { width: 12px; height: 12px; stroke-width: 1.6; }
   li:hover .marks, li:focus-within .marks { visibility: hidden; }
 
   /* Row actions float over the row's right end on hover or focus; they stay focusable when hidden. */
-  .acts { position: absolute; top: 2px; bottom: 2px; right: 2px; display: flex; align-items: center; gap: 1px; padding-left: 14px;
-          background: linear-gradient(90deg, transparent, var(--row) 14px); border-radius: 0 6px 6px 0; opacity: 0; pointer-events: none; }
+  .acts { position: absolute; top: 3px; bottom: 3px; right: 3px; display: flex; align-items: center; gap: 1px; padding-left: 16px;
+          background: linear-gradient(90deg, transparent, var(--row) 16px); border-radius: 0 var(--r) var(--r) 0; opacity: 0; pointer-events: none; }
   li:hover .acts, li:focus-within .acts { opacity: 1; pointer-events: auto; }
-  .acts .icon { width: 24px; height: 24px; border-radius: 6px; }
-  .acts .icon:hover { background: var(--raise-2); }
-  .current .acts .icon:hover { background: var(--line); }
+  .acts .icon { width: 28px; height: 28px; color: var(--muted); }
+  .acts .icon:hover { background: var(--press); color: var(--text); }
   .acts .icon[aria-pressed="true"] { color: var(--accent-text); }
   .acts .icon.del:hover { color: var(--danger); }
 
-  li.rename input { flex: 1; min-width: 0; height: 26px; margin: 1px 0; padding: 0 8px; background: var(--raise); border: 0; border-radius: 6px; outline: 0;
-                    box-shadow: 0 0 0 2px var(--accent), 0 0 0 4px var(--halo); }
-  li.confirm { --row: var(--raise); flex-direction: column; align-items: stretch; gap: 8px; margin: 2px 0; padding: 9px 8px 8px 10px; box-shadow: var(--shadow); }
+  li.rename input { flex: 1; min-width: 0; height: 32px; margin: 2px 0; padding: 0 10px; background: var(--layer-focus); border: 0; border-radius: var(--r); outline: 0;
+                    box-shadow: var(--field-focus); }
+  li.confirm { --row: var(--layer); flex-direction: column; align-items: stretch; gap: 10px; margin: 4px 0; padding: 12px; border-radius: var(--r-card); box-shadow: var(--flyout); }
   li.confirm p { line-height: 1.45; }
   li.confirm p b { font-weight: 600; overflow-wrap: anywhere; }
-  .btns { display: flex; justify-content: flex-end; gap: 6px; }
-  .btn { height: 24px; padding: 0 11px; border-radius: 6px; background: var(--raise-2); transition: background .12s; }
-  .btn:hover { background: var(--line); }
-  .btn.danger { background: var(--danger); color: var(--on-danger); font-weight: 600; }
+  .btns { display: flex; justify-content: flex-end; gap: 8px; }
+  .btn { height: 30px; padding: 0 14px; border-radius: var(--r); background: var(--layer-focus); box-shadow: var(--card); transition: background .1s; }
+  .btn:hover { background: var(--hover); }
+  .btn.danger { background: var(--danger); color: var(--on-danger); font-weight: 600; box-shadow: none; }
   .btn.danger:hover { background: var(--danger-hover); }
+  .btn.primary { background: var(--accent); color: var(--on-accent); font-weight: 600; box-shadow: none; }
 
-  .hint { padding: 6px 8px; font-size: 12px; line-height: 1.5; color: var(--muted); }
-  #err { margin-top: 6px; padding: 0 2px; font-size: 12px; line-height: 1.45; color: var(--danger); overflow-wrap: anywhere; }
+  .hint { padding: 6px 12px; font-size: 12px; line-height: 1.5; color: var(--muted); }
+  .empty { margin: 28px 12px 0; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
+  .empty b { font-size: 15px; font-weight: 600; }
+  .empty p { font-size: 13px; line-height: 1.5; color: var(--muted); }
+  .empty .btn { margin-top: 8px; }
+
+  /* Awake count and RAM: wisp's use against what it could use, the floor kept free marked. */
+  .gauge { flex: none; margin-top: 8px; padding: 10px 12px 12px; background: var(--layer); border-radius: var(--r-card); box-shadow: var(--card); }
+  .load-line { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--muted); white-space: nowrap; }
+  .load-line b { color: var(--text); font-size: var(--size); font-weight: 600; }
+  #ram { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  #ram-wisp:not(:empty) + #ram-free:not(:empty)::before { content: "·"; margin: 0 5px; }
+  .meter { position: relative; height: 4px; margin-top: 8px; }
+  .track { position: absolute; inset: 0; border-radius: 2px; background: var(--press); overflow: hidden; }
+  #zone { position: absolute; top: 0; bottom: 0; right: 0; background: repeating-linear-gradient(135deg, var(--stripe) 0 2px, transparent 2px 4px); }
+  /* Full width, cut back by clip-path: animating the clip keeps the rounded end and moves no layout. */
+  #fill { position: absolute; inset: 0; background: var(--accent); clip-path: inset(0 100% 0 0 round 2px); transition: clip-path .28s cubic-bezier(.16, 1, .3, 1); }
+  #mark { position: absolute; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; border-radius: 1px; background: var(--text); }
+  .knobs { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 10px; font-size: 12px; color: var(--muted); }
+  .knob { display: flex; align-items: center; gap: 6px; }
+  .knob input { width: 46px; height: 26px; padding: 0 4px; text-align: center; background: var(--layer-focus); border: 0; border-radius: var(--r);
+                box-shadow: var(--field); appearance: textfield; -moz-appearance: textfield; transition: box-shadow .1s; }
+  .knob input::-webkit-inner-spin-button, .knob input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+  .knob input:focus-visible { outline: 0; box-shadow: var(--field-focus); }
+  #full { margin-top: 8px; font-size: 12px; line-height: 1.45; color: var(--muted); }
+
+  #err { margin-top: 6px; padding: 0 4px; font-size: 12px; line-height: 1.45; color: var(--danger); overflow-wrap: anywhere; }
   #err:empty { display: none; }
+
+  /* No profile on screen: wisp gives the whole window to this page, which turns into a profile
+     picker. Same controls, laid out as a centred column with the profiles as cards. */
+  #hello { display: none; }
+  @media (min-width: 560px) {
+    body { align-items: center; padding: 48px 24px 24px; box-shadow: none; }
+    html[data-os="mac"] body { padding-top: 0; }
+    html[data-os="mac"] #drag { align-self: stretch; margin: 0 -24px 10px; }
+    body > * { width: min(760px, 100%); }
+    .top, .addr, .seek { display: none !important; }
+    #hello { display: block; }
+    #hello h1 { font-size: 28px; font-weight: 600; letter-spacing: -.01em; line-height: 1.2; }
+    #hello p { margin-top: 6px; color: var(--muted); }
+    .find { margin-top: 22px; height: 40px; font-size: 15px; }
+    #list { margin: 14px 0 0; padding: 4px 4px 12px; }
+    .head { padding: 14px 2px 8px; }
+    #list ul { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 8px; }
+    #list li { min-height: 0; flex-direction: column; align-items: stretch; --row: var(--layer); border-radius: var(--r-card); box-shadow: var(--card); }
+    #list li:hover, #list li:focus-within { --row: var(--layer-hover); }
+    #list li.current::before { display: none; }
+    #list .open { flex-direction: column; align-items: flex-start; gap: 12px; padding: 14px 14px 12px; }
+    #list .av { width: 40px; height: 40px; font-size: 15px; }
+    #list li:not(.awake) .av { background: var(--c); color: #fff; opacity: .72; } /* the heading says asleep; colour finds it */
+    #list .label { width: 100%; }
+    #list .num { display: none; }
+    #list .marks { position: absolute; top: 14px; right: 14px; }
+    /* Card actions sit top right, clear of the avatar (cards are at least 200px wide). */
+    #list .acts { top: 8px; bottom: auto; right: 8px; padding-left: 0; background: var(--row); border-radius: var(--r); }
+    #list .acts .icon { width: 26px; height: 26px; }
+    #list li.rename, #list li.confirm, #list li.create { grid-column: 1 / -1; }
+    #list li.create { --row: transparent; box-shadow: inset 0 0 0 1px var(--stroke); }
+    #list .create .open { flex-direction: row; align-items: center; }
+    .gauge { margin-top: 12px; }
+    .empty { margin: 20px 2px 0; }
+    .empty b, .empty p { display: none; } /* the heading above already says it */
+  }
+
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { transition: none !important; animation: none !important; }
   }
@@ -194,10 +325,10 @@
 <div id="drag" aria-hidden="true" onmousedown="if (event.button === 0) post('drag')"></div>
 
 <div class="top">
-  <button class="icon" id="back" onclick="post('back')" title="Back" aria-label="Back"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3.5 5.5 8l4.5 4.5"/></svg></button>
-  <button class="icon" id="fwd" onclick="post('fwd')" title="Forward" aria-label="Forward"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg></button>
-  <button class="icon" id="reload" onclick="post('reload')" title="Reload" aria-label="Reload"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8a5 5 0 1 1-1.5-3.6M13 3v3h-3"/></svg></button>
-  <div id="who" title="Profile you are browsing as"><span class="lamp"></span><span>No profile open</span></div>
+  <button class="icon" id="back" onclick="post('back')" title="Back (Alt+Left)" aria-label="Back"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8H3M7.5 3.5 3 8l4.5 4.5"/></svg></button>
+  <button class="icon" id="fwd" onclick="post('fwd')" title="Forward (Alt+Right)" aria-label="Forward"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10M8.5 3.5 13 8l-4.5 4.5"/></svg></button>
+  <button class="icon" id="reload" onclick="post('reload')" title="Reload (Ctrl+R)" aria-label="Reload"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8a5 5 0 1 1-1.5-3.6M13 3v3h-3"/></svg></button>
+  <div id="who" title="Profile you are browsing as"><span class="av" aria-hidden="true"></span><span>No profile open</span></div>
 </div>
 
 <form class="field addr" onsubmit="go($('url').value); $('url').blur(); return false">
@@ -209,6 +340,18 @@
   <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.25"/><path d="m10.2 10.2 3.3 3.3"/></svg>
   <input id="seekbox" placeholder="Find in page" aria-label="Find in page. Enter for next, Shift+Enter for previous, Escape to close" autocomplete="off" spellcheck="false">
 </form>
+
+<header id="hello"><h1 id="hello-title">Choose a profile</h1><p id="hello-text"></p></header>
+
+<div class="field find">
+  <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.25"/><path d="m10.2 10.2 3.3 3.3"/></svg>
+  <input id="find" placeholder="Find or create profile" aria-label="Find or create profile" aria-controls="list" maxlength="64" autocomplete="off" spellcheck="false">
+  <span class="kbd" aria-hidden="true"></span>
+</div>
+
+<div id="list" role="region" aria-label="Profiles"></div>
+<div id="say" class="sr" aria-live="polite"></div>
+<div id="err" role="alert"></div>
 
 <section class="gauge" aria-label="Awake profiles and memory">
   <div class="load-line">
@@ -222,21 +365,11 @@
   <div class="knobs">
     <label class="knob" title="Most profiles awake at once. Past it, the least recently used unpinned one goes to sleep. Empty or 0: no limit, the RAM floor decides.">Limit
       <input id="max" type="number" min="0" step="1" inputmode="numeric" placeholder="none" aria-label="Awake limit, empty for none"></label>
-    <label class="knob" id="floor-knob" title="Free RAM wisp leaves for the Mac. Below it, the least recently used unpinned profile goes to sleep. Empty or 0 turns it off.">Keep free
+    <label class="knob" id="floor-knob" title="Free RAM wisp leaves for the rest of the computer. Below it, the least recently used unpinned profile goes to sleep. Empty or 0 turns it off.">Keep free
       <input id="floor" type="number" min="0" step="0.5" inputmode="decimal" placeholder="off" aria-label="RAM to keep free, in GB, empty for off"> GB</label>
   </div>
   <p id="full" hidden></p>
 </section>
-
-<div class="field find">
-  <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.25"/><path d="m10.2 10.2 3.3 3.3"/></svg>
-  <input id="find" placeholder="Find or create profile" aria-label="Find or create profile" aria-controls="list" maxlength="64" autocomplete="off" spellcheck="false">
-  <span class="kbd" aria-hidden="true"></span>
-</div>
-
-<div id="list" role="region" aria-label="Profiles"></div>
-<div id="say" class="sr" aria-live="polite"></div>
-<div id="err" role="alert"></div>
 
 <script>
   const $ = id => document.getElementById(id);
@@ -244,6 +377,7 @@
   const el = (tag, props = {}, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids.filter(Boolean)); return n; };
   const okName = n => /^[A-Za-z0-9_-]{1,64}$/.test(n);
   const fail = msg => { $('err').textContent = msg; };
+  const MAC = () => document.documentElement.dataset.os === 'mac';
 
   const ICONS = {
     plus: '<path d="M8 3.5v9M3.5 8h9"/>',
@@ -252,6 +386,7 @@
     trash: '<path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5"/>',
     pin: '<path d="M5.75 2.5h4.5M6.5 2.5v3.25L4.5 8.75h7l-2-3V2.5M8 8.75v4.75"/>',
     lite: '<path d="M3.5 12.5C3.5 7 7 3.5 12.5 3.5c0 5.5-3.5 9-9 9ZM3.5 12.5l5-5"/>',
+    lock: '<rect x="3.5" y="7" width="9" height="6.5" rx="1.5"/><path d="M5.5 7V5.25a2.5 2.5 0 0 1 5 0V7"/>',
   };
   function icon(name) {
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -268,8 +403,35 @@
     return b;
   }
 
+  // A profile's avatar: one or two initials on a colour picked from its name, so it stays the
+  // same everywhere and across restarts. Every colour holds white text at 4.5:1 or better.
+  const COLOURS = ['#0f6cbd', '#6b4cba', '#a43b8f', '#c0392b', '#9a5700', '#0b7a58', '#00749e', '#5b6b00', '#8a4b2d', '#4558d6'];
+  // "work" W, "side-project" SP, "shop-01" S1: a number part keeps its digits, so numbered
+  // profiles do not all look the same.
+  function initials(n) {
+    const [a, b] = n.split(/[-_]+/).filter(Boolean);
+    if (!a) return n[0].toUpperCase();
+    const second = !b ? '' : /^\d+$/.test(b) ? (b.replace(/^0+(?=\d)/, '')).slice(-2) : b[0];
+    return (a[0] + second).toUpperCase();
+  }
+  function colour(n) {
+    let h = 2166136261;
+    for (const c of n) h = Math.imul(h ^ c.charCodeAt(0), 16777619) >>> 0;
+    return COLOURS[h % COLOURS.length];
+  }
+  function paint(av, n) { av.textContent = initials(n); av.style.setProperty('--c', colour(n)); return av; }
+  const avatar = n => paint(el('span', { className: 'av', ariaHidden: 'true' }), n);
+
+  // The site a profile is on, as a short host. '' when unknown or not a web page.
+  function site(n) {
+    try {
+      const u = new URL(S.sites[n] || '');
+      return /^https?:$/.test(u.protocol) ? u.hostname.replace(/^www\./, '') : '';
+    } catch { return ''; }
+  }
+
   // Last state pushed by Rust, plus what is being edited locally.
-  let S = { all: [], live: [], active: '', address: '', max: 0, pinned: [], lite: [], loading: [], wispMB: 0, freeMB: 0, floorMB: 0 };
+  let S = { all: [], live: [], active: '', address: '', max: 0, pinned: [], lite: [], loading: [], sites: {}, wispMB: 0, freeMB: 0, floorMB: 0 };
   let P = new Set(), L = new Set(), LD = new Set();
   let renaming = null, draft = '', confirming = null, drawn = null, want = null, building = false;
   let rows = new Map(), visible = [], hiName = null; // the drawn rows, in order, and the switcher's highlight
@@ -286,11 +448,11 @@
     post('go:' + v);
   }
 
-  // Names matching the find box: awake first, then asleep.
+  // Profiles matching the find box by name or by the site they are on: awake first, then asleep.
   function shown() {
     const q = $('find').value.trim().toLowerCase();
     const live = new Set(S.live);
-    const hit = S.all.filter(n => n.toLowerCase().includes(q));
+    const hit = S.all.filter(n => n.toLowerCase().includes(q) || (q && site(n).includes(q)));
     return { awake: hit.filter(n => live.has(n)), asleep: hit.filter(n => !live.has(n)) };
   }
 
@@ -360,7 +522,7 @@
   // Cmd on macOS (where the menu bar usually takes these first), Ctrl elsewhere. Never Control on
   // a Mac: there Control+K and Control+F are text editing keys.
   document.addEventListener('keydown', e => {
-    const mod = (document.documentElement.dataset.os === 'mac' ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) && !e.altKey && !e.shiftKey;
+    const mod = (MAC() ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) && !e.altKey && !e.shiftKey;
     if (mod && e.key.toLowerCase() === 'k') { e.preventDefault(); focusFind(true); }
     if (mod && e.key.toLowerCase() === 'f') { e.preventDefault(); seek(); }
     // 1..9: the awake profile in that place, like tabs. Same order as the Awake list.
@@ -380,7 +542,7 @@
     if (!web) return;
     const rest = (u.pathname === '/' ? '' : u.pathname) + u.search + u.hash;
     pretty.append(
-      u.protocol === 'http:' ? el('span', { className: 'warn', textContent: 'Not secure' }) : '',
+      u.protocol === 'http:' ? el('span', { className: 'warn', textContent: 'Not secure' }) : icon('lock'),
       el('span', { className: 'rest' }, el('span', { className: 'host', textContent: u.host }), rest));
   }
 
@@ -398,7 +560,7 @@
     $('ram').hidden = !w && !free;
 
     // With RAM known the bar is wisp against wisp plus free, the floor kept free at its right end.
-    // Without it (Windows, or an older wisp), the bar falls back to awake against the limit.
+    // Without it (an older wisp, or a system wisp cannot measure), it is awake against the limit.
     let fill = 0, mark = -1;
     if (ram) {
       const room = w + free;
@@ -408,7 +570,7 @@
       fill = Math.min(1, live / S.max);
     }
     $('meter').hidden = !ram && !capped();
-    $('fill').style.clipPath = 'inset(0 ' + (100 - fill * 100).toFixed(2) + '% 0 0 round 3px)';
+    $('fill').style.clipPath = 'inset(0 ' + (100 - fill * 100).toFixed(2) + '% 0 0 round 2px)';
     $('zone').hidden = $('mark').hidden = mark < 0;
     if (mark >= 0) { $('zone').style.left = $('mark').style.left = (mark * 100).toFixed(2) + '%'; }
     $('meter').title = ram
@@ -446,7 +608,7 @@
     knob($('floor'), () => gb(S.floorMB), n => post('floor:' + Math.round(n * 1024))),
   ];
 
-  const rowLabel = n => n + (S.live.includes(n) ? '' : ', asleep') + (P.has(n) ? ', pinned' : '') + (L.has(n) ? ', lite mode' : '') + (LD.has(n) ? ', loading' : '');
+  const rowLabel = n => n + (S.live.includes(n) ? (site(n) ? ', on ' + site(n) : '') : ', asleep') + (P.has(n) ? ', pinned' : '') + (L.has(n) ? ', lite mode' : '') + (LD.has(n) ? ', loading' : '');
 
   function row(n, awake, place) {
     const li = el('li', { className: (awake ? 'awake ' : '') + (n === S.active ? 'current' : '') });
@@ -480,10 +642,12 @@
       return li;
     }
     const pinned = P.has(n), lite = L.has(n);
-    const open = el('button', { className: 'open', title: awake ? n : n + ' (asleep, click to wake)', onclick: () => post('open:' + n) },
-      el('span', { className: 'lamp' }), el('span', { className: 'nm', textContent: n }),
+    const where = awake ? site(n) : '';
+    const open = el('button', { className: 'open', title: awake ? n + (where ? ' · ' + where : '') : n + ' (asleep, click to wake)', onclick: () => post('open:' + n) },
+      avatar(n),
+      el('span', { className: 'label' }, el('span', { className: 'nm', textContent: n }), where && el('span', { className: 'site', textContent: where })),
       (pinned || lite) && el('span', { className: 'marks' }, pinned && icon('pin'), lite && icon('lite')),
-      place && el('span', { className: 'num', textContent: place, title: (document.documentElement.dataset.os === 'mac' ? 'Cmd+' : 'Ctrl+') + place + ' shows this profile' }));
+      place && el('span', { className: 'num', textContent: place, title: (MAC() ? 'Cmd+' : 'Ctrl+') + place + ' shows this profile' }));
     open.setAttribute('data-k', 'open:' + n);
     open.setAttribute('aria-label', rowLabel(n));
     if (n === S.active) open.setAttribute('aria-current', 'true');
@@ -542,7 +706,11 @@
         ? el('ul', {}, el('li', { className: 'create' }, el('button', { className: 'open', onclick: () => { $('find').value = ''; post('open:' + raw); draw(); } }, icon('plus'), el('span', { className: 'nm', textContent: 'Create “' + raw + '”' }))))
         : el('p', { className: 'hint', textContent: 'Names use letters, digits, - and _ only, up to 64 characters.' }));
     } else if (!S.all.length) {
-      parts.push(el('p', { className: 'hint', textContent: 'No profiles yet. Type a name above and press Enter. Each profile keeps its own logins, cookies and history.' }));
+      const start = el('button', { className: 'btn primary', textContent: 'Create a profile', onclick: () => focusFind(false) });
+      parts.push(el('div', { className: 'empty' },
+        el('b', { textContent: 'No profiles yet' }),
+        el('p', { textContent: 'A profile is a browser of its own: its own logins, cookies and history. Type a name in the box above and press Enter.' }),
+        start));
     }
     building = true;
     $('list').replaceChildren(...parts);
@@ -557,12 +725,18 @@
     else if (k) refocus(k, false);
   }
 
-  // Marks that change often (loading) and the switcher's highlight, without a rebuild.
+  // Marks that change often (loading, the site each profile is on) and the switcher's
+  // highlight, without a rebuild.
   function decorate() {
     for (const [n, r] of rows) {
       const ld = LD.has(n);
-      if (r.li.classList.contains('loading') !== ld) { r.li.classList.toggle('loading', ld); r.open.setAttribute('aria-label', rowLabel(n)); }
+      if (r.li.classList.contains('loading') !== ld) r.li.classList.toggle('loading', ld);
       r.li.classList.toggle('hi', n === hiName);
+      const label = r.open.querySelector('.label'), where = r.li.classList.contains('awake') ? site(n) : '';
+      let line = label.querySelector('.site');
+      if (where && !line) line = label.appendChild(el('span', { className: 'site' }));
+      if (line) { if (where) line.textContent = where; else line.remove(); }
+      r.open.setAttribute('aria-label', rowLabel(n));
     }
   }
 
@@ -570,9 +744,14 @@
     const on = !!S.active;
     for (const id of ['back', 'fwd', 'reload', 'url']) $(id).disabled = !on;
     $('who').className = (on ? 'on' : '') + (on && LD.has(S.active) ? ' loading' : '');
+    if (on) paint($('who').firstElementChild, S.active);
     $('who').lastElementChild.textContent = on ? S.active : 'No profile open';
     $('url').placeholder = on ? 'Search or enter address' : 'Open a profile to browse';
     if (document.activeElement !== $('url')) { $('url').value = S.address; dressAddress(); }
+    $('hello-title').textContent = S.all.length ? 'Choose a profile' : 'Welcome to wisp';
+    $('hello-text').textContent = S.all.length
+      ? 'Each profile keeps its own logins. Pick one, or type a new name to create it.'
+      : 'Make a profile for each account you keep apart: work, personal, a project.';
     gauge();
 
     const raw = $('find').value.trim();
@@ -591,8 +770,10 @@
     const x = extra && typeof extra === 'object' ? extra : {};
     const names = v => Array.isArray(v) ? v.filter(s => typeof s === 'string') : [];
     const num = v => typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0;
+    const sites = {};
+    if (x.sites && typeof x.sites === 'object') for (const [n, u] of Object.entries(x.sites)) if (typeof u === 'string') sites[n] = u;
     S = { all: names(all), live: names(live), active: active || '', address: address || '', max: num(max),
-          pinned: names(x.pinned), lite: names(x.lite), loading: names(x.loading),
+          pinned: names(x.pinned), lite: names(x.lite), loading: names(x.loading), sites,
           prev: typeof x.prev === 'string' ? x.prev : '',
           wispMB: num(x.wispMB), freeMB: num(x.freeMB), floorMB: num(x.floorMB) };
     P = new Set(S.pinned); L = new Set(S.lite); LD = new Set(S.loading);

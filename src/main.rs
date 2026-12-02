@@ -3,6 +3,7 @@
 //! this file owns the window, the profile list and the RAM benchmark.
 
 use std::{
+    cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet, VecDeque},
     fs,
     path::{Path, PathBuf},
@@ -259,13 +260,15 @@ impl Host {
     }
 
     /// (sidebar, content) rectangles. Only Windows/macOS use them; GTK ignores bounds in a Box.
-    fn rects(&self) -> (Rect, Rect) {
+    /// `wide`: no profile is on screen, so the sidebar takes the whole window as a profile picker.
+    fn rects(&self, wide: bool) -> (Rect, Rect) {
         let size = self.window.inner_size().to_logical::<u32>(self.window.scale_factor());
         let rect = |x: u32, y: u32, w: u32| Rect {
             position: LogicalPosition::new(x, y).into(),
             size: WrySize::new(w, size.height.saturating_sub(y)).into(),
         };
-        (rect(0, 0, SIDEBAR), rect(SIDEBAR, CONTENT_TOP, size.width.saturating_sub(SIDEBAR)))
+        let side = if wide { size.width } else { SIDEBAR };
+        (rect(0, 0, side), rect(SIDEBAR, CONTENT_TOP, size.width.saturating_sub(SIDEBAR)))
     }
 }
 
@@ -321,6 +324,10 @@ struct App {
     bench: bool,
     /// The profile shown before the current one: the switcher offers it first.
     previous: Option<String>,
+    /// Whether the sidebar has the whole window (no profile on screen; see `layout`), and the
+    /// window title last set. Both change only through `sync`, which takes `&self`.
+    wide: Cell<bool>,
+    title: RefCell<String>,
     /// Names just renamed away or deleted, each with the time it stops being watched. WebKitGTK's
     /// network process outlives the webview by a moment and writes a `storage` folder back at
     /// the old path, which would show up as a profile nobody made. See `sweep_ghosts`.
@@ -362,16 +369,15 @@ impl App {
         let ui = host.attach(
             builder
                 .with_html(html)
-                .with_bounds(host.rects().0)
+                .with_bounds(host.rects(true).0)
                 .with_ipc_handler(move |req| drop(ipc.send_event(Msg::Ui(req.into_body())))),
         )?;
         #[cfg(target_os = "linux")]
         {
             use gtk::prelude::*;
             use wry::WebViewExtUnix;
-            let widget = ui.webview();
-            widget.set_size_request(SIDEBAR as i32, -1);
-            host.hbox.set_child_packing(&widget, false, false, 0, gtk::PackType::Start);
+            // Starts wide, as the profile picker; `layout` narrows it once a profile shows.
+            host.hbox.set_child_packing(&ui.webview(), true, true, 0, gtk::PackType::Start);
         }
         #[cfg(target_os = "macos")]
         let forget = {
@@ -399,6 +405,8 @@ impl App {
             tick: 0,
             bench: false,
             previous: None,
+            wide: Cell::new(true),
+            title: RefCell::new(String::new()),
             ghosts: Vec::new(),
         };
         for name in app.names() {
@@ -565,7 +573,7 @@ impl App {
             .with_url(url)
             .with_visible(false)
             .with_autoplay(self.bench)
-            .with_bounds(self.host.rects().1)
+            .with_bounds(self.host.rects(false).1)
             .with_initialization_script(PAGE_WINDOWS)
             // Pages are untrusted: this one fixed word is all they can say to wisp.
             .with_ipc_handler(move |request| {
@@ -1042,8 +1050,15 @@ impl App {
         let pinned: Vec<&String> = self.pinned.iter().collect();
         let lite: Vec<&String> = self.lite.iter().collect();
         let loading: Vec<&String> = self.loading().collect();
+        // The page each awake profile is on, for the sidebar's second line and the find box.
+        let sites: Vec<String> = self
+            .live
+            .iter()
+            .filter_map(|(name, p)| Some(format!("{name:?}:{:?}", p.view.url().ok()?)))
+            .collect();
         let extra = format!(
-            "{{pinned:{pinned:?},lite:{lite:?},loading:{loading:?},prev:{:?},wispMB:{},freeMB:{},floorMB:{}}}",
+            "{{pinned:{pinned:?},lite:{lite:?},loading:{loading:?},sites:{{{}}},prev:{:?},wispMB:{},freeMB:{},floorMB:{}}}",
+            sites.join(","),
             self.previous.as_deref().unwrap_or(""),
             self.wisp_kb / 1024,
             self.free_kb / 1024,
@@ -1056,11 +1071,30 @@ impl App {
             self.max_live
         );
         let _ = self.ui.evaluate_script(&js);
+
+        let title = self.active.as_ref().map_or_else(|| "wisp".to_string(), |name| format!("{name} – wisp"));
+        if *self.title.borrow() != title {
+            self.host.window.set_title(&title);
+            *self.title.borrow_mut() = title;
+        }
+        if self.wide.get() != self.active.is_none() {
+            self.wide.set(self.active.is_none());
+            self.layout();
+        }
     }
 
     fn layout(&self) {
-        let (side, content) = self.host.rects();
+        let wide = self.wide.get();
+        let (side, content) = self.host.rects(wide);
         let _ = self.ui.set_bounds(side);
+        #[cfg(target_os = "linux")]
+        {
+            use gtk::prelude::*;
+            use wry::WebViewExtUnix;
+            let widget = self.ui.webview();
+            widget.set_size_request(if wide { -1 } else { SIDEBAR as i32 }, -1);
+            self.host.hbox.set_child_packing(&widget, wide, wide, 0, gtk::PackType::Start);
+        }
         for p in self.live.values() {
             let _ = p.view.set_bounds(content);
         }
