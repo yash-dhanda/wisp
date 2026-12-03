@@ -188,6 +188,10 @@ shows when you tap the address. "New profiles start on this page" picks where a 
 profile. "Downloads" opens the phone's download list. A page whose security certificate is not
 trusted is not loaded, and wisp says so.
 
+Each profile keeps its own history (the last 200 pages): it shows under the bookmarks when you tap
+the address, and the X on a line forgets that page. "Clear data" forgets all of it. "Search with
+Google" in the menu switches the search engine; DuckDuckGo is the default.
+
 Battery: awake profiles keep their pages running, so many YouTube-style profiles cost battery.
 Keep few awake, or let the pool sleep them.
 

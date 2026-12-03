@@ -59,6 +59,10 @@ class HubTest {
         assertEquals(null, main { hub.state.value.pending })
         waitFor("b's address") { main { hub.state.value.sites["b"] } == site.page("c") }
 
+        // The profile on screen remembers the pages it visited, newest first; other profiles' pages are not in it.
+        waitFor("b's history") { main { hub.state.value.history.map { it.url } } == listOf(site.page("c"), site.page("b")) }
+        main { hub.removeHistory(site.page("b")) }
+        assertEquals(listOf(site.page("c")), main { hub.profiles.history("b").map { it.url } })
         // A bookmark is saved once and is one list for every profile; the start page is where a new profile opens.
         main { hub.toggleBookmark() }
         assertEquals(listOf(site.page("c")), main { hub.state.value.bookmarks.map { it.url } })
@@ -68,8 +72,11 @@ class HubTest {
         main { hub.setHome(site.page("home")); hub.open("n") }
         waitFor("the new profile's start page") { site.count("/page-home") == 1 && site.exactly("/ck?") == before + 1 }
         // Clearing an awake profile signs it out: its page comes back without its cookie.
+        main { hub.go(site.page("x")) }
+        waitFor("n's second page") { main { hub.state.value.history.size } == 2 }
         main { hub.clearData("n") }
         waitFor("n to reload signed out") { site.exactly("/ck?") == before + 2 }
+        waitFor("clearing to forget the earlier page") { main { hub.profiles.history("n").map { it.url } } == listOf(site.page("x")) }
         // An asleep one too: it wakes without the cookie it set.
         main { hub.sleep("n"); hub.clearData("n"); hub.open("n") }
         waitFor("n to wake signed out") { site.exactly("/ck?") == before + 3 }

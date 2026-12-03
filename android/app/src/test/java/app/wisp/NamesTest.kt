@@ -38,4 +38,10 @@ class NamesTest {
         assertEquals("https://duckduckgo.com/?q=rust%20lang", addressOf("rust lang"))
         assertEquals("https://duckduckgo.com/?q=hello", addressOf("hello"))
     }
+
+    @Test fun searchGoesToTheChosenEngine() {
+        assertEquals("https://duckduckgo.com/?q=two%20words", addressOf("two words"))
+        assertEquals("https://www.google.com/search?q=two%20words", addressOf("two words", google = true))
+        assertEquals("https://example.com", addressOf("example.com", google = true))
+    }
 }

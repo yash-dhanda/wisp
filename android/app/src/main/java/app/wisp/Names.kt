@@ -3,6 +3,7 @@ package app.wisp
 import java.net.URLEncoder
 
 const val HOME = "https://duckduckgo.com"
+const val GOOGLE = "https://www.google.com"
 
 /** Profile names double as folder names, so this is also the path guard. Same rule as desktop. */
 fun validName(s: String): Boolean =
@@ -34,13 +35,13 @@ fun avatarColour(n: String): Long {
 }
 
 /** What the address box sends to the page: a URL as typed, a host made into https, or a search. */
-fun addressOf(input: String): String? {
+fun addressOf(input: String, google: Boolean = false): String? {
     val v = input.trim()
     if (v.isEmpty()) return null
     if (v.contains("://") || v.startsWith("about:")) return v
     val localhost = v.startsWith("localhost")
     if (v.any { it.isWhitespace() } || !(v.contains('.') || localhost)) {
-        return "$HOME/?q=" + URLEncoder.encode(v, "UTF-8").replace("+", "%20")
+        return (if (google) "$GOOGLE/search?q=" else "$HOME/?q=") + URLEncoder.encode(v, "UTF-8").replace("+", "%20")
     }
     return (if (localhost) "http://" else "https://") + v
 }

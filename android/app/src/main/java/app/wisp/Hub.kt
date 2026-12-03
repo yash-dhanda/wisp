@@ -24,6 +24,8 @@ import java.io.File
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
+private const val HISTORY_MAX = 200
+
 /** The activity's side of things the Hub cannot do alone. */
 interface HubHost {
     fun chooseFiles(callback: ValueCallback<Array<Uri>>, params: WebChromeClient.FileChooserParams): Boolean
@@ -49,6 +51,12 @@ data class HubState(
     val bookmarks: List<Bookmark> = emptyList(),
     /** The page new profiles start on, or null for the search page. */
     val home: String? = null,
+    /** The pages the profile on screen visited, newest first. */
+    val history: List<Bookmark> = emptyList(),
+    /** How far the page on screen has loaded, 0-100. */
+    val progress: Int = 0,
+    /** Searches go to Google instead of DuckDuckGo. */
+    val google: Boolean = false,
     val loading: Set<String> = emptySet(),
     val pinned: Set<String> = emptySet(),
     val lite: Set<String> = emptySet(),
@@ -64,7 +72,7 @@ data class HubState(
  * running when the app is closed. Main thread only. `keeper`: start the foreground service.
  */
 class Hub(private val app: Application, val profiles: Profiles, private val rules: Rules, private val keeper: Boolean) : PageEvents {
-    private class Live(val page: Page, var used: Long) { var loading = true; var title = "" }
+    private class Live(val page: Page, var used: Long, val history: MutableList<Bookmark>) { var loading = true; var title = ""; var progress = 0 }
 
     private val main = Handler(Looper.getMainLooper())
     private val context = MutableContextWrapper(app)
@@ -127,8 +135,8 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
         if (live.containsKey(name)) return
         profiles.create(name)
         val page = Engine.create(context, name, profiles.engineId(name), rules, name in lite, this)
-        live[name] = Live(page, 0)
-        try { page.view.loadUrl(first ?: profiles.lastUrl(name) ?: profiles.home() ?: HOME) } catch (e: Throwable) {
+        live[name] = Live(page, 0, profiles.history(name).toMutableList())
+        try { page.view.loadUrl(first ?: profiles.lastUrl(name) ?: profiles.home() ?: if (google()) GOOGLE else HOME) } catch (e: Throwable) {
             live.remove(name); runCatching { page.view.destroy() }; throw e
         }
         guarded("saveAwake") { saveAwake() }
@@ -227,7 +235,9 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
 
     private fun current(): WebView? = active?.let { live[it]?.page?.view }
 
-    fun go(input: String) { addressOf(input)?.let { current()?.loadUrl(it) } }
+    private fun google() = profiles.setting("google") == 1L
+    fun setGoogle(on: Boolean) { profiles.setSetting("google", if (on) 1 else null); publish() }
+    fun go(input: String) { addressOf(input, google())?.let { current()?.loadUrl(it) } }
     fun reload() { current()?.reload() }
     fun forward() { current()?.takeIf { it.canGoForward() }?.goForward() }
     fun currentUrl(): String? = current()?.url?.takeIf { it.startsWith("http") }
@@ -256,6 +266,13 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
 
     fun removeBookmark(url: String) { if (bookmarks.removeAll { it.url == url }) { profiles.saveBookmarks(bookmarks); publish() } }
 
+    /** Forget one page of the history of the profile on screen. */
+    fun removeHistory(url: String) {
+        val name = active ?: return
+        val l = live[name] ?: return
+        if (l.history.removeAll { it.url == url }) { profiles.saveHistory(name, l.history); publish() }
+    }
+
     /** New profiles start on `url`; `null` goes back to the search page. */
     fun setHome(url: String?) { profiles.setHome(url); publish() }
 
@@ -277,6 +294,8 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
                 p.webStorage.deleteAllData()
                 l?.page?.view?.let { it.clearCache(true); it.clearHistory(); it.reload() }
             }
+            l?.history?.clear()
+            profiles.saveHistory(name, emptyList())
             profiles.snapshot(name).delete(); snapshots++
             message = "Cleared $name: it is signed out of every site."
         }.onFailure { message = "Could not clear $name: ${it.message}" }
@@ -415,12 +434,34 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
 
     // With no activity there is no window to show a page's dialog in.
     override fun isActive(profile: String) = profile == active && host != null
-    override fun onLoading(profile: String, loading: Boolean) { live[profile]?.loading = loading; publish() }
+    override fun onLoading(profile: String, loading: Boolean) {
+        val l = live[profile]
+        l?.loading = loading
+        // A reload or a step back sends no new title: the end of the load counts as the visit too.
+        if (l != null && !loading) visited(profile, l, l.page.view.title.orEmpty())
+        publish()
+    }
+
+    /** Newest first, each address once. */
+    private fun visited(profile: String, l: Live, title: String) {
+        val url = l.page.url.takeIf { it.startsWith("http") } ?: return
+        if (l.history.firstOrNull() == Bookmark(url, title)) return
+        l.history.removeAll { it.url == url }
+        l.history.add(0, Bookmark(url, title))
+        while (l.history.size > HISTORY_MAX) l.history.removeAt(l.history.size - 1)
+        guarded("saveHistory") { profiles.saveHistory(profile, l.history) }
+    }
     override fun onUrl(profile: String, url: String) {
         if (url.startsWith("http") && lastUrls[profile] != url) { lastUrls[profile] = url; profiles.setLastUrl(profile, url) }
         publish()
     }
-    override fun onTitle(profile: String, title: String) { live[profile]?.title = title; publish() }
+    override fun onProgress(profile: String, percent: Int) { live[profile]?.progress = percent; if (profile == active) publish() }
+    override fun onTitle(profile: String, title: String) {
+        val l = live[profile] ?: return
+        l.title = title
+        visited(profile, l, title)
+        publish()
+    }
     override fun onLongPress(profile: String, link: String?, image: String?) { if (profile == active) host?.linkMenu(profile, link, image) }
 
     override fun onBadCertificate(profile: String, host: String) {
@@ -477,6 +518,9 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
             pending = pending,
             bookmarks = bookmarks.toList(),
             home = profiles.home(),
+            history = active?.let { live[it]?.history?.toList() } ?: emptyList(),
+            progress = active?.let { live[it]?.progress } ?: 0,
+            google = google(),
             loading = live.filter { it.value.loading }.keys,
             pinned = pinned.toSet(),
             lite = lite.toSet(),

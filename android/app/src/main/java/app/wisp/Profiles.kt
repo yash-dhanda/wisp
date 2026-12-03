@@ -5,7 +5,7 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.SecureRandom
 
-/** A saved page. One list for every profile: a bookmark opens in whichever profile is on screen. */
+/** A page by address and title: a bookmark (one list for every profile) or a line of one profile's history. */
 data class Bookmark(val url: String, val title: String)
 
 /** The profiles on disk: one folder each under [root], named by the profile. Same layout as desktop. */
@@ -99,14 +99,21 @@ class Profiles(val root: File) {
         if (url == null || !url.startsWith("http")) f.delete() else f.writeText(url)
     }
 
-    /** One bookmark per line: address, a tab, title. */
-    fun bookmarks(): List<Bookmark> =
-        File(root, ".bookmarks").takeIf { it.isFile }?.readLines()?.mapNotNull { line ->
+    /** One page per line: address, a tab, title. */
+    private fun readPages(f: File): List<Bookmark> =
+        f.takeIf { it.isFile }?.readLines()?.mapNotNull { line ->
             val url = line.substringBefore('\t').trim()
             if (url.startsWith("http")) Bookmark(url, line.substringAfter('\t', "").trim()) else null
         }?.distinctBy { it.url } ?: emptyList()
 
-    fun saveBookmarks(list: List<Bookmark>) {
-        File(root, ".bookmarks").writeText(list.joinToString("\n") { it.url + "\t" + it.title.replace(Regex("\\s+"), " ") })
+    private fun writePages(f: File, list: List<Bookmark>) {
+        f.writeText(list.joinToString("\n") { it.url + "\t" + it.title.replace(Regex("\\s+"), " ") })
     }
+
+    fun bookmarks(): List<Bookmark> = readPages(File(root, ".bookmarks"))
+    fun saveBookmarks(list: List<Bookmark>) = writePages(File(root, ".bookmarks"), list)
+
+    /** The pages a profile visited, newest first. Lives in the profile's folder, so it goes with the profile. */
+    fun history(name: String): List<Bookmark> = readPages(File(dir(name), "history"))
+    fun saveHistory(name: String, list: List<Bookmark>) { if (exists(name)) writePages(File(dir(name), "history"), list) }
 }

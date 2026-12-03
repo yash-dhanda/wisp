@@ -60,6 +60,9 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import android.view.View
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import app.wisp.Bookmark
 import app.wisp.Hub
 import app.wisp.HubState
@@ -68,25 +71,33 @@ import kotlin.math.abs
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun BrowserScreen(hub: Hub, s: HubState, onSwitcher: () -> Unit, onBattery: () -> Unit, onShare: () -> Unit, onElsewhere: () -> Unit, onDownloads: () -> Unit) {
+fun BrowserScreen(hub: Hub, s: HubState, onSwitcher: () -> Unit, onBattery: () -> Unit, onShare: () -> Unit, onElsewhere: () -> Unit, onDownloads: () -> Unit, covered: Boolean) {
     var editing by remember(s.active) { mutableStateOf(false) } // a switch of profile closes the address box
     var typed by remember { mutableStateOf("") } // what the address box holds once the user changes it
     var finding by remember { mutableStateOf(false) }
     val active = s.active
     // Back closes the address box or the find bar before it goes back a page.
     BackHandler(editing || finding) { if (editing) editing = false else { finding = false; hub.findClear() } }
-    Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding()) {
+    // Under the profile grid the page and the bar are not on screen: a screen reader must not read them.
+    Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding().then(if (covered) Modifier.clearAndSetSemantics {} else Modifier)) {
         if (finding) FindBar(hub) { finding = false; hub.findClear() }
         Box(Modifier.weight(1f).fillMaxWidth()) {
-            AndroidView(factory = { FrameLayout(it) }, update = { frame -> hub.mount(frame); s.active /* read so this block re-runs when the active profile changes */ }, modifier = Modifier.fillMaxSize())
+            AndroidView(factory = { FrameLayout(it) }, update = { frame ->
+                hub.mount(frame); s.active // read so this block re-runs when the active profile changes
+                frame.importantForAccessibility = if (covered) View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS else View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+            }, modifier = Modifier.fillMaxSize())
         }
         s.message?.let { Banner(it) { hub.dismissMessage() } }
         if (editing && active != null) {
             val q = typed.trim().lowercase()
-            val marks = s.bookmarks.filter { q.isEmpty() || it.url.lowercase().contains(q) || it.title.lowercase().contains(q) }.take(5)
-            if (marks.isNotEmpty()) Bookmarks(marks, onOpen = { hub.go(it); editing = false }, onRemove = { hub.removeBookmark(it) })
+            fun hit(b: Bookmark) = q.isEmpty() || b.url.lowercase().contains(q) || b.title.lowercase().contains(q)
+            val marks = s.bookmarks.filter(::hit).take(3)
+            val saved = marks.map { it.url }.toSet()
+            // Bookmarks first, then this profile's own history. The page on screen is in the box already.
+            val past = s.history.filter { hit(it) && it.url !in saved && it.url != s.sites[active] }.take(6 - marks.size)
+            if (marks.isNotEmpty() || past.isNotEmpty()) Suggestions(marks, past, onOpen = { hub.go(it); editing = false }, onRemoveMark = { hub.removeBookmark(it) }, onRemovePast = { hub.removeHistory(it) })
         }
-        if (active != null && active in s.loading) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
+        if (active != null && active in s.loading) LinearProgressIndicator(progress = { s.progress.coerceIn(5, 100) / 100f }, modifier = Modifier.fillMaxWidth().height(2.dp))
         Row(
             // Swipe along the bar to step through the awake profiles, like tabs.
             Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 4.dp).pointerInput(Unit) {
@@ -155,15 +166,17 @@ private fun Address(start: String, onType: (String) -> Unit, onGo: (String) -> U
 }
 
 @Composable
-private fun Bookmarks(marks: List<Bookmark>, onOpen: (String) -> Unit, onRemove: (String) -> Unit) {
+private fun Suggestions(marks: List<Bookmark>, past: List<Bookmark>, onOpen: (String) -> Unit, onRemoveMark: (String) -> Unit, onRemovePast: (String) -> Unit) {
     Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)) {
         Column {
-            for (b in marks) Row(Modifier.fillMaxWidth().clickable { onOpen(b.url) }.padding(start = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+            for ((i, b) in (marks + past).withIndex()) Row(Modifier.fillMaxWidth().clickable { onOpen(b.url) }.padding(start = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                val mark = i < marks.size
+                if (mark) { Icon(Icons.Filled.Star, "Bookmark", Modifier.size(16.dp)); Spacer(Modifier.width(8.dp)) }
                 Column(Modifier.weight(1f)) {
                     Text(b.title.ifEmpty { hostOf(b.url)?.removePrefix("www.") ?: b.url }, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
                     Text(b.url, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                IconButton(onClick = { onRemove(b.url) }) { Icon(Icons.Filled.Close, "Remove bookmark") }
+                IconButton(onClick = { if (mark) onRemoveMark(b.url) else onRemovePast(b.url) }) { Icon(Icons.Filled.Close, if (mark) "Remove bookmark" else "Remove from history") }
             }
         }
     }
@@ -193,6 +206,7 @@ private fun Menu(hub: Hub, s: HubState, onFind: () -> Unit, onBattery: () -> Uni
                 item("Put to sleep") { hub.sleep(active) }()
             }
             item("Downloads", enabled = true) { onDownloads() }()
+            item(if (s.google) "Search with DuckDuckGo" else "Search with Google", enabled = true) { hub.setGoogle(!s.google) }()
             item("Keep running with screen off", enabled = true) { onBattery() }()
             item("Keep ${s.floorMb} MB free (tap for more)", enabled = true) {
                 // Steps 400 MB up to 3600 MB, then back to the default: more free RAM means fewer profiles awake.

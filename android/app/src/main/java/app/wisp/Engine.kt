@@ -33,6 +33,7 @@ internal inline fun guarded(what: String, block: () -> Unit) {
 interface PageEvents {
     fun isActive(profile: String): Boolean
     fun onLoading(profile: String, loading: Boolean)
+    fun onProgress(profile: String, percent: Int)
     fun onUrl(profile: String, url: String)
     fun onTitle(profile: String, title: String)
     /** A long press on a link (`link`), an image (`image`), or an image that is a link (both). */
@@ -137,6 +138,7 @@ object Engine {
             override fun onJsConfirm(v: WebView, u: String?, m: String?, r: JsResult) = hidden(r)
             override fun onJsPrompt(v: WebView, u: String?, m: String?, d: String?, r: JsPromptResult) = hidden(r)
             override fun onJsBeforeUnload(v: WebView, u: String?, m: String?, r: JsResult) = hidden(r)
+            override fun onProgressChanged(v: WebView, percent: Int) = guarded("onProgress") { events.onProgress(profile, percent) }
             override fun onReceivedTitle(v: WebView, title: String?) = guarded("onTitle") { events.onTitle(profile, title.orEmpty()) }
             override fun onPermissionRequest(request: PermissionRequest) = events.onPermission(profile, request)
             override fun onShowCustomView(v: View, cb: CustomViewCallback) = events.onFullscreen(profile, v, cb)
