@@ -175,6 +175,13 @@ the app alive). While any profile is awake the keeper holds a wake lock, which c
 memory gets low; a sleeping profile keeps its logins and reopens at the page it was on. If Android kills a
 profile's renderer, the switcher shows that it went to sleep instead of a blank page.
 
+Getting around: the square with a number opens the profile grid (awake profiles first, the one
+used last on top); hold it to jump back to the profile you were on before. Swipe left or right
+along the bottom bar to step through the awake profiles. wisp reopens on the page you left. A link
+opened from another app, or "Open in another profile" from a long press on a link, waits for you to
+tap the profile it should load in. Long press also copies or shares links and saves images. Video
+in full screen hides the system bars and turns with the phone.
+
 Battery: awake profiles keep their pages running, so many YouTube-style profiles cost battery.
 Keep few awake, or let the pool sleep them.
 
