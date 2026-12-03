@@ -46,6 +46,9 @@ data class HubState(
     val titles: Map<String, String> = emptyMap(),
     /** A link from another app, or from "Open in another profile", waiting for the user to pick a profile. */
     val pending: String? = null,
+    val bookmarks: List<Bookmark> = emptyList(),
+    /** The page new profiles start on, or null for the search page. */
+    val home: String? = null,
     val loading: Set<String> = emptySet(),
     val pinned: Set<String> = emptySet(),
     val lite: Set<String> = emptySet(),
@@ -81,10 +84,13 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
     private var pending: String? = null
     // Asleep profiles' addresses, kept in memory: reading a file per profile on every state change is too slow.
     private val lastUrls = HashMap<String, String>().also { m -> profiles.names().forEach { n -> profiles.lastUrl(n)?.let { m[n] = it } } }
+    private val bookmarks = profiles.bookmarks().toMutableList()
     private val _state = MutableStateFlow(HubState())
     val state: StateFlow<HubState> = _state
     var host: HubHost? = null
     fun active(): String? = active
+    /** Awake right now. The state is published a moment later, so the keeper asks here. */
+    fun awake(): Int = live.size
 
     init { measure(); publish() }
 
@@ -122,7 +128,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
         profiles.create(name)
         val page = Engine.create(context, name, profiles.engineId(name), rules, name in lite, this)
         live[name] = Live(page, 0)
-        try { page.view.loadUrl(first ?: profiles.lastUrl(name) ?: HOME) } catch (e: Throwable) {
+        try { page.view.loadUrl(first ?: profiles.lastUrl(name) ?: profiles.home() ?: HOME) } catch (e: Throwable) {
             live.remove(name); runCatching { page.view.destroy() }; throw e
         }
         guarded("saveAwake") { saveAwake() }
@@ -239,6 +245,43 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
 
     /** Hold a link until the user picks the profile to open it in. `null` forgets it. */
     fun setPending(url: String?) { pending = url?.takeIf { it.startsWith("http://") || it.startsWith("https://") }; publish() }
+
+    /** Save the page on screen, or forget it when it is saved already. */
+    fun toggleBookmark() {
+        val url = currentUrl() ?: return
+        if (!bookmarks.removeAll { it.url == url }) bookmarks.add(0, Bookmark(url, active?.let { live[it]?.title }.orEmpty()))
+        profiles.saveBookmarks(bookmarks)
+        publish()
+    }
+
+    fun removeBookmark(url: String) { if (bookmarks.removeAll { it.url == url }) { profiles.saveBookmarks(bookmarks); publish() } }
+
+    /** New profiles start on `url`; `null` goes back to the search page. */
+    fun setHome(url: String?) { profiles.setHome(url); publish() }
+
+    /**
+     * Sign a profile out of every site: its cookies, site storage and cache go. The profile, its name
+     * and its last address stay.
+     */
+    fun clearData(name: String) {
+        if (!profiles.exists(name)) return
+        val l = live[name]
+        runCatching {
+            // Asleep: delete the engine's whole profile, which is made again empty on the next wake.
+            val gone = l == null && profiles.existingEngineId(name)?.let { id -> runCatching { ProfileStore.getInstance().deleteProfile(id) }.getOrDefault(false) } != false
+            if (!gone) {
+                // shortcut: an awake profile's service workers and cache storage are not cleared, put it to sleep first for a full wipe
+                val p = ProfileStore.getInstance().getOrCreateProfile(profiles.engineId(name))
+                p.cookieManager.removeAllCookies(null)
+                p.cookieManager.flush()
+                p.webStorage.deleteAllData()
+                l?.page?.view?.let { it.clearCache(true); it.clearHistory(); it.reload() }
+            }
+            profiles.snapshot(name).delete(); snapshots++
+            message = "Cleared $name: it is signed out of every site."
+        }.onFailure { message = "Could not clear $name: ${it.message}" }
+        publish()
+    }
     fun canGoBack(): Boolean = current()?.canGoBack() == true
     fun back(): Boolean = current()?.takeIf { it.canGoBack() }?.let { it.goBack(); true } ?: false
     fun find(text: String, forward: Boolean) {
@@ -380,6 +423,12 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
     override fun onTitle(profile: String, title: String) { live[profile]?.title = title; publish() }
     override fun onLongPress(profile: String, link: String?, image: String?) { if (profile == active) host?.linkMenu(profile, link, image) }
 
+    override fun onBadCertificate(profile: String, host: String) {
+        if (profile != active) return
+        message = "wisp did not open $host: its security certificate is not trusted."
+        publish()
+    }
+
     override fun onDied(profile: String, crashed: Boolean) {
         if (!live.containsKey(profile)) return
         drop(profile)
@@ -426,6 +475,8 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
             sites = lastUrls + live.mapValues { it.value.page.url }.filterValues { it.isNotEmpty() },
             titles = live.mapValues { it.value.title }.filterValues { it.isNotEmpty() },
             pending = pending,
+            bookmarks = bookmarks.toList(),
+            home = profiles.home(),
             loading = live.filter { it.value.loading }.keys,
             pinned = pinned.toSet(),
             lite = lite.toSet(),

@@ -182,6 +182,12 @@ opened from another app, or "Open in another profile" from a long press on a lin
 tap the profile it should load in. Long press also copies or shares links and saves images. Video
 in full screen hides the system bars and turns with the phone.
 
+Bookmarks are one list for every profile: "Add bookmark" in the menu saves the page, and the list
+shows when you tap the address. "New profiles start on this page" picks where a new profile opens.
+"Clear data", on a hold of a profile's card, signs that profile out of every site and keeps the
+profile. "Downloads" opens the phone's download list. A page whose security certificate is not
+trusted is not loaded, and wisp says so.
+
 Battery: awake profiles keep their pages running, so many YouTube-style profiles cost battery.
 Keep few awake, or let the pool sleep them.
 

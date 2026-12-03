@@ -91,7 +91,7 @@ class MainActivity : ComponentActivity(), HubHost {
                 val s by hub.state.collectAsState()
                 Box(Modifier.fillMaxSize()) {
                     LaunchedEffect(s.live.size >= 2) { if (s.live.size >= 2) offerBatteryOnce() }
-                    BrowserScreen(hub, s, onSwitcher = ::openSwitcher, onBattery = ::askBattery, onShare = { hub.currentUrl()?.let(::share) })
+                    BrowserScreen(hub, s, onSwitcher = ::openSwitcher, onBattery = ::askBattery, onShare = { hub.currentUrl()?.let(::share) }, onElsewhere = { hub.currentUrl()?.let(::anotherProfile) }, onDownloads = ::downloads)
                     if (switcher || s.active == null) {
                         SwitcherScreen(hub, s, onOpen = { hub.open(it); if (hub.state.value.active == it) switcher = false }, onClose = if (s.active != null) ({ switcher = false }) else null)
                     }
@@ -117,6 +117,14 @@ class MainActivity : ComponentActivity(), HubHost {
         if (Build.VERSION.SDK_INT < 33) Toast.makeText(this, "Copied.", Toast.LENGTH_SHORT).show() // Android 13+ shows its own
     }
 
+    private fun anotherProfile(url: String) { hub.setPending(url); if (hub.state.value.pending != null) openSwitcher() }
+
+    private fun downloads() {
+        try { startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS)) } catch (_: ActivityNotFoundException) {
+            Toast.makeText(this, "Downloads are in the phone's Download folder.", Toast.LENGTH_LONG).show()
+        }
+    }
+
     private fun share(url: String) {
         runCatching { startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, url), null)) }
     }
@@ -124,7 +132,7 @@ class MainActivity : ComponentActivity(), HubHost {
     override fun linkMenu(profile: String, link: String?, image: String?) {
         val items = buildList<Pair<String, () -> Unit>> {
             if (link != null) {
-                add("Open in another profile" to { hub.setPending(link); if (hub.state.value.pending != null) openSwitcher() })
+                add("Open in another profile" to { anotherProfile(link) })
                 add("Copy link" to { copy(link) })
                 add("Share link" to { share(link) })
             }
@@ -143,13 +151,13 @@ class MainActivity : ComponentActivity(), HubHost {
     private fun offerBatteryOnce() {
         if (hub.profiles.setting("battery_offered") != null) return
         if (getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)) return
-        hub.profiles.setSetting("battery_offered", 1)
         AlertDialog.Builder(this)
             .setTitle("Keep pages running with the screen off?")
             .setMessage("Android may pause wisp's pages to save battery. Allow wisp to run without battery limits?")
             .setPositiveButton("Allow") { _, _ -> askBattery() }
             .setNegativeButton("Not now", null)
             .show()
+        hub.profiles.setSetting("battery_offered", 1) // only once the question is on screen
     }
 
     override fun onDestroy() {

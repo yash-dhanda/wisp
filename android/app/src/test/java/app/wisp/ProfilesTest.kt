@@ -83,6 +83,17 @@ class ProfilesTest {
         assertNull(p.setting("floor_mb"))
     }
 
+    @Test fun bookmarksAndStartPage() {
+        assertEquals(emptyList<Bookmark>(), p.bookmarks())
+        p.saveBookmarks(listOf(Bookmark("https://a.example/x", "A\tpage\nhere"), Bookmark("https://b.example", "")))
+        assertEquals(listOf(Bookmark("https://a.example/x", "A page here"), Bookmark("https://b.example", "")), p.bookmarks())
+        File(root, ".bookmarks").appendText("\njavascript:alert(1)\tbad\nhttps://b.example\tagain")
+        assertEquals(2, p.bookmarks().size)
+        assertNull(p.home())
+        p.setHome("https://a.example"); assertEquals("https://a.example", p.home())
+        p.setHome("about:blank"); assertNull(p.home())
+    }
+
     @Test fun deleteRemovesTheFolder() {
         p.create("a"); p.delete("a")
         assertFalse(File(root, "a").exists())

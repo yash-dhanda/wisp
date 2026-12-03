@@ -5,6 +5,9 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.SecureRandom
 
+/** A saved page. One list for every profile: a bookmark opens in whichever profile is on screen. */
+data class Bookmark(val url: String, val title: String)
+
 /** The profiles on disk: one folder each under [root], named by the profile. Same layout as desktop. */
 class Profiles(val root: File) {
     companion object {
@@ -86,5 +89,24 @@ class Profiles(val root: File) {
     fun setSetting(key: String, value: Long?) {
         val f = File(root, ".${safeKey(key)}")
         if (value == null) f.delete() else f.writeText(value.toString())
+    }
+
+    /** The page new profiles start on, when the user chose one. */
+    fun home(): String? = File(root, ".home").takeIf { it.isFile }?.readText()?.trim()?.takeIf { it.startsWith("http") }
+
+    fun setHome(url: String?) {
+        val f = File(root, ".home")
+        if (url == null || !url.startsWith("http")) f.delete() else f.writeText(url)
+    }
+
+    /** One bookmark per line: address, a tab, title. */
+    fun bookmarks(): List<Bookmark> =
+        File(root, ".bookmarks").takeIf { it.isFile }?.readLines()?.mapNotNull { line ->
+            val url = line.substringBefore('\t').trim()
+            if (url.startsWith("http")) Bookmark(url, line.substringAfter('\t', "").trim()) else null
+        }?.distinctBy { it.url } ?: emptyList()
+
+    fun saveBookmarks(list: List<Bookmark>) {
+        File(root, ".bookmarks").writeText(list.joinToString("\n") { it.url + "\t" + it.title.replace(Regex("\\s+"), " ") })
     }
 }

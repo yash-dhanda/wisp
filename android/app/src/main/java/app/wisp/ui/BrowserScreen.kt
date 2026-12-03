@@ -1,8 +1,10 @@
 package app.wisp.ui
 
 import android.widget.FrameLayout
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -58,6 +60,7 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import app.wisp.Bookmark
 import app.wisp.Hub
 import app.wisp.HubState
 import app.wisp.hostOf
@@ -65,16 +68,24 @@ import kotlin.math.abs
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun BrowserScreen(hub: Hub, s: HubState, onSwitcher: () -> Unit, onBattery: () -> Unit, onShare: () -> Unit) {
-    var editing by remember { mutableStateOf(false) }
+fun BrowserScreen(hub: Hub, s: HubState, onSwitcher: () -> Unit, onBattery: () -> Unit, onShare: () -> Unit, onElsewhere: () -> Unit, onDownloads: () -> Unit) {
+    var editing by remember(s.active) { mutableStateOf(false) } // a switch of profile closes the address box
+    var typed by remember { mutableStateOf("") } // what the address box holds once the user changes it
     var finding by remember { mutableStateOf(false) }
     val active = s.active
+    // Back closes the address box or the find bar before it goes back a page.
+    BackHandler(editing || finding) { if (editing) editing = false else { finding = false; hub.findClear() } }
     Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding()) {
         if (finding) FindBar(hub) { finding = false; hub.findClear() }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             AndroidView(factory = { FrameLayout(it) }, update = { frame -> hub.mount(frame); s.active /* read so this block re-runs when the active profile changes */ }, modifier = Modifier.fillMaxSize())
         }
         s.message?.let { Banner(it) { hub.dismissMessage() } }
+        if (editing && active != null) {
+            val q = typed.trim().lowercase()
+            val marks = s.bookmarks.filter { q.isEmpty() || it.url.lowercase().contains(q) || it.title.lowercase().contains(q) }.take(5)
+            if (marks.isNotEmpty()) Bookmarks(marks, onOpen = { hub.go(it); editing = false }, onRemove = { hub.removeBookmark(it) })
+        }
         if (active != null && active in s.loading) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
         Row(
             // Swipe along the bar to step through the awake profiles, like tabs.
@@ -89,10 +100,10 @@ fun BrowserScreen(hub: Hub, s: HubState, onSwitcher: () -> Unit, onBattery: () -
         ) {
             IconButton(onClick = { hub.back() }, enabled = active != null) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
             if (editing && active != null) {
-                Address(s.sites[active].orEmpty(), onGo = { hub.go(it); editing = false }, onCancel = { editing = false }, modifier = Modifier.weight(1f))
+                Address(s.sites[active].orEmpty(), onType = { typed = it }, onGo = { hub.go(it); editing = false }, onCancel = { editing = false }, modifier = Modifier.weight(1f))
             } else {
                 Surface(
-                    onClick = { if (active != null) editing = true else onSwitcher() },
+                    onClick = { if (active != null) { typed = ""; editing = true } else onSwitcher() },
                     shape = RoundedCornerShape(20.dp),
                     color = MaterialTheme.colorScheme.surfaceVariant,
                     modifier = Modifier.weight(1f).height(40.dp),
@@ -120,19 +131,19 @@ fun BrowserScreen(hub: Hub, s: HubState, onSwitcher: () -> Unit, onBattery: () -
                     Text(if (s.live.size > 99) ":D" else s.live.size.toString(), fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium)
                 }
             }
-            Menu(hub, s, onFind = { finding = true }, onBattery = onBattery, onShare = onShare)
+            Menu(hub, s, onFind = { finding = true }, onBattery = onBattery, onShare = onShare, onElsewhere = onElsewhere, onDownloads = onDownloads)
         }
     }
 }
 
 @Composable
-private fun Address(start: String, onGo: (String) -> Unit, onCancel: () -> Unit, modifier: Modifier) {
+private fun Address(start: String, onType: (String) -> Unit, onGo: (String) -> Unit, onCancel: () -> Unit, modifier: Modifier) {
     // The whole address starts selected, so typing replaces it.
     var text by remember { mutableStateOf(TextFieldValue(start, TextRange(0, start.length))) }
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { focus.requestFocus() }
     TextField(
-        value = text, onValueChange = { text = it }, singleLine = true,
+        value = text, onValueChange = { if (it.text != text.text) onType(it.text); text = it }, singleLine = true,
         placeholder = { Text("Search or type address") },
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
         keyboardActions = KeyboardActions(onGo = { onGo(text.text) }),
@@ -144,7 +155,22 @@ private fun Address(start: String, onGo: (String) -> Unit, onCancel: () -> Unit,
 }
 
 @Composable
-private fun Menu(hub: Hub, s: HubState, onFind: () -> Unit, onBattery: () -> Unit, onShare: () -> Unit) {
+private fun Bookmarks(marks: List<Bookmark>, onOpen: (String) -> Unit, onRemove: (String) -> Unit) {
+    Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)) {
+        Column {
+            for (b in marks) Row(Modifier.fillMaxWidth().clickable { onOpen(b.url) }.padding(start = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(b.title.ifEmpty { hostOf(b.url)?.removePrefix("www.") ?: b.url }, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
+                    Text(b.url, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                IconButton(onClick = { onRemove(b.url) }) { Icon(Icons.Filled.Close, "Remove bookmark") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Menu(hub: Hub, s: HubState, onFind: () -> Unit, onBattery: () -> Unit, onShare: () -> Unit, onElsewhere: () -> Unit, onDownloads: () -> Unit) {
     var open by remember { mutableStateOf(false) }
     val active = s.active
     Box {
@@ -157,10 +183,16 @@ private fun Menu(hub: Hub, s: HubState, onFind: () -> Unit, onBattery: () -> Uni
             item("Share page") { onShare() }()
             item("Find in page") { onFind() }()
             if (active != null) {
+                val here = s.sites[active]?.takeIf { it.startsWith("http") }
+                item(if (s.bookmarks.any { it.url == here }) "Remove bookmark" else "Add bookmark", enabled = here != null) { hub.toggleBookmark() }()
+                item("Open in another profile", enabled = here != null) { onElsewhere() }()
+                if (here != null && here == s.home) item("New profiles start on search") { hub.setHome(null) }()
+                else item("New profiles start on this page", enabled = here != null) { hub.setHome(here) }()
                 item(if (active in s.pinned) "Unpin (may sleep when RAM is low)" else "Pin (never sleeps on its own)") { hub.setPinned(active, active !in s.pinned) }()
                 item(if (active in s.lite) "Lite mode: off" else "Lite mode: on (no images, video, fonts)") { hub.setLite(active, active !in s.lite) }()
                 item("Put to sleep") { hub.sleep(active) }()
             }
+            item("Downloads", enabled = true) { onDownloads() }()
             item("Keep running with screen off", enabled = true) { onBattery() }()
             item("Keep ${s.floorMb} MB free (tap for more)", enabled = true) {
                 // Steps 400 MB up to 3600 MB, then back to the default: more free RAM means fewer profiles awake.

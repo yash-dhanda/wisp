@@ -59,6 +59,22 @@ class HubTest {
         assertEquals(null, main { hub.state.value.pending })
         waitFor("b's address") { main { hub.state.value.sites["b"] } == site.page("c") }
 
+        // A bookmark is saved once and is one list for every profile; the start page is where a new profile opens.
+        main { hub.toggleBookmark() }
+        assertEquals(listOf(site.page("c")), main { hub.state.value.bookmarks.map { it.url } })
+        main { hub.toggleBookmark() }
+        assertEquals(0, main { hub.state.value.bookmarks.size })
+        val before = site.exactly("/ck?")
+        main { hub.setHome(site.page("home")); hub.open("n") }
+        waitFor("the new profile's start page") { site.count("/page-home") == 1 && site.exactly("/ck?") == before + 1 }
+        // Clearing an awake profile signs it out: its page comes back without its cookie.
+        main { hub.clearData("n") }
+        waitFor("n to reload signed out") { site.exactly("/ck?") == before + 2 }
+        // An asleep one too: it wakes without the cookie it set.
+        main { hub.sleep("n"); hub.clearData("n"); hub.open("n") }
+        waitFor("n to wake signed out") { site.exactly("/ck?") == before + 3 }
+        main { hub.setHome(null); hub.delete("n"); hub.open("b") }
+
         // Kill renderers one at a time: the app keeps running, each profile goes to sleep with a message.
         assumeTrue("needs WebViewRenderProcess.terminate()", Build.VERSION.SDK_INT >= 29 && WebViewFeature.isFeatureSupported(WebViewFeature.GET_WEB_VIEW_RENDERER))
         main { WebViewCompat.getWebViewRenderProcess(hub.pageOf("b")!!)!!.terminate() }

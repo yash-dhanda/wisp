@@ -61,7 +61,7 @@ class KeeperService : Service() {
         val hub = (application as WispApp).hub
         if (intent?.action == SLEEP_ALL) hub.sleepEverything() // the user is stopping background running: pinned and active too
         running = true; starting = false
-        val awake = hub.state.value.live.size
+        val awake = hub.awake()
         val type = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
         ServiceCompat.startForeground(this, ID, notification(this, awake), type) // always first: Android kills a started service that skips it
         if (awake == 0) { running = false; stopSelf(); return START_NOT_STICKY }

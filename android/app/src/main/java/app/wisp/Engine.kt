@@ -3,12 +3,14 @@ package app.wisp
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
+import android.net.http.SslError
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.view.View
 import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.SslErrorHandler
 import android.webkit.ValueCallback
 import android.webkit.JsPromptResult
 import android.webkit.JsResult
@@ -35,6 +37,8 @@ interface PageEvents {
     fun onTitle(profile: String, title: String)
     /** A long press on a link (`link`), an image (`image`), or an image that is a link (both). */
     fun onLongPress(profile: String, link: String?, image: String?)
+    /** The page's own address was refused because its certificate is not trusted. */
+    fun onBadCertificate(profile: String, host: String)
     fun onDied(profile: String, crashed: Boolean)
     fun onExternal(profile: String, uri: Uri)
     fun onFileChooser(profile: String, callback: ValueCallback<Array<Uri>>, params: WebChromeClient.FileChooserParams): Boolean
@@ -108,6 +112,13 @@ object Engine {
                 // tel:, mailto:, intent:, app links: only from a tap in the top page, never from a script or frame
                 if (request.isForMainFrame && request.hasGesture()) guarded("onExternal") { events.onExternal(profile, request.url) }
                 return true
+            }
+
+            // Never load past a bad certificate. Say so when it is the page itself, not a part of it.
+            override fun onReceivedSslError(v: WebView, handler: SslErrorHandler, error: SslError) {
+                handler.cancel()
+                val host = hostOf(error.url.orEmpty()) ?: return
+                if (host == hostOf(page.url)) guarded("onBadCertificate") { events.onBadCertificate(profile, host) }
             }
 
             // The page's engine died (crash or Android freeing memory): never let it take the app down.

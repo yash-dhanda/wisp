@@ -189,6 +189,7 @@ private fun ProfileCard(hub: Hub, s: HubState, n: String, site: String, onOpen: 
     var menu by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
+    var clearing by remember { mutableStateOf(false) }
     val swipe = rememberSwipeToDismissBoxState(confirmValueChange = { v ->
         if (v != SwipeToDismissBoxValue.Settled && awake) hub.sleep(n)
         false // the card stays; it moves to Asleep
@@ -236,6 +237,7 @@ private fun ProfileCard(hub: Hub, s: HubState, n: String, site: String, onOpen: 
                 DropdownMenuItem(text = { Text(if (n in s.lite) "Lite mode off" else "Lite mode on") }, onClick = { menu = false; hub.setLite(n, n !in s.lite) })
                 if (awake) DropdownMenuItem(text = { Text("Put to sleep") }, onClick = { menu = false; hub.sleep(n) })
                 DropdownMenuItem(text = { Text("Rename") }, onClick = { menu = false; renaming = true })
+                DropdownMenuItem(text = { Text("Clear data") }, onClick = { menu = false; clearing = true })
                 DropdownMenuItem(text = { Text("Delete", color = MaterialTheme.colorScheme.error) }, onClick = { menu = false; deleting = true })
             }
         }
@@ -248,6 +250,15 @@ private fun ProfileCard(hub: Hub, s: HubState, n: String, site: String, onOpen: 
             text = { OutlinedTextField(value = name, onValueChange = { name = it }, singleLine = true, isError = !validName(name.trim())) },
             confirmButton = { TextButton(enabled = validName(name.trim()), onClick = { renaming = false; if (name.trim() != n) hub.rename(n, name.trim()) }) { Text("Rename") } },
             dismissButton = { TextButton(onClick = { renaming = false }) { Text("Cancel") } },
+        )
+    }
+    if (clearing) {
+        AlertDialog(
+            onDismissRequest = { clearing = false },
+            title = { Text("Clear $n's data?") },
+            text = { Text("It is signed out of every site: cookies, site data and cache go. The profile stays. This cannot be undone.") },
+            confirmButton = { TextButton(onClick = { clearing = false; hub.clearData(n) }) { Text("Clear", color = MaterialTheme.colorScheme.error) } },
+            dismissButton = { TextButton(onClick = { clearing = false }) { Text("Keep") } },
         )
     }
     if (deleting) {
