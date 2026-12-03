@@ -5,6 +5,8 @@ import WebKit
 struct HubState {
     var all: [String] = []
     var live: Set<String> = []
+    /// Awake profiles, most recently used first.
+    var recent: [String] = []
     var active: String?
     var previous: String?
     var sites: [String: String] = [:]
@@ -39,6 +41,7 @@ final class Hub: NSObject, ObservableObject {
     private var snapshots = 0
     private var died = 0
     private var restored = false
+    private var restoring = false
     /// Snapshot images by profile, so cards do not decode a file on every render.
     private(set) var images: [String: UIImage] = [:]
     private var imageLoaded: Set<String> = []
@@ -338,6 +341,13 @@ final class Hub: NSObject, ObservableObject {
         guard !restored else { return }
         restored = true
         let order = Pool.wakeOrder(profiles.lastAwake(), pinned: pinned.sorted())
+        restoring = true
+        tick = order.count
+        // Back on the page that was on screen last time, before the rest wake up behind it.
+        if active == nil, let last = profiles.lastAwake().first, profiles.exists(last) {
+            try? wake(last)
+            if live[last] != nil { show(last) }
+        }
         step(order[...])
         Task { @MainActor [weak self] in
             // Stores no profile owns (deleted while a page held them, or left by a failed rename).
@@ -349,11 +359,15 @@ final class Hub: NSObject, ObservableObject {
     }
 
     private func step(_ rest: ArraySlice<String>) {
-        guard let next = rest.first, Pool.canWake(limits(), awakeNow: live.count) else { return publish() }
+        guard let next = rest.first, Pool.canWake(limits(), awakeNow: live.count) else {
+            restoring = false
+            saveAwake()
+            return publish()
+        }
         if profiles.exists(next) {
             try? wake(next)
-            tick += 1
-            live[next]?.used = tick
+            // Earlier in the list means used more recently: it must stay awake longer than the ones after it.
+            if let l = live[next], l.used == 0 { l.used = rest.count }
             publish()
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
@@ -362,6 +376,7 @@ final class Hub: NSObject, ObservableObject {
     }
 
     private func saveAwake() {
+        if restoring { return } // a stop half way through waking last time's profiles would forget the rest
         profiles.saveAwake(live.sorted { $0.value.used > $1.value.used }.map(\.key))
     }
 
@@ -376,6 +391,7 @@ final class Hub: NSObject, ObservableObject {
         state = HubState(
             all: profiles.names(),
             live: Set(live.keys),
+            recent: live.sorted { $0.value.used > $1.value.used }.map(\.key),
             active: active,
             previous: previous,
             sites: live.compactMapValues { $0.view.url?.absoluteString },

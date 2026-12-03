@@ -14,7 +14,7 @@ struct SwitcherView: View {
         let s = hub.state
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
         let hits = s.all.filter { q.isEmpty || $0.lowercased().contains(q) || site(s, $0).contains(q) }
-        let awake = hits.filter { s.live.contains($0) }
+        let awake = s.recent.filter { hits.contains($0) } // most recently used first, like a tab switcher
         let asleep = hits.filter { !s.live.contains($0) }
         let raw = query.trimmingCharacters(in: .whitespaces)
 
@@ -103,9 +103,12 @@ struct SwitcherView: View {
     private func submit(_ s: HubState, awake: [String], asleep: [String]) {
         let raw = query.trimmingCharacters(in: .whitespaces)
         let target: String
+        // Go opens a profile whose name matches; a new name makes a profile even when some page's site matches it.
+        let q = raw.lowercased()
         if s.all.contains(raw) { target = raw }
-        else if let a = awake.first ?? asleep.first { target = a }
+        else if let n = (awake + asleep).first(where: { $0.lowercased().contains(q) }) { target = n }
         else if validName(raw) { target = raw }
+        else if let a = awake.first ?? asleep.first { target = a }
         else { return }
         query = ""
         onOpen(target)
