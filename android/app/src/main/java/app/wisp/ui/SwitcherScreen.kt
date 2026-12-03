@@ -80,17 +80,19 @@ fun SwitcherScreen(hub: Hub, s: HubState, onOpen: (String) -> Unit, onClose: (()
     var query by remember { mutableStateOf("") }
     val q = query.trim().lowercase()
     fun site(n: String) = hostOf(s.sites[n].orEmpty())?.removePrefix("www.").orEmpty()
-    val hits = s.all.filter { it.lowercase().contains(q) || (q.isNotEmpty() && site(it).contains(q)) }
-    val awake = hits.filter { it in s.live }
+    val hits = s.all.filter { it.lowercase().contains(q) || (q.isNotEmpty() && (site(it).contains(q) || s.titles[it]?.lowercase()?.contains(q) == true)) }
+    val hitSet = hits.toSet()
+    val awake = s.recent.filter { it in hitSet } // most recently used first, like a tab switcher
     val asleep = hits.filter { it !in s.live }
     val raw = query.trim()
     fun submit() {
+        // Go opens a profile whose name matches; a new name makes a profile even when some page's site or title matches it.
+        val byName = (awake + asleep).firstOrNull { it.lowercase().contains(q) }
         val target = when {
             raw in s.all -> raw
-            awake.isNotEmpty() -> awake.first()
-            asleep.isNotEmpty() -> asleep.first()
+            byName != null -> byName
             validName(raw) -> raw
-            else -> return
+            else -> (awake + asleep).firstOrNull() ?: return
         }
         query = ""
         onOpen(target)
@@ -110,6 +112,7 @@ fun SwitcherScreen(hub: Hub, s: HubState, onOpen: (String) -> Unit, onClose: (()
         }
         if (!s.supported) Banner("This phone's Android System WebView cannot keep profiles apart. Update it from the Play Store, then reopen wisp.", null)
         s.message?.let { Banner(it) { hub.dismissMessage() } }
+        s.pending?.let { Banner("Tap a profile to open ${hostOf(it)?.removePrefix("www.") ?: "the link"} in it.") { hub.setPending(null) } }
         OutlinedTextField(
             value = query, onValueChange = { query = it }, singleLine = true,
             placeholder = { Text("Find or create profile") },
@@ -142,9 +145,9 @@ fun SwitcherScreen(hub: Hub, s: HubState, onOpen: (String) -> Unit, onClose: (()
                 }
             }
             if (awake.isNotEmpty()) item(span = { GridItemSpan(maxLineSpan) }) { Heading("Awake", awake.size) }
-            items(awake, key = { "a-$it" }) { n -> ProfileCard(hub, s, n, site(n), onOpen) }
+            items(awake, key = { "a-$it" }) { n -> ProfileCard(hub, s, n, s.titles[n] ?: site(n), onOpen) }
             if (asleep.isNotEmpty()) item(span = { GridItemSpan(maxLineSpan) }) { Heading("Asleep", asleep.size) }
-            items(asleep, key = { "s-$it" }) { n -> ProfileCard(hub, s, n, "", onOpen) }
+            items(asleep, key = { "s-$it" }) { n -> ProfileCard(hub, s, n, site(n), onOpen) }
             if (s.all.isEmpty() && raw.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
                 Text(
                     "A profile is a browser of its own: its own logins, cookies and history. Type a name above, like work or personal, and press Go.",

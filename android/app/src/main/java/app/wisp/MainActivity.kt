@@ -4,8 +4,11 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.AlertDialog
 import android.app.DownloadManager
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
@@ -14,10 +17,12 @@ import android.os.Environment
 import android.os.PowerManager
 import android.provider.Settings
 import android.view.View
+import android.view.WindowManager
 import android.webkit.PermissionRequest
 import android.webkit.URLUtil
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
+import android.webkit.WebSettings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.addCallback
@@ -36,6 +41,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.webkit.ProfileStore
 import app.wisp.ui.BrowserScreen
 import app.wisp.ui.SwitcherScreen
@@ -67,6 +75,7 @@ class MainActivity : ComponentActivity(), HubHost {
             askNotify.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
         hub.restore()
+        if (savedInstanceState == null) handle(intent)
         onBackPressedDispatcher.addCallback(this) {
             val s = hub.state.value
             when {
@@ -82,7 +91,7 @@ class MainActivity : ComponentActivity(), HubHost {
                 val s by hub.state.collectAsState()
                 Box(Modifier.fillMaxSize()) {
                     LaunchedEffect(s.live.size >= 2) { if (s.live.size >= 2) offerBatteryOnce() }
-                    BrowserScreen(hub, s, onSwitcher = ::openSwitcher, onBattery = ::askBattery)
+                    BrowserScreen(hub, s, onSwitcher = ::openSwitcher, onBattery = ::askBattery, onShare = { hub.currentUrl()?.let(::share) })
                     if (switcher || s.active == null) {
                         SwitcherScreen(hub, s, onOpen = { hub.open(it); if (hub.state.value.active == it) switcher = false }, onClose = if (s.active != null) ({ switcher = false }) else null)
                     }
@@ -93,6 +102,42 @@ class MainActivity : ComponentActivity(), HubHost {
     }
 
     private fun openSwitcher() { hub.snapshotActive(); switcher = true }
+
+    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); handle(intent) }
+
+    /** A web link from another app: the user picks the profile it opens in. */
+    private fun handle(intent: Intent?) {
+        val url = intent?.takeIf { it.action == Intent.ACTION_VIEW }?.dataString ?: return
+        hub.setPending(url)
+        if (hub.state.value.pending != null) openSwitcher()
+    }
+
+    private fun copy(text: String) {
+        getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("link", text))
+        if (Build.VERSION.SDK_INT < 33) Toast.makeText(this, "Copied.", Toast.LENGTH_SHORT).show() // Android 13+ shows its own
+    }
+
+    private fun share(url: String) {
+        runCatching { startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, url), null)) }
+    }
+
+    override fun linkMenu(profile: String, link: String?, image: String?) {
+        val items = buildList<Pair<String, () -> Unit>> {
+            if (link != null) {
+                add("Open in another profile" to { hub.setPending(link); if (hub.state.value.pending != null) openSwitcher() })
+                add("Copy link" to { copy(link) })
+                add("Share link" to { share(link) })
+            }
+            if (image != null) {
+                add("Save image" to { download(profile, hub.profiles.engineId(profile), image, WebSettings.getDefaultUserAgent(this@MainActivity), "", "") })
+                add("Copy image address" to { copy(image) })
+            }
+        }
+        AlertDialog.Builder(this)
+            .setTitle((link ?: image).orEmpty().take(120))
+            .setItems(items.map { it.first }.toTypedArray()) { _, i -> items[i].second() }
+            .show()
+    }
 
     /** The first time two profiles are awake, offer once to lift Android's battery limits. */
     private fun offerBatteryOnce() {
@@ -164,6 +209,20 @@ class MainActivity : ComponentActivity(), HubHost {
 
     override fun showFullscreen(view: View?, callback: WebChromeClient.CustomViewCallback?) {
         if (view == null) { fullscreen?.second?.onCustomViewHidden(); fullscreen = null } else fullscreen = view to callback
+        // Full-screen video: no system bars, screen stays on, and it turns with the phone even when rotation is locked.
+        runCatching {
+            val bars = WindowCompat.getInsetsController(window, window.decorView)
+            if (view == null) {
+                bars.show(WindowInsetsCompat.Type.systemBars())
+                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            } else {
+                bars.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                bars.hide(WindowInsetsCompat.Type.systemBars())
+                window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR
+            }
+        }
     }
 
     @SuppressLint("RequiresFeature")
@@ -176,13 +235,13 @@ class MainActivity : ComponentActivity(), HubHost {
         val cookies = runCatching { ProfileStore.getInstance().getProfile(engineId)?.cookieManager?.getCookie(url) }.getOrNull()
         try {
             val request = DownloadManager.Request(Uri.parse(url))
-                .setMimeType(mimeType)
                 .addRequestHeader("User-Agent", userAgent)
                 .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
             // Android 8-9 would need the storage permission for the public folder; the app's own folder needs none.
             if (Build.VERSION.SDK_INT <= 28) request.setDestinationInExternalFilesDir(this, Environment.DIRECTORY_DOWNLOADS, name)
             else request.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name)
             if (cookies != null) request.addRequestHeader("Cookie", cookies)
+            if (mimeType.isNotEmpty()) request.setMimeType(mimeType)
             getSystemService(DownloadManager::class.java).enqueue(request)
             val where = if (Build.VERSION.SDK_INT <= 28) "Saved $name to Android/data/app.wisp/files/Download" else "Downloading $name"
             Toast.makeText(this, where, Toast.LENGTH_LONG).show()

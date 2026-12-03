@@ -72,5 +72,5 @@ class KeeperService : Service() {
         return START_NOT_STICKY
     }
 
-    override fun onDestroy() { running = false; wake?.release(); wake = null; super.onDestroy() }
+    override fun onDestroy() { running = false; starting = false; wake?.release(); wake = null; super.onDestroy() }
 }

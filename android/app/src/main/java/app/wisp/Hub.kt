@@ -31,14 +31,21 @@ interface HubHost {
     fun showFullscreen(view: View?, callback: WebChromeClient.CustomViewCallback?)
     fun download(profile: String, engineId: String, url: String, userAgent: String, contentDisposition: String, mimeType: String)
     fun openExternal(uri: Uri)
+    fun linkMenu(profile: String, link: String?, image: String?)
 }
 
 data class HubState(
     val all: List<String> = emptyList(),
     val live: Set<String> = emptySet(),
+    /** Awake profiles, most recently used first. */
+    val recent: List<String> = emptyList(),
     val active: String? = null,
     val previous: String? = null,
+    /** Address per profile: the page's for an awake one, the last one visited for an asleep one. */
     val sites: Map<String, String> = emptyMap(),
+    val titles: Map<String, String> = emptyMap(),
+    /** A link from another app, or from "Open in another profile", waiting for the user to pick a profile. */
+    val pending: String? = null,
     val loading: Set<String> = emptySet(),
     val pinned: Set<String> = emptySet(),
     val lite: Set<String> = emptySet(),
@@ -54,7 +61,7 @@ data class HubState(
  * running when the app is closed. Main thread only. `keeper`: start the foreground service.
  */
 class Hub(private val app: Application, val profiles: Profiles, private val rules: Rules, private val keeper: Boolean) : PageEvents {
-    private class Live(val page: Page, var used: Long) { var loading = true }
+    private class Live(val page: Page, var used: Long) { var loading = true; var title = "" }
 
     private val main = Handler(Looper.getMainLooper())
     private val context = MutableContextWrapper(app)
@@ -70,6 +77,10 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
     private val pinned = profiles.names().filter { profiles.flag(it, Profiles.PINNED) }.toMutableSet()
     private val lite = profiles.names().filter { profiles.flag(it, Profiles.LITE) }.toMutableSet()
     private var restored = false
+    private var restoring = false
+    private var pending: String? = null
+    // Asleep profiles' addresses, kept in memory: reading a file per profile on every state change is too slow.
+    private val lastUrls = HashMap<String, String>().also { m -> profiles.names().forEach { n -> profiles.lastUrl(n)?.let { m[n] = it } } }
     private val _state = MutableStateFlow(HubState())
     val state: StateFlow<HubState> = _state
     var host: HubHost? = null
@@ -94,21 +105,24 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
             message = "Names use letters, digits, - and _ only."
             return publish()
         }
-        runCatching { wake(name) }.onFailure {
+        val link = pending
+        val wasAwake = live.containsKey(name)
+        runCatching { wake(name, link) }.onFailure {
             message = "Could not open $name: ${it.message}"
             return publish()
         }
+        if (link != null) { pending = null; if (wasAwake) live[name]?.page?.view?.loadUrl(link) }
         show(name)
         evict()
         publish()
     }
 
-    private fun wake(name: String) {
+    private fun wake(name: String, first: String? = null) {
         if (live.containsKey(name)) return
         profiles.create(name)
         val page = Engine.create(context, name, profiles.engineId(name), rules, name in lite, this)
         live[name] = Live(page, 0)
-        try { page.view.loadUrl(profiles.lastUrl(name) ?: HOME) } catch (e: Throwable) {
+        try { page.view.loadUrl(first ?: profiles.lastUrl(name) ?: HOME) } catch (e: Throwable) {
             live.remove(name); runCatching { page.view.destroy() }; throw e
         }
         guarded("saveAwake") { saveAwake() }
@@ -129,7 +143,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
     /** Put a profile to sleep: its address and a snapshot are kept, its page is destroyed, its login stays. */
     fun sleep(name: String) {
         val l = live[name] ?: return
-        l.page.view.url?.let { profiles.setLastUrl(name, it) }
+        l.page.view.url?.takeIf { it.startsWith("http") }?.let { lastUrls[name] = it; profiles.setLastUrl(name, it) }
         snapshot(name)
         drop(name)
         publish()
@@ -156,7 +170,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
         val id = profiles.engineId(name)
         drop(name)
         if (previous == name) previous = null
-        pinned.remove(name); lite.remove(name)
+        pinned.remove(name); lite.remove(name); lastUrls.remove(name)
         profiles.delete(name)
         // WebView may still hold the profile for a moment after its last page is destroyed: retry once later.
         if (runCatching { ProfileStore.getInstance().deleteProfile(id) }.isFailure) {
@@ -184,6 +198,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
         }
         for (set in listOf(pinned, lite)) if (set.remove(old)) set.add(new)
         if (previous == old) previous = new
+        lastUrls.remove(old)?.let { lastUrls[new] = it }
         if (wasActive) open(new) else if (wasAwake) { guarded("wake after rename") { wake(new) }; publish() } else publish()
         return true
     }
@@ -208,6 +223,22 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
 
     fun go(input: String) { addressOf(input)?.let { current()?.loadUrl(it) } }
     fun reload() { current()?.reload() }
+    fun forward() { current()?.takeIf { it.canGoForward() }?.goForward() }
+    fun currentUrl(): String? = current()?.url?.takeIf { it.startsWith("http") }
+
+    /** Step to the next (+1) or previous (-1) awake profile, in name order, wrapping round. */
+    fun cycle(step: Int) {
+        val names = live.keys.sorted()
+        if (names.size < 2) return
+        val i = names.indexOf(active).coerceAtLeast(0)
+        open(names[Math.floorMod(i + step, names.size)])
+    }
+
+    /** Back to the profile that was on screen before this one. */
+    fun openPrevious() { previous?.takeIf { profiles.exists(it) }?.let { open(it) } }
+
+    /** Hold a link until the user picks the profile to open it in. `null` forgets it. */
+    fun setPending(url: String?) { pending = url?.takeIf { it.startsWith("http://") || it.startsWith("https://") }; publish() }
     fun canGoBack(): Boolean = current()?.canGoBack() == true
     fun back(): Boolean = current()?.takeIf { it.canGoBack() }?.let { it.goBack(); true } ?: false
     fun find(text: String, forward: Boolean) {
@@ -301,21 +332,37 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
         }
         val order = Pool.wakeOrder(profiles.lastAwake(), pinned.toList())
         fun next(rest: List<String>) {
-            if (rest.isEmpty()) { evict(); return publish() }
             measure()
-            if (!Pool.canWake(limits(), live.size)) { evict(); return publish() }
+            if (rest.isEmpty() || !Pool.canWake(limits(), live.size)) {
+                restoring = false; guarded("saveAwake") { saveAwake() }
+                evict(); return publish()
+            }
             val name = rest.first()
             if (profiles.exists(name)) { // deleted or renamed meanwhile: do not recreate it empty
                 runCatching { wake(name) }
-                live[name]?.used = ++tick
+                // Earlier in the list means used more recently: it must stay awake longer than the ones after it.
+                live[name]?.let { if (it.used == 0L) it.used = rest.size.toLong() }
                 publish()
             }
             main.postDelayed({ next(rest.drop(1)) }, 400)
         }
+        restoring = true
+        tick = order.size.toLong()
+        // Back on the page that was on screen last time, before the rest wake up behind it.
+        profiles.lastAwake().firstOrNull()?.let { last ->
+            measure()
+            if (active == null && Pool.canWake(limits(), live.size)) {
+                runCatching { wake(last) }
+                if (live.containsKey(last)) show(last)
+                publish()
+            }
+        }
         next(order)
     }
 
-    private fun saveAwake() = profiles.saveAwake(live.entries.sortedByDescending { it.value.used }.map { it.key })
+    // Not while waking last time's profiles one by one: a stop half way would forget the rest.
+    private fun saveAwake() { if (!restoring) writeAwake() }
+    private fun writeAwake() = profiles.saveAwake(live.entries.sortedByDescending { it.value.used }.map { it.key })
 
     // ---- keeper ----
 
@@ -323,12 +370,15 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
 
     // ---- PageEvents ----
 
-    override fun isActive(profile: String) = profile == active
+    // With no activity there is no window to show a page's dialog in.
+    override fun isActive(profile: String) = profile == active && host != null
     override fun onLoading(profile: String, loading: Boolean) { live[profile]?.loading = loading; publish() }
     override fun onUrl(profile: String, url: String) {
-        if (url.startsWith("http")) profiles.setLastUrl(profile, url)
+        if (url.startsWith("http") && lastUrls[profile] != url) { lastUrls[profile] = url; profiles.setLastUrl(profile, url) }
         publish()
     }
+    override fun onTitle(profile: String, title: String) { live[profile]?.title = title; publish() }
+    override fun onLongPress(profile: String, link: String?, image: String?) { if (profile == active) host?.linkMenu(profile, link, image) }
 
     override fun onDied(profile: String, crashed: Boolean) {
         if (!live.containsKey(profile)) return
@@ -370,9 +420,12 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
         _state.value = HubState(
             all = all,
             live = live.keys.toSet(),
+            recent = live.entries.sortedByDescending { it.value.used }.map { it.key },
             active = active,
             previous = previous,
-            sites = live.mapValues { it.value.page.url },
+            sites = lastUrls + live.mapValues { it.value.page.url }.filterValues { it.isNotEmpty() },
+            titles = live.mapValues { it.value.title }.filterValues { it.isNotEmpty() },
+            pending = pending,
             loading = live.filter { it.value.loading }.keys,
             pinned = pinned.toSet(),
             lite = lite.toSet(),

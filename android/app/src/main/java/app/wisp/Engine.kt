@@ -4,6 +4,8 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.view.View
 import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
@@ -30,6 +32,9 @@ interface PageEvents {
     fun isActive(profile: String): Boolean
     fun onLoading(profile: String, loading: Boolean)
     fun onUrl(profile: String, url: String)
+    fun onTitle(profile: String, title: String)
+    /** A long press on a link (`link`), an image (`image`), or an image that is a link (both). */
+    fun onLongPress(profile: String, link: String?, image: String?)
     fun onDied(profile: String, crashed: Boolean)
     fun onExternal(profile: String, uri: Uri)
     fun onFileChooser(profile: String, callback: ValueCallback<Array<Uri>>, params: WebChromeClient.FileChooserParams): Boolean
@@ -57,7 +62,8 @@ object Engine {
     @SuppressLint("SetJavaScriptEnabled", "RequiresFeature")
     fun create(context: Context, profile: String, engineId: String, rules: Rules, lite: Boolean, events: PageEvents): Page {
         val view = WebView(context)
-        WebViewCompat.setProfile(view, engineId) // before anything else uses the view
+        // Before anything else uses the view. If the profile cannot be set, the view must not live on.
+        try { WebViewCompat.setProfile(view, engineId) } catch (e: Throwable) { view.destroy(); throw e }
         val page = Page(view).also { it.lite = lite }
         view.settings.apply {
             javaScriptEnabled = true
@@ -120,9 +126,24 @@ object Engine {
             override fun onJsConfirm(v: WebView, u: String?, m: String?, r: JsResult) = hidden(r)
             override fun onJsPrompt(v: WebView, u: String?, m: String?, d: String?, r: JsPromptResult) = hidden(r)
             override fun onJsBeforeUnload(v: WebView, u: String?, m: String?, r: JsResult) = hidden(r)
+            override fun onReceivedTitle(v: WebView, title: String?) = guarded("onTitle") { events.onTitle(profile, title.orEmpty()) }
             override fun onPermissionRequest(request: PermissionRequest) = events.onPermission(profile, request)
             override fun onShowCustomView(v: View, cb: CustomViewCallback) = events.onFullscreen(profile, v, cb)
             override fun onHideCustomView() = events.onFullscreen(profile, null, null)
+        }
+        view.setOnLongClickListener {
+            val hit = view.hitTestResult
+            val extra = hit.extra ?: return@setOnLongClickListener false
+            when (hit.type) {
+                WebView.HitTestResult.SRC_ANCHOR_TYPE -> guarded("longPress") { events.onLongPress(profile, extra, null) }
+                WebView.HitTestResult.IMAGE_TYPE -> guarded("longPress") { events.onLongPress(profile, null, extra) }
+                // An image inside a link: `extra` is the image; the link comes back in a message.
+                WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE -> view.requestFocusNodeHref(
+                    Handler(Looper.getMainLooper()) { m -> guarded("longPress") { events.onLongPress(profile, m.data.getString("url"), extra) }; true }.obtainMessage(),
+                )
+                else -> return@setOnLongClickListener false
+            }
+            true
         }
         view.setDownloadListener { url, ua, cd, mime, _ -> guarded("download") { events.onDownload(profile, url, ua, cd, mime) } }
         return page

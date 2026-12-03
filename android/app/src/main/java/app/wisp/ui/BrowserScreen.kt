@@ -1,7 +1,10 @@
 package app.wisp.ui
 
 import android.widget.FrameLayout
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.border
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -46,18 +49,23 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import app.wisp.Hub
 import app.wisp.HubState
 import app.wisp.hostOf
+import kotlin.math.abs
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun BrowserScreen(hub: Hub, s: HubState, onSwitcher: () -> Unit, onBattery: () -> Unit) {
+fun BrowserScreen(hub: Hub, s: HubState, onSwitcher: () -> Unit, onBattery: () -> Unit, onShare: () -> Unit) {
     var editing by remember { mutableStateOf(false) }
     var finding by remember { mutableStateOf(false) }
     val active = s.active
@@ -69,7 +77,14 @@ fun BrowserScreen(hub: Hub, s: HubState, onSwitcher: () -> Unit, onBattery: () -
         s.message?.let { Banner(it) { hub.dismissMessage() } }
         if (active != null && active in s.loading) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
         Row(
-            Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 4.dp),
+            // Swipe along the bar to step through the awake profiles, like tabs.
+            Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 4.dp).pointerInput(Unit) {
+                var dx = 0f
+                detectHorizontalDragGestures(
+                    onDragStart = { dx = 0f },
+                    onDragEnd = { if (abs(dx) > 48.dp.toPx()) hub.cycle(if (dx < 0) 1 else -1) },
+                ) { _, d -> dx += d }
+            },
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(onClick = { hub.back() }, enabled = active != null) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
@@ -93,32 +108,34 @@ fun BrowserScreen(hub: Hub, s: HubState, onSwitcher: () -> Unit, onBattery: () -
                 }
             }
             // The switcher button shows how many profiles are awake, like a browser's tab count.
-            Surface(
-                onClick = onSwitcher,
-                shape = RoundedCornerShape(6.dp),
-                border = BorderStroke(2.dp, MaterialTheme.colorScheme.onSurface),
-                color = Color.Transparent,
-                modifier = Modifier.padding(horizontal = 10.dp).size(26.dp),
+            // Tap: the switcher. Hold: straight back to the profile used before this one.
+            Box(
+                Modifier.size(46.dp).combinedClickable(
+                    onClick = onSwitcher, onClickLabel = "Profiles",
+                    onLongClick = { hub.openPrevious() }, onLongClickLabel = "Previous profile",
+                ),
+                contentAlignment = Alignment.Center,
             ) {
-                Box(contentAlignment = Alignment.Center) {
+                Box(Modifier.size(26.dp).border(2.dp, MaterialTheme.colorScheme.onSurface, RoundedCornerShape(6.dp)), contentAlignment = Alignment.Center) {
                     Text(if (s.live.size > 99) ":D" else s.live.size.toString(), fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium)
                 }
             }
-            Menu(hub, s, onFind = { finding = true }, onBattery = onBattery)
+            Menu(hub, s, onFind = { finding = true }, onBattery = onBattery, onShare = onShare)
         }
     }
 }
 
 @Composable
 private fun Address(start: String, onGo: (String) -> Unit, onCancel: () -> Unit, modifier: Modifier) {
-    var text by remember { mutableStateOf(start) }
+    // The whole address starts selected, so typing replaces it.
+    var text by remember { mutableStateOf(TextFieldValue(start, TextRange(0, start.length))) }
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { focus.requestFocus() }
     TextField(
         value = text, onValueChange = { text = it }, singleLine = true,
         placeholder = { Text("Search or type address") },
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
-        keyboardActions = KeyboardActions(onGo = { onGo(text) }),
+        keyboardActions = KeyboardActions(onGo = { onGo(text.text) }),
         trailingIcon = { IconButton(onClick = onCancel) { Icon(Icons.Filled.Close, "Cancel") } },
         shape = RoundedCornerShape(20.dp),
         colors = TextFieldDefaults.colors(focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent),
@@ -127,7 +144,7 @@ private fun Address(start: String, onGo: (String) -> Unit, onCancel: () -> Unit,
 }
 
 @Composable
-private fun Menu(hub: Hub, s: HubState, onFind: () -> Unit, onBattery: () -> Unit) {
+private fun Menu(hub: Hub, s: HubState, onFind: () -> Unit, onBattery: () -> Unit, onShare: () -> Unit) {
     var open by remember { mutableStateOf(false) }
     val active = s.active
     Box {
@@ -135,7 +152,9 @@ private fun Menu(hub: Hub, s: HubState, onFind: () -> Unit, onBattery: () -> Uni
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             fun item(label: String, enabled: Boolean = active != null, action: () -> Unit) =
                 @Composable { DropdownMenuItem(text = { Text(label) }, enabled = enabled, onClick = { open = false; action() }) }
+            item("Forward") { hub.forward() }()
             item("Reload") { hub.reload() }()
+            item("Share page") { onShare() }()
             item("Find in page") { onFind() }()
             if (active != null) {
                 item(if (active in s.pinned) "Unpin (may sleep when RAM is low)" else "Pin (never sleeps on its own)") { hub.setPinned(active, active !in s.pinned) }()

@@ -45,6 +45,20 @@ class HubTest {
         assertEquals(setOf("a", "b"), main { hub.state.value.live })
         assertEquals("b", main { hub.state.value.active })
 
+        // Awake profiles list most recently used first; a swipe steps through them; hold goes to the one before.
+        assertEquals(listOf("b", "a"), main { hub.state.value.recent })
+        main { hub.cycle(1) }
+        assertEquals("a", main { hub.state.value.active })
+        main { hub.openPrevious() }
+        assertEquals("b", main { hub.state.value.active })
+        // A link from another app waits for a profile, then loads in the one picked. Other schemes are refused.
+        main { hub.setPending("intent://evil") }
+        assertEquals(null, main { hub.state.value.pending })
+        main { hub.setPending(site.page("c")); hub.open("b") }
+        waitFor("the link to open in b") { site.count("/page-c") == 1 }
+        assertEquals(null, main { hub.state.value.pending })
+        waitFor("b's address") { main { hub.state.value.sites["b"] } == site.page("c") }
+
         // Kill renderers one at a time: the app keeps running, each profile goes to sleep with a message.
         assumeTrue("needs WebViewRenderProcess.terminate()", Build.VERSION.SDK_INT >= 29 && WebViewFeature.isFeatureSupported(WebViewFeature.GET_WEB_VIEW_RENDERER))
         main { WebViewCompat.getWebViewRenderProcess(hub.pageOf("b")!!)!!.terminate() }
@@ -52,6 +66,7 @@ class HubTest {
         waitFor("b to sleep") { main { "b" !in hub.state.value.live } }
         assertTrue(main { hub.state.value.message } != null)
         assertEquals(setOf("a"), main { hub.state.value.live })
+        assertEquals("an asleep profile keeps its address for its card", site.page("c"), main { hub.state.value.sites["b"] })
         main { WebViewCompat.getWebViewRenderProcess(hub.pageOf("a")!!)!!.terminate() } // a second death
         waitFor("a to sleep") { main { hub.state.value.live.isEmpty() } }
 
