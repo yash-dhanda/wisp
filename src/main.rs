@@ -180,6 +180,8 @@ enum Msg {
     Loaded(String),
     /// A profile's web process ended on its own: (profile, engine's reason).
     Died(String, String),
+    /// A proxy test finished in the background: (the sidebar's id for it, milliseconds or why not).
+    NetTest(String, Result<u32, String>),
 }
 
 /// The app icon at 64 px, raw RGBA (assets/icon-64.rgba, rendered from assets/wisp.svg). The exe
@@ -322,6 +324,12 @@ struct App {
     /// start and changed together with the markers, so `sync` and `evict` touch no files.
     pinned: BTreeSet<String>,
     lite: BTreeSet<String>,
+    /// Profiles that have a proxy, with its settings (never the password), read from their
+    /// `network` files once at start and kept in step with them, so `sync` touches no files.
+    net: BTreeMap<String, network::Proxy>,
+    /// The profile whose network the sidebar asked about last (`netget`): what a test whose
+    /// password is `network::KEEP` means.
+    net_edit: Option<String>,
     /// Asleep profiles waiting to wake in the background, next first (see `pump`).
     queue: VecDeque<String>,
     /// Free RAM, wisp's own RAM and RAM per awake profile, in KiB; 0 means unknown. Measuring
@@ -418,6 +426,8 @@ impl App {
             floor_mb,
             pinned: BTreeSet::new(),
             lite: BTreeSet::new(),
+            net: BTreeMap::new(),
+            net_edit: None,
             queue: VecDeque::new(),
             free_kb: 0,
             wisp_kb: 0,
@@ -440,8 +450,9 @@ impl App {
                 app.pinned.insert(name.clone());
             }
             if dir.join(Self::LITE).exists() {
-                app.lite.insert(name);
+                app.lite.insert(name.clone());
             }
+            app.remember_net(&name);
         }
         Ok(app)
     }
@@ -641,6 +652,21 @@ impl App {
         };
         #[cfg(not(target_os = "macos"))]
         let builder = builder.with_initialization_script(PAGE_KEYS);
+        // Linux: this profile's own WebKit network settings. wry has no login field there, so a
+        // proxy that wants one may refuse (`net_note` tells the user).
+        #[cfg(target_os = "linux")]
+        let builder = if net.is_on() {
+            use wry::{ProxyConfig, ProxyEndpoint};
+            let host = if net.host.contains(':') { format!("[{}]", net.host) } else { net.host.clone() };
+            let endpoint = ProxyEndpoint { host, port: net.port.to_string() };
+            builder.with_proxy_config(if net.kind == network::Kind::Socks5 {
+                ProxyConfig::Socks5(endpoint)
+            } else {
+                ProxyConfig::Http(endpoint)
+            })
+        } else {
+            builder
+        };
         #[cfg(windows)]
         let builder = {
             use wry::WebViewBuilderExtWindows;
@@ -989,6 +1015,34 @@ impl App {
         Ok(())
     }
 
+    /// Read `name`'s saved proxy (without its password) into `net`, or drop it from there if it has none.
+    fn remember_net(&mut self, name: &str) {
+        let proxy = network::settings(&self.root.join(name));
+        if proxy.is_on() {
+            self.net.insert(name.to_string(), proxy);
+        } else {
+            self.net.remove(name);
+        }
+    }
+
+    /// Tell the sidebar how a proxy test ended: "Connected in 142 ms", or why not.
+    fn net_result(&self, id: &str, result: &Result<u32, String>) {
+        let (ok, text) = match result {
+            Ok(ms) => (true, format!("Connected in {ms} ms")),
+            Err(why) => (false, why.clone()),
+        };
+        let _ = self.ui.evaluate_script(&format!("netresult({id:?},{ok},{text:?})"));
+    }
+
+    /// A line the sidebar shows while the visible profile's proxy cannot do all it was set up for.
+    fn net_note(&self) -> &'static str {
+        #[cfg(target_os = "linux")]
+        if self.active.as_ref().and_then(|name| self.net.get(name)).is_some_and(|net| !net.user.is_empty()) {
+            return "Linux connects to this profile's proxy without its login, so the proxy may refuse.";
+        }
+        ""
+    }
+
     fn on_ui(&mut self, msg: &str) -> Res {
         let (cmd, arg) = msg.split_once(':').unwrap_or((msg, ""));
         match cmd {
@@ -1014,10 +1068,12 @@ impl App {
                 if let Ok(data) = fs::read_to_string(dir.join(win::DATA_FILE)) {
                     win::forget(&self.root, Path::new(data.trim()));
                 }
+                network::forget(&dir); // the stored password too: it may live outside the folder
                 fs::remove_dir_all(&dir)?;
                 self.watch_ghost(arg);
                 self.pinned.remove(arg);
                 self.lite.remove(arg);
+                self.net.remove(arg);
             }
             "ren" => {
                 let (old, new) = arg.split_once(':').ok_or("bad rename")?;
@@ -1040,8 +1096,81 @@ impl App {
                         set.insert(new.to_string());
                     }
                 }
+                // So did the network files; the Keychain keeps the password under the store id.
+                if let Some(net) = self.net.remove(old) {
+                    self.net.insert(new.to_string(), net);
+                }
                 if reopen {
                     self.open(new, None)?;
+                }
+            }
+            "newprofile" => {
+                let (name, net) = network::parse(arg)?;
+                // WebKitGTK may have written a folder back under a name just deleted: not a profile.
+                self.sweep_ghosts();
+                let dir = self.root.join(&name);
+                if dir.exists() {
+                    return Err(format!("A profile named {name} already exists. Pick another name.").into());
+                }
+                fs::create_dir_all(&dir)?;
+                if let Err(e) = network::save(&dir, &net) {
+                    network::forget(&dir);
+                    let _ = fs::remove_dir_all(&dir); // made a moment ago, nothing of the user's in it
+                    return Err(e.into());
+                }
+                self.remember_net(&name);
+                self.open(&name, None)?;
+            }
+            "netget" if valid_name(arg) && self.root.join(arg).is_dir() => {
+                let dir = self.root.join(arg);
+                let net = network::settings(&dir);
+                let port = if net.is_on() { net.port.to_string() } else { String::new() };
+                self.net_edit = Some(arg.to_string());
+                let js = format!(
+                    "netconfig({arg:?},{:?},{:?},{port:?},{:?},{})",
+                    net.kind.word(),
+                    net.host,
+                    net.user,
+                    network::has_secret(&dir)
+                );
+                self.ui.evaluate_script(&js)?;
+            }
+            "netget" => return Err(format!("There is no profile named {arg}.").into()),
+            "netset" => {
+                let (name, net) = network::parse(arg)?;
+                let dir = self.root.join(&name);
+                if !dir.is_dir() {
+                    return Err(format!("There is no profile named {name}.").into());
+                }
+                network::save(&dir, &net)?; // a password of `network::KEEP` leaves the stored one
+                self.remember_net(&name);
+                // A proxy changed on a live store only reaches new connections: sleep, then wake.
+                if self.live.contains_key(&name) {
+                    let visible = self.active.as_deref() == Some(name.as_str());
+                    self.close(&name);
+                    if visible {
+                        self.open(&name, None)?;
+                    } else if self.pinned.contains(&name) {
+                        self.load(&name, None)?; // pinned profiles stay awake
+                    }
+                }
+            }
+            "nettest" => {
+                let (id, fields) = arg.split_once('\t').ok_or("Something is missing from the proxy form.")?;
+                let id = id.to_string();
+                match network::parse_proxy(fields) {
+                    // The dialog is waiting for this id: answer it, not the error line.
+                    Err(why) => self.net_result(&id, &Err(why)),
+                    Ok(mut net) => {
+                        if net.pass == network::KEEP {
+                            let stored = self.net_edit.as_ref().map(|name| network::load(&self.root.join(name)));
+                            net.pass = stored.map(|stored| stored.pass).unwrap_or_default();
+                        }
+                        let tx = self.proxy.clone();
+                        std::thread::spawn(move || {
+                            let _ = tx.send_event(Msg::NetTest(id, network::test(&net)));
+                        });
+                    }
                 }
             }
             "pin" => self.mark(arg, Self::PINNED, true)?,
@@ -1099,14 +1228,18 @@ impl App {
             .iter()
             .filter_map(|(name, p)| Some(format!("{name:?}:{:?}", p.view.url().ok()?)))
             .collect();
+        // Profiles with a proxy and where it points, for the row's "proxy" mark and its tooltip.
+        let proxied: Vec<String> = self.net.iter().map(|(name, net)| format!("{name:?}:{:?}", net.label())).collect();
         let extra = format!(
-            "{{pinned:{pinned:?},lite:{lite:?},loading:{loading:?},sites:{{{}}},prev:{:?},wispMB:{},freeMB:{},floorMB:{}}}",
+            "{{pinned:{pinned:?},lite:{lite:?},loading:{loading:?},sites:{{{}}},prev:{:?},wispMB:{},freeMB:{},floorMB:{},proxied:{{{}}}}}",
             sites.join(","),
             self.previous.as_deref().unwrap_or(""),
             self.wisp_kb / 1024,
             self.free_kb / 1024,
-            self.floor_mb
+            self.floor_mb,
+            proxied.join(",")
         );
+        let error = if error.is_empty() { self.net_note() } else { error };
         let js = format!(
             "render({:?},{live:?},{:?},{url:?},{},{extra});fail({error:?})",
             self.names(),
@@ -1581,6 +1714,7 @@ fn main() -> Res {
                     app.sync(&format!("{name} stopped ({reason}) and was put to sleep. Click it to wake it."));
                 }
             },
+            Event::UserEvent(Msg::NetTest(id, result)) => app.net_result(&id, &result),
             Event::WindowEvent { event: WindowEvent::Resized(_), .. } => app.layout(),
             #[cfg(not(target_os = "macos"))]
             Event::WindowEvent { event: WindowEvent::ThemeChanged(theme), .. } => paint_ground(&app.host.window, theme),
