@@ -1,6 +1,7 @@
 //! `wisp --selftest`: end-to-end checks on real webviews in a real window, against a local site.
 //! Covers the live pool, address restore, per-profile cookies (isolated and persistent), ad
-//! blocking, rename and delete.
+//! blocking, rename and delete. On macOS it also covers per-profile proxies (HTTP and SOCKS5,
+//! with and without a login) against mock proxies; those run first, in `proxy`.
 //!
 //! It runs from `main()` because AppKit windows need the process's main thread, and libtest
 //! (seen on Rust 1.100) runs every test on a thread of its own, even with `--test-threads=1`.
@@ -58,6 +59,11 @@ pub fn run() -> Result<(), String> {
 fn checks(app: &mut App, site: &Site, root: &Path) -> Result<(), String> {
     let live = |app: &App| app.live.keys().cloned().collect::<Vec<_>>().join(",");
     settle(800); // let WebKit compile the block list
+
+    // First, and on webviews of their own: they need nothing from the checks below, and an earlier
+    // failure there must not hide them.
+    #[cfg(target_os = "macos")]
+    proxy::checks(app, site)?;
 
     check("three profiles load", || {
         // Only the cap decides who sleeps here, not the free-RAM floor of whatever machine runs this.
@@ -333,6 +339,10 @@ impl Site {
                          <script>new Image().src='/ck?'+encodeURIComponent(document.cookie);\
                          document.cookie='who='+location.pathname+';max-age=3600'</script>"
                     )
+                } else if path.starts_with("/proxied-page") {
+                    // The image is on a loopback address on purpose: it shows whether WebKit
+                    // sends loopback through a profile's proxy (see `proxy::checks`).
+                    format!("<p>wisp proxy test</p><img src='http://127.0.0.1:{port}/proxied-image'>")
                 } else {
                     String::new()
                 };
@@ -450,4 +460,415 @@ const FAKE_PAGE: &str = r#"(() => {
 /// `FAKE_PAGE` with wisp's hide and show scripts in it: run in a page, it returns `"ok"`.
 pub fn fake_media_page() -> String {
     FAKE_PAGE.replace("HIDDEN", &crate::quiet_media(true)).replace("SHOWN", &crate::quiet_media(false))
+}
+
+/// The proxy checks (macOS): real webviews on data stores of their own, behind mock proxies.
+#[cfg(target_os = "macos")]
+mod proxy {
+    use super::{Site, check, ensure, pump, same, settle, turn};
+    use crate::{
+        App,
+        mac::proxy::apply,
+        network::{Kind, Proxy},
+    };
+    use objc2::{
+        MainThreadMarker, msg_send,
+        rc::{Retained, autoreleasepool},
+        runtime::{AnyObject, NSObject},
+    };
+    use objc2_foundation::{NSArray, NSUUID};
+    use objc2_web_kit::WKWebsiteDataStore;
+    use std::{
+        cell::RefCell,
+        io::{self, Read, Write},
+        net::{Shutdown, TcpListener, TcpStream},
+        path::PathBuf,
+        sync::{Arc, Mutex},
+        thread,
+        time::{Duration, Instant},
+    };
+    use wry::{WebView, WebViewBuilder, WebViewBuilderExtDarwin, WebViewExtDarwin, WebViewExtMacOS};
+
+    /// A host name that exists nowhere: only the mock proxies know it, and tunnel it to the local site.
+    const HOST: &str = "wisp-proxy-test.invalid";
+
+    #[derive(Clone, Copy)]
+    enum Speaks {
+        /// HTTP CONNECT, asking for this user name and password (Basic, answered to a 407) if given.
+        Http(Option<(&'static str, &'static str)>),
+        /// SOCKS5, asking for this user name and password if given.
+        Socks5(Option<(&'static str, &'static str)>),
+    }
+
+    /// A proxy on 127.0.0.1 that records what it is asked, then tunnels every target to the local site.
+    struct Mock {
+        port: u16,
+        seen: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl Mock {
+        fn start(speaks: Speaks, site: u16) -> io::Result<Self> {
+            let listener = TcpListener::bind("127.0.0.1:0")?;
+            let (port, seen) = (listener.local_addr()?.port(), Arc::new(Mutex::new(Vec::new())));
+            let log = seen.clone();
+            thread::spawn(move || {
+                for client in listener.incoming().flatten() {
+                    let log = log.clone();
+                    thread::spawn(move || drop(serve(client, speaks, site, &log)));
+                }
+            });
+            Ok(Self { port, seen })
+        }
+
+        fn seen(&self) -> Vec<String> {
+            self.seen.lock().unwrap().clone()
+        }
+
+        fn count(&self, prefix: &str) -> usize {
+            self.seen.lock().unwrap().iter().filter(|p| p.starts_with(prefix)).count()
+        }
+    }
+
+    fn base64(bytes: &[u8]) -> String {
+        const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        bytes
+            .chunks(3)
+            .flat_map(|c| {
+                let n = c.iter().fold(0u32, |n, b| n << 8 | u32::from(*b)) << (8 * (3 - c.len()));
+                (0..4).map(move |i| if i <= c.len() { DIGITS[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' })
+            })
+            .collect()
+    }
+
+    /// One client: the proxy handshake, noted in `log` (never the password), then the tunnel.
+    fn serve(mut client: TcpStream, speaks: Speaks, site: u16, log: &Mutex<Vec<String>>) -> io::Result<()> {
+        client.set_read_timeout(Some(Duration::from_secs(20)))?;
+        let note = |what: String| log.lock().unwrap().push(what);
+        match speaks {
+            Speaks::Http(login) => loop {
+                let mut head = Vec::new();
+                while !head.ends_with(b"\r\n\r\n") && head.len() < 16384 {
+                    let mut byte = [0u8];
+                    client.read_exact(&mut byte)?;
+                    head.push(byte[0]);
+                }
+                let head = String::from_utf8_lossy(&head).into_owned();
+                let first = head.lines().next().unwrap_or("");
+                let Some(target) = first.strip_prefix("CONNECT ").and_then(|r| r.split_whitespace().next()) else {
+                    note(format!("other {first}"));
+                    return client.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n");
+                };
+                if let Some((user, pass)) = login {
+                    let offered = head
+                        .lines()
+                        .find_map(|l| l.strip_prefix("Proxy-Authorization: Basic "))
+                        .map(|b| b.trim().to_string());
+                    if offered.as_deref() != Some(&base64(format!("{user}:{pass}").as_bytes())) {
+                        note(format!("407 {}", if offered.is_some() { "wrong login" } else { "no login yet" }));
+                        client.write_all(
+                            b"HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"wisp\"\r\nContent-Length: 0\r\n\r\n",
+                        )?;
+                        continue; // the client may try again on this connection
+                    }
+                }
+                note(format!("connect {target}"));
+                client.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")?;
+                break;
+            },
+            Speaks::Socks5(login) => {
+                let mut hello = [0u8; 2];
+                client.read_exact(&mut hello)?;
+                let mut methods = vec![0u8; hello[1] as usize];
+                client.read_exact(&mut methods)?;
+                let want = if login.is_some() { 2 } else { 0 };
+                if hello[0] != 5 || !methods.contains(&want) {
+                    note(format!("no method {methods:?}"));
+                    return client.write_all(&[5, 0xff]);
+                }
+                client.write_all(&[5, want])?;
+                if let Some((user, pass)) = login {
+                    let mut head = [0u8; 2]; // version 1, user name length
+                    client.read_exact(&mut head)?;
+                    let mut name = vec![0u8; head[1] as usize];
+                    client.read_exact(&mut name)?;
+                    let mut len = [0u8];
+                    client.read_exact(&mut len)?;
+                    let mut word = vec![0u8; len[0] as usize];
+                    client.read_exact(&mut word)?;
+                    let ok = name == user.as_bytes() && word == pass.as_bytes();
+                    note(format!("login {} {}", if ok { "ok" } else { "refused" }, String::from_utf8_lossy(&name)));
+                    client.write_all(&[1, u8::from(!ok)])?;
+                    if !ok {
+                        return Ok(());
+                    }
+                }
+                let mut request = [0u8; 4]; // version, command, reserved, address type
+                client.read_exact(&mut request)?;
+                let host = match request[3] {
+                    1 => {
+                        let mut ip = [0u8; 4];
+                        client.read_exact(&mut ip)?;
+                        std::net::Ipv4Addr::from(ip).to_string()
+                    }
+                    3 => {
+                        let mut len = [0u8];
+                        client.read_exact(&mut len)?;
+                        let mut name = vec![0u8; len[0] as usize];
+                        client.read_exact(&mut name)?;
+                        String::from_utf8_lossy(&name).into_owned()
+                    }
+                    4 => {
+                        let mut ip = [0u8; 16];
+                        client.read_exact(&mut ip)?;
+                        std::net::Ipv6Addr::from(ip).to_string()
+                    }
+                    other => return Err(io::Error::other(format!("address type {other}"))),
+                };
+                let mut port = [0u8; 2];
+                client.read_exact(&mut port)?;
+                note(format!("socks {host}:{}", u16::from_be_bytes(port)));
+                if request[1] != 1 {
+                    return client.write_all(&[5, 7, 0, 1, 0, 0, 0, 0, 0, 0]); // command not supported
+                }
+                client.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0])?;
+            }
+        }
+        let upstream = TcpStream::connect(("127.0.0.1", site))?;
+        let (mut from_client, mut to_client) = (client.try_clone()?, client);
+        let (mut to_site, mut from_site) = (upstream.try_clone()?, upstream);
+        thread::spawn(move || {
+            drop(io::copy(&mut from_client, &mut to_site));
+            drop(to_site.shutdown(Shutdown::Write));
+        });
+        drop(io::copy(&mut from_site, &mut to_client));
+        to_client.shutdown(Shutdown::Write)
+    }
+
+    /// What the checks share: the window's host, the local site, a folder for the stores' id files,
+    /// and the ids of the stores made (removed again at the end).
+    struct Lab<'a> {
+        app: &'a App,
+        site: &'a Site,
+        dir: PathBuf,
+        ids: RefCell<Vec<[u8; 16]>>,
+    }
+
+    impl Lab<'_> {
+        /// A data store of its own, found by the id `App::load` would keep for a profile of this name.
+        fn store(&self, name: &str) -> Result<[u8; 16], String> {
+            let dir = self.dir.join(name);
+            std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+            let id = crate::store_id(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+            self.ids.borrow_mut().push(id);
+            Ok(id)
+        }
+
+        fn mock(&self, speaks: Speaks) -> Result<Mock, String> {
+            Mock::start(speaks, self.site.port).map_err(|e| format!("mock proxy: {e}"))
+        }
+
+        /// A webview on the store `id`, built as `App::load` builds a profile's, after its proxy is set.
+        fn open_url(&self, id: &[u8; 16], proxy: &Proxy, url: &str) -> Result<WebView, String> {
+            turn(|| apply(id, proxy))?;
+            let builder = WebViewBuilder::new()
+                .with_url(url)
+                .with_visible(false)
+                .with_bounds(self.app.host.rects(false).1)
+                .with_data_store_identifier(*id);
+            turn(|| self.app.host.attach(builder)).map_err(|e| e.to_string())
+        }
+
+        /// The page `tag` on the made-up host: it only loads through a proxy that maps it to the site.
+        fn open(&self, id: &[u8; 16], proxy: &Proxy, tag: &str) -> Result<WebView, String> {
+            self.open_url(id, proxy, &format!("http://{HOST}/proxied-page-{tag}"))
+        }
+
+        /// Times the local site was asked for the page `tag`.
+        fn hits(&self, tag: &str) -> usize {
+            let path = format!("/proxied-page-{tag}");
+            self.site.seen().iter().filter(|p| **p == path).count()
+        }
+
+        /// Run the main loop until `done` holds; fail after 15 s, saying what the site and proxies saw.
+        fn wait_for(&self, what: &str, mocks: &[&Mock], done: impl Fn() -> bool) -> Result<(), String> {
+            let end = Instant::now() + Duration::from_secs(15);
+            while !done() {
+                if Instant::now() >= end {
+                    let site: Vec<_> = self.site.seen().into_iter().filter(|p| p.starts_with("/proxied")).collect();
+                    let proxies: Vec<_> = mocks.iter().map(|m| m.seen()).collect();
+                    return Err(format!("timed out waiting for {what}; the site saw {site:?}, the proxies {proxies:?}"));
+                }
+                pump();
+            }
+            Ok(())
+        }
+
+        /// The profile goes to sleep: its webview is dropped and WebKit gets a moment to let go.
+        fn sleep(view: WebView) {
+            turn(|| drop(view));
+            settle(300);
+        }
+
+        /// Ask WebKit to remove every store made, then the id files. Best effort.
+        fn clean_up(&self) {
+            let left = Arc::new(Mutex::new(self.ids.borrow().clone()));
+            let end = Instant::now() + Duration::from_secs(5);
+            while !left.lock().unwrap().is_empty() && Instant::now() < end {
+                let todo = left.lock().unwrap().clone(); // unlocked before asking: an answer may come straight back
+                for id in todo {
+                    let left = left.clone();
+                    WebView::remove_data_store(&id, move |done| {
+                        if done.is_ok() {
+                            left.lock().unwrap().retain(|i| *i != id);
+                        }
+                    });
+                }
+                settle(300);
+            }
+            let stuck = left.lock().unwrap().len();
+            if stuck > 0 {
+                eprintln!("note: {stuck} data store(s) of the proxy checks could not be removed");
+            }
+            drop(std::fs::remove_dir_all(&self.dir));
+        }
+    }
+
+    fn on(kind: Kind, mock: &Mock, login: Option<(&str, &str)>) -> Proxy {
+        let (user, pass) = login.map_or_else(Default::default, |(u, p)| (u.to_string(), p.to_string()));
+        Proxy { kind, host: "127.0.0.1".into(), port: mock.port, user, pass }
+    }
+
+    /// How many proxies WebKit says the data store `id` holds.
+    fn proxies_on(id: &[u8; 16]) -> Result<usize, String> {
+        // In a pool of its own: WebKit hands the store out autoreleased, and one still held when
+        // the run ends cannot be removed (see `Lab::clean_up`).
+        autoreleasepool(|_| {
+            // SAFETY: `proxyConfigurations` is a plain getter returning an NSArray.
+            let list: Retained<NSArray<NSObject>> = unsafe { msg_send![&*store_for(id)?, proxyConfigurations] };
+            Ok(list.len())
+        })
+    }
+
+    fn store_for(id: &[u8; 16]) -> Result<Retained<WKWebsiteDataStore>, String> {
+        let mtm = MainThreadMarker::new().ok_or("not on the main thread")?;
+        // SAFETY: on the main thread, with a non-zero id (the ids come from `store_id`).
+        Ok(unsafe { WKWebsiteDataStore::dataStoreForIdentifier(&NSUUID::from_bytes(*id), mtm) })
+    }
+
+    /// Whether `view` is built on the very store object WebKit hands out for `id`: the one `apply` set.
+    fn is_on_store(view: &WebView, id: &[u8; 16]) -> Result<bool, String> {
+        autoreleasepool(|_| {
+            let webview = view.webview();
+            // SAFETY: both are plain getters on the live webview and its configuration.
+            let configuration: Retained<AnyObject> = unsafe { msg_send![&*webview, configuration] };
+            // SAFETY: as above.
+            let store: Retained<AnyObject> = unsafe { msg_send![&*configuration, websiteDataStore] };
+            Ok(std::ptr::eq(Retained::as_ptr(&store).cast::<u8>(), Retained::as_ptr(&store_for(id)?).cast::<u8>()))
+        })
+    }
+
+    /// Needs the main thread and a window; prints `ok  <check>` for each pass. The webviews are
+    /// built on stores of their own, so nothing here touches the profiles the other checks use.
+    pub fn checks(app: &App, site: &Site) -> Result<(), String> {
+        let dir = std::env::temp_dir().join(format!("wisp-selftest-proxy-{}", std::process::id()));
+        let lab = Lab { app, site, dir, ids: RefCell::default() };
+        let result = run(&lab);
+        lab.clean_up();
+        result
+    }
+
+    fn run(lab: &Lab) -> Result<(), String> {
+        const LOGIN: (&str, &str) = ("wisp-user", "wisp-pass");
+        let target = format!("connect {HOST}:80");
+        let socks_target = format!("socks {HOST}:80");
+
+        // One proxied profile stays awake through the next check, to see that it stays alone.
+        let http = lab.mock(Speaks::Http(None))?;
+        let (proxied, plain) = (lab.store("http")?, lab.store("direct")?);
+        let proxied_view = lab.open(&proxied, &on(Kind::Http, &http, None), "http")?;
+        check("http proxy: a plain-http page goes through it as CONNECT", || {
+            lab.wait_for("the page through the proxy", &[&http], || lab.hits("http") >= 1)?;
+            ensure(http.count(&target) >= 1, || format!("the proxy saw {:?}, no {target}", http.seen()))?;
+            same("requests that were not CONNECT", http.count("other"), 0)?;
+            ensure(is_on_store(&proxied_view, &proxied)?, || "the webview is not on the store that got the proxy".into())?;
+            same("proxies on that store", proxies_on(&proxied)?, 1)
+        })?;
+        check("a profile without a proxy never touches another's", || {
+            let before = http.seen();
+            let url = format!("http://127.0.0.1:{}/proxied-page-direct", lab.site.port);
+            let view = lab.open_url(&plain, &Proxy::default(), &url)?;
+            lab.wait_for("the direct page", &[&http], || lab.hits("direct") >= 1)?;
+            settle(300);
+            same("what the first profile's proxy saw", http.seen(), before)?;
+            same("proxies on the plain profile's store", proxies_on(&plain)?, 0)?;
+            same("proxies on the proxied profile's store", proxies_on(&proxied)?, 1)?;
+            Lab::sleep(view);
+            Ok(())
+        })?;
+        Lab::sleep(proxied_view);
+
+        let socks = lab.mock(Speaks::Socks5(None))?;
+        check("socks5 proxy without a login", || {
+            let view = lab.open(&lab.store("socks")?, &on(Kind::Socks5, &socks, None), "socks")?;
+            lab.wait_for("the page through the proxy", &[&socks], || lab.hits("socks") >= 1)?;
+            ensure(socks.count(&socks_target) >= 1, || format!("the proxy saw {:?}, no {socks_target}", socks.seen()))?;
+            Lab::sleep(view);
+            Ok(())
+        })?;
+        let socks_login = lab.mock(Speaks::Socks5(Some(LOGIN)))?;
+        check("socks5 proxy with a login", || {
+            let view = lab.open(&lab.store("socks-login")?, &on(Kind::Socks5, &socks_login, Some(LOGIN)), "socks-login")?;
+            lab.wait_for("the page through the proxy", &[&socks_login], || lab.hits("socks-login") >= 1)?;
+            ensure(socks_login.count("login ok wisp-user") >= 1, || format!("the proxy saw {:?}", socks_login.seen()))?;
+            ensure(socks_login.count(&socks_target) >= 1, || format!("the proxy saw {:?}", socks_login.seen()))?;
+            Lab::sleep(view);
+            Ok(())
+        })?;
+        let socks_refusing = lab.mock(Speaks::Socks5(Some(LOGIN)))?;
+        check("socks5 proxy with a wrong login: refused, and the page never loads", || {
+            let wrong = on(Kind::Socks5, &socks_refusing, Some((LOGIN.0, "not-the-password")));
+            let view = lab.open(&lab.store("socks-wrong")?, &wrong, "socks-wrong")?;
+            lab.wait_for("the proxy to refuse the login", &[&socks_refusing], || socks_refusing.count("login refused") >= 1)?;
+            settle(1000);
+            same("times the site was reached", lab.hits("socks-wrong"), 0)?;
+            same("connections the proxy tunnelled", socks_refusing.count("socks "), 0)?;
+            Lab::sleep(view);
+            Ok(())
+        })?;
+        let http_login = lab.mock(Speaks::Http(Some(LOGIN)))?;
+        check("http proxy with a login: the right one loads, a wrong one does not", || {
+            let view = lab.open(&lab.store("http-login")?, &on(Kind::Http, &http_login, Some(LOGIN)), "http-login")?;
+            lab.wait_for("the page through the proxy", &[&http_login], || lab.hits("http-login") >= 1)?;
+            Lab::sleep(view);
+            let before = http_login.count("connect");
+            let wrong = on(Kind::Http, &http_login, Some((LOGIN.0, "not-the-password")));
+            let view = lab.open(&lab.store("http-wrong")?, &wrong, "http-wrong")?;
+            lab.wait_for("the proxy to turn the wrong login down", &[&http_login], || http_login.count("407 wrong login") >= 1)?;
+            settle(1000);
+            same("times the site was reached", lab.hits("http-wrong"), 0)?;
+            same("tunnels opened for the wrong login", http_login.count("connect") - before, 0)?;
+            Lab::sleep(view);
+            Ok(())
+        })?;
+        check("a changed proxy takes effect when the profile sleeps and wakes", || {
+            let (first, second) = (lab.mock(Speaks::Http(None))?, lab.mock(Speaks::Socks5(None))?);
+            let id = lab.store("changing")?;
+            let view = lab.open(&id, &on(Kind::Http, &first, None), "before")?;
+            lab.wait_for("the page through the first proxy", &[&first], || lab.hits("before") >= 1)?;
+            Lab::sleep(view);
+            let tunnels = first.seen();
+            // Woken with another proxy: the first sees nothing more, the second gets the page.
+            let view = lab.open(&id, &on(Kind::Socks5, &second, None), "after")?;
+            lab.wait_for("the page through the second proxy", &[&first, &second], || lab.hits("after") >= 1)?;
+            ensure(second.count(&socks_target) >= 1, || format!("the second proxy saw {:?}", second.seen()))?;
+            same("what the first proxy saw", first.seen(), tunnels)?;
+            Lab::sleep(view);
+            // Woken with none: the store holds no proxy at all (it keeps the last one until told otherwise).
+            let view = lab.open_url(&id, &Proxy::default(), &format!("http://127.0.0.1:{}/proxied-page-none", lab.site.port))?;
+            lab.wait_for("the page without a proxy", &[&first, &second], || lab.hits("none") >= 1)?;
+            same("proxies on the store", proxies_on(&id)?, 0)?;
+            Lab::sleep(view);
+            Ok(())
+        })
+    }
 }
