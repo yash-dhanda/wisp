@@ -39,6 +39,7 @@ use mac::{adblock, mem, quiet};
 mod win;
 #[cfg(windows)]
 use win::{adblock, mem, quiet};
+mod network;
 mod pool;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod selftest;
@@ -589,6 +590,10 @@ impl App {
         fs::create_dir_all(&dir)?;
         let last = fs::read_to_string(dir.join("last_url")).unwrap_or_default();
         let url = url.unwrap_or(if last.starts_with("http") { last.trim() } else { HOME });
+        // The profile's proxy, set before its page loads: a proxy changed on a live store only reaches
+        // connections opened afterwards, so editing one puts the profile to sleep first.
+        #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
+        let net = network::load(&dir);
         // One data folder per profile = separate cookies, storage and cache. Not on Windows: one
         // WebView2 folder per profile would also mean one browser and GPU process per profile.
         // There all profiles share wisp's WebView2 folder, and so those processes, and each
@@ -623,6 +628,9 @@ impl App {
         let builder = {
             use wry::WebViewBuilderExtDarwin;
             let (proxy, owner) = (self.proxy.clone(), name.to_string());
+            if net.is_on() {
+                mac::proxy::apply(&store_id(&dir)?, &net).map_err(|e| format!("Proxy: {e}"))?;
+            }
             let builder = builder
                 .with_back_forward_navigation_gestures(true)
                 .with_data_store_identifier(store_id(&dir)?)
