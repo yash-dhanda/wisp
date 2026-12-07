@@ -13,6 +13,8 @@ struct HubState {
     var loading: Set<String> = []
     var pinned: Set<String> = []
     var lite: Set<String> = []
+    /// Profiles with a proxy, by name: "socks5 host:1080".
+    var proxied: [String: String] = [:]
     var message: String?
     var snapshots = 0
 }
@@ -47,6 +49,7 @@ final class Hub: NSObject, ObservableObject {
     private var imageLoaded: Set<String> = []
     private var pinned: Set<String>
     private var lite: Set<String>
+    private var proxied: [String: String]
     private var hostsList: WKContentRuleList?
     private var liteList: WKContentRuleList?
 
@@ -55,6 +58,7 @@ final class Hub: NSObject, ObservableObject {
         let all = profiles.names()
         pinned = Set(all.filter { profiles.flag($0, Profiles.pinned) })
         lite = Set(all.filter { profiles.flag($0, Profiles.lite) })
+        proxied = Dictionary(uniqueKeysWithValues: all.compactMap { n in profiles.networkLabel(n).map { (n, $0) } })
         super.init()
         compileRules(hostsText)
         NotificationCenter.default.addObserver(
@@ -124,8 +128,14 @@ final class Hub: NSObject, ObservableObject {
     private func wake(_ name: String) throws {
         if live[name] != nil { return }
         try profiles.create(name)
+        // The proxy goes onto the store before the page exists, so that nothing loads without it. Every
+        // time, "none" included: a store another page still holds keeps whatever it was given last. A
+        // network file that cannot be read or is not valid throws: the profile stays asleep, it is never
+        // loaded without the proxy its owner chose.
+        let store = WKWebsiteDataStore(forIdentifier: try profiles.storeID(name))
+        store.proxyConfigurations = try profiles.network(name).configurations()
         let config = WKWebViewConfiguration()
-        config.websiteDataStore = WKWebsiteDataStore(forIdentifier: try profiles.storeID(name))
+        config.websiteDataStore = store
         config.allowsInlineMediaPlayback = true
         config.preferences.isElementFullscreenEnabled = true
         config.mediaTypesRequiringUserActionForPlayback = .all
@@ -195,7 +205,8 @@ final class Hub: NSObject, ObservableObject {
         if previous == name { previous = nil }
         pinned.remove(name)
         lite.remove(name)
-        profiles.delete(name)
+        proxied.removeValue(forKey: name)
+        profiles.delete(name) // takes the proxy password out of the Keychain too
         if let id { removeStore(id, tries: 3) }
         publish()
     }
@@ -230,6 +241,7 @@ final class Hub: NSObject, ObservableObject {
         }
         if pinned.remove(old) != nil { pinned.insert(new) }
         if lite.remove(old) != nil { lite.insert(new) }
+        if let label = proxied.removeValue(forKey: old) { proxied[new] = label }
         if let img = images.removeValue(forKey: old) { images[new] = img }
         if imageLoaded.remove(old) != nil { imageLoaded.insert(new) }
         if previous == old { previous = new }
@@ -251,6 +263,41 @@ final class Hub: NSObject, ObservableObject {
             view.reload()
         }
         publish()
+    }
+
+    // MARK: network
+
+    /// The profile's saved proxy with its password, for the form. Throws when the file is damaged.
+    func network(_ name: String) throws -> ProxySettings { try profiles.network(name) }
+
+    /// A new profile with its proxy already saved; the caller opens it next, so its first page loads
+    /// through the proxy. Nothing is left behind when the settings cannot be saved.
+    func createProfile(_ name: String, network proxy: ProxySettings) throws {
+        guard validName(name) else { throw Profiles.Failure.badName }
+        guard !profiles.exists(name) else { throw Profiles.Failure.exists(name) }
+        try profiles.create(name)
+        do { try profiles.setNetwork(name, proxy) } catch {
+            profiles.delete(name)
+            throw error
+        }
+        proxied[name] = profiles.networkLabel(name)
+        publish()
+    }
+
+    /// Changes an existing profile's proxy. An awake profile is put to sleep and woken again, because a
+    /// proxy only takes effect on a fresh load.
+    func setNetwork(_ name: String, _ proxy: ProxySettings) throws {
+        guard profiles.exists(name) else { throw Profiles.Failure.missing(name) }
+        let wanted = try proxy.validated()
+        let changed = (try? profiles.network(name)) != wanted
+        try profiles.setNetwork(name, wanted)
+        proxied[name] = profiles.networkLabel(name)
+        guard changed, let l = live[name] else { return publish() }
+        let wasActive = active == name
+        let (used, before) = (l.used, previous)
+        sleep(name, snapshot: false) // dropped at once; its picture from before stays
+        if wasActive { open(name); previous = before } else { try? wake(name); publish() }
+        live[name]?.used = used
     }
 
     // MARK: the page on screen
@@ -352,9 +399,13 @@ final class Hub: NSObject, ObservableObject {
         Task { @MainActor [weak self] in
             // Stores no profile owns (deleted while a page held them, or left by a failed rename).
             guard let self else { return }
-            let ids = await WKWebsiteDataStore.fetchAllDataStoreIdentifiers()
+            // The completion-handler form: the iOS 27 SDK renames the async one, this exists in every SDK.
+            let ids = await withCheckedContinuation { (k: CheckedContinuation<[UUID], Never>) in
+                WKWebsiteDataStore.fetchAllDataStoreIdentifiers { k.resume(returning: $0) }
+            }
             let keep = Set(self.profiles.names().compactMap { self.profiles.existingStoreID($0) })
             for id in ids where !keep.contains(id) { try? await WKWebsiteDataStore.remove(forIdentifier: id) }
+            self.profiles.forgetStrayPasswords()
         }
     }
 
@@ -398,6 +449,7 @@ final class Hub: NSObject, ObservableObject {
             loading: Set(live.filter { $0.value.view.isLoading }.keys),
             pinned: pinned,
             lite: lite,
+            proxied: proxied,
             message: message,
             snapshots: snapshots
         )

@@ -5,17 +5,30 @@ final class Profiles {
     static let pinned = "pinned"
     static let lite = "lite"
 
+    static let networkFileName = "network"
+
     let root: URL
+    /// Proxy passwords. The Keychain on the phone; a fake in tests.
+    let secrets: SecretStore
     private let fm = FileManager.default
 
-    init(root: URL) {
+    init(root: URL, secrets: SecretStore = Keychain()) {
         self.root = root
+        self.secrets = secrets
         try? fm.createDirectory(at: root, withIntermediateDirectories: true)
     }
 
     enum Failure: LocalizedError {
         case badName
-        var errorDescription: String? { "Names use letters, digits, - and _ only." }
+        case missing(String)
+        case exists(String)
+        var errorDescription: String? {
+            switch self {
+            case .badName: "Names use letters, digits, - and _ only."
+            case .missing(let n): "No profile named \(n)."
+            case .exists(let n): "A profile named \(n) already exists."
+            }
+        }
     }
 
     private func dir(_ name: String) throws -> URL {
@@ -47,6 +60,7 @@ final class Profiles {
     }
 
     func delete(_ name: String) {
+        if let id = existingStoreID(name) { secrets.delete(account: id.uuidString) } // the id is in the folder: first
         if let d = try? dir(name) { try? fm.removeItem(at: d) }
     }
 
@@ -118,5 +132,59 @@ final class Profiles {
         guard validKey(key) else { return }
         let f = root.appendingPathComponent(".\(key)")
         if let value { try? String(value).write(to: f, atomically: true, encoding: .utf8) } else { try? fm.removeItem(at: f) }
+    }
+
+    // MARK: network
+
+    /// The saved proxy without its password: reads the profile's `network` file only. No file means no
+    /// proxy; a file that is there but cannot be read or is not valid throws.
+    func networkFile(_ name: String) throws -> ProxySettings {
+        let f = try dir(name).appendingPathComponent(Profiles.networkFileName)
+        guard fm.fileExists(atPath: f.path) else { return .none }
+        return try ProxySettings.parse(fileText: String(contentsOf: f, encoding: .utf8))
+    }
+
+    /// The saved proxy with its password from the Keychain (the account is the profile's store id).
+    /// Throws for a damaged file instead of answering "no proxy": the caller must not load the profile.
+    func network(_ name: String) throws -> ProxySettings {
+        var p = try networkFile(name)
+        if p.isOn, !p.user.isEmpty, let id = existingStoreID(name) { p.pass = secrets.get(account: id.uuidString) ?? "" }
+        return p
+    }
+
+    /// Saves the proxy: the password to the Keychain first, then the file. A failure leaves a profile that
+    /// cannot log in to its proxy, never one that bypasses it. With no proxy both are removed.
+    func setNetwork(_ name: String, _ settings: ProxySettings) throws {
+        let p = try settings.validated()
+        guard exists(name) else { throw Failure.missing(name) }
+        let file = try dir(name).appendingPathComponent(Profiles.networkFileName)
+        guard p.isOn else {
+            if let id = existingStoreID(name) { secrets.delete(account: id.uuidString) }
+            if fm.fileExists(atPath: file.path) { try fm.removeItem(at: file) }
+            return
+        }
+        let account = try storeID(name).uuidString
+        if p.user.isEmpty || p.pass.isEmpty { secrets.delete(account: account) } else { try secrets.set(p.pass, account: account) }
+        try p.fileText.write(to: file, atomically: true, encoding: .utf8)
+    }
+
+    /// What a card says about the proxy: "socks5 host:1080"; nil without one. Reads the file only, so
+    /// listing profiles never touches the Keychain.
+    func networkLabel(_ name: String) -> String? {
+        do { return try networkFile(name).summary } catch { return "settings not valid" }
+    }
+
+    /// Passwords no profile owns (the app was deleted and installed again: the Keychain outlives it).
+    /// Does nothing unless every profile's store id could be read, so a locked or unreadable folder
+    /// never costs a profile its password.
+    func forgetStrayPasswords() {
+        guard let items = try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) else { return }
+        var keep = Set<String>()
+        for item in items where validName(item.lastPathComponent) {
+            guard fm.fileExists(atPath: item.appendingPathComponent("store_id").path) else { continue }
+            guard let id = existingStoreID(item.lastPathComponent) else { return }
+            keep.insert(id.uuidString)
+        }
+        for account in secrets.accounts() where !keep.contains(account) { secrets.delete(account: account) }
     }
 }

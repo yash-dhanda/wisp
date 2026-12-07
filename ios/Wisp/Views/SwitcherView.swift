@@ -9,6 +9,7 @@ struct SwitcherView: View {
     @State private var renaming: String?
     @State private var newName = ""
     @State private var deleting: String?
+    @State private var network: NetworkTarget?
 
     var body: some View {
         let s = hub.state
@@ -52,13 +53,21 @@ struct SwitcherView: View {
                 VStack(alignment: .leading, spacing: 10) {
                     if !raw.isEmpty && !s.all.contains(raw) {
                         if validName(raw) {
-                            Button { query = ""; onOpen(raw) } label: {
-                                Label("Create “\(raw)”", systemImage: "plus").font(.body.weight(.semibold))
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(14)
-                                    .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            // Go, or this row, makes a profile with no proxy at once; Options opens the network form first.
+                            HStack(spacing: 8) {
+                                Button { query = ""; onOpen(raw) } label: {
+                                    Label("Create “\(raw)”", systemImage: "plus").font(.body.weight(.semibold))
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                Button("Options") { network = .create(raw) }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                    .accessibilityHint("Choose a proxy before creating \(raw)")
                             }
-                            .buttonStyle(.plain)
+                            .padding(14)
+                            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                         } else {
                             Text("Names use letters, digits, - and _ only, up to 64 characters.").font(.footnote).foregroundStyle(.secondary)
                         }
@@ -93,6 +102,14 @@ struct SwitcherView: View {
         } message: {
             Text("Its logins, cookies and saved data go with it. This cannot be undone.")
         }
+        .sheet(item: $network) { target in
+            NetworkSheet(target: target) { name in
+                query = ""
+                network = nil
+                onOpen(name)
+            }
+            .environmentObject(hub)
+        }
     }
 
     private func site(_ s: HubState, _ n: String) -> String {
@@ -119,7 +136,7 @@ struct SwitcherView: View {
         (Text(title).font(.headline) + Text(" \(names.count)").foregroundColor(.secondary)).padding(.top, 6)
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 12)], spacing: 12) {
             ForEach(names, id: \.self) { n in
-                ProfileCard(name: n, onOpen: onOpen, onRename: { newName = n; renaming = n }, onDelete: { deleting = n })
+                ProfileCard(name: n, onOpen: onOpen, onRename: { newName = n; renaming = n }, onNetwork: { network = .edit(n) }, onDelete: { deleting = n })
             }
         }
     }
@@ -130,6 +147,7 @@ struct ProfileCard: View {
     let name: String
     let onOpen: (String) -> Void
     let onRename: () -> Void
+    let onNetwork: () -> Void
     let onDelete: () -> Void
 
     var body: some View {
@@ -177,6 +195,7 @@ struct ProfileCard: View {
             Button { hub.setPinned(name, !s.pinned.contains(name)) } label: { Label(s.pinned.contains(name) ? "Unpin" : "Pin", systemImage: "pin") }
             Button { hub.setLite(name, !s.lite.contains(name)) } label: { Label(s.lite.contains(name) ? "Lite mode off" : "Lite mode on", systemImage: "leaf") }
             if awake { Button { hub.sleep(name) } label: { Label("Put to sleep", systemImage: "moon") } }
+            Button(action: onNetwork) { Label(s.proxied[name] == nil ? "Network…" : "Network… (\(s.proxied[name] ?? ""))", systemImage: "network") }
             Button(action: onRename) { Label("Rename", systemImage: "pencil") }
             Button(role: .destructive, action: onDelete) { Label("Delete", systemImage: "trash") }
         }
@@ -197,7 +216,7 @@ struct ProfileCard: View {
 
     @ViewBuilder
     private func marks(_ s: HubState) -> some View {
-        let tags = [s.pinned.contains(name) ? "PIN" : nil, s.lite.contains(name) ? "LITE" : nil].compactMap { $0 }
+        let tags = [s.pinned.contains(name) ? "PIN" : nil, s.lite.contains(name) ? "LITE" : nil, s.proxied[name] != nil ? "PROXY" : nil].compactMap { $0 }
         if !tags.isEmpty {
             Text(tags.joined(separator: " · "))
                 .font(.caption2.bold())

@@ -31,6 +31,7 @@ targets:
         NSCameraUsageDescription: Websites you allow can use the camera, only in the profile you are browsing.
         NSLocationWhenInUseUsageDescription: Websites you allow can ask for your location, only in the profile you are browsing.
         NSMicrophoneUsageDescription: Websites you allow can use the microphone, only in the profile you are browsing.
+        NSLocalNetworkUsageDescription: A profile can send its traffic through a proxy on your home network.
         NSAppTransportSecurity:
           NSAllowsArbitraryLoadsInWebContent: true
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
