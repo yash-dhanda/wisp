@@ -324,34 +324,39 @@ impl Site {
         Ok(site)
     }
 
-    /// Answer on a thread of its own until the process ends.
+    /// Answer on a thread of its own until the process ends, each connection on one more: a
+    /// connection that WebKit opens ahead of its request, or a tunnel that carries no HTTP at all,
+    /// must not hold up the next one.
     fn serve(&self, listener: TcpListener) {
         let (seen, port) = (self.seen.clone(), self.port);
         thread::spawn(move || {
             for mut stream in listener.incoming().flatten() {
-                let mut buf = [0u8; 4096];
-                let n = stream.read(&mut buf).unwrap_or(0);
-                let path = String::from_utf8_lossy(&buf[..n]).split_whitespace().nth(1).unwrap_or("").to_string();
-                let body = if path.starts_with("/page") {
-                    format!(
-                        "<p>wisp needle one</p><p>wisp needle two</p>\
-                         <img src='http://localhost:{port}/hit'><img src='http://127.0.0.1:{port}/control'>\
-                         <script>new Image().src='/ck?'+encodeURIComponent(document.cookie);\
-                         document.cookie='who='+location.pathname+';max-age=3600'</script>"
-                    )
-                } else if path.starts_with("/proxied-page") {
-                    // The image is on a loopback address on purpose: it shows whether WebKit
-                    // sends loopback through a profile's proxy (see `proxy::checks`).
-                    format!("<p>wisp proxy test</p><img src='http://127.0.0.1:{port}/proxied-image'>")
-                } else {
-                    String::new()
-                };
-                let _ = write!(
-                    stream,
-                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                seen.lock().unwrap().push(path);
+                let seen = seen.clone();
+                thread::spawn(move || {
+                    let mut buf = [0u8; 4096];
+                    let n = stream.read(&mut buf).unwrap_or(0);
+                    let path = String::from_utf8_lossy(&buf[..n]).split_whitespace().nth(1).unwrap_or("").to_string();
+                    let body = if path.starts_with("/page") {
+                        format!(
+                            "<p>wisp needle one</p><p>wisp needle two</p>\
+                             <img src='http://localhost:{port}/hit'><img src='http://127.0.0.1:{port}/control'>\
+                             <script>new Image().src='/ck?'+encodeURIComponent(document.cookie);\
+                             document.cookie='who='+location.pathname+';max-age=3600'</script>"
+                        )
+                    } else if path.starts_with("/proxied-page") {
+                        // The image is on a loopback address on purpose: it shows whether WebKit
+                        // sends loopback through a profile's proxy (see `proxy::checks`).
+                        format!("<p>wisp proxy test</p><img src='http://127.0.0.1:{port}/proxied-image'>")
+                    } else {
+                        String::new()
+                    };
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    seen.lock().unwrap().push(path);
+                });
             }
         });
     }
@@ -465,11 +470,11 @@ pub fn fake_media_page() -> String {
 /// The proxy checks (macOS): real webviews on data stores of their own, behind mock proxies.
 #[cfg(target_os = "macos")]
 mod proxy {
-    use super::{Site, check, ensure, pump, same, settle, turn};
+    use super::{Site, ask, check, ensure, pump, same, settle, turn, ui};
     use crate::{
         App,
         mac::proxy::apply,
-        network::{Kind, Proxy},
+        network::{self, Kind, Proxy},
     };
     use objc2::{
         MainThreadMarker, msg_send,
@@ -480,9 +485,10 @@ mod proxy {
     use objc2_web_kit::WKWebsiteDataStore;
     use std::{
         cell::RefCell,
+        fs,
         io::{self, Read, Write},
         net::{Shutdown, TcpListener, TcpStream},
-        path::PathBuf,
+        path::{Path, PathBuf},
         sync::{Arc, Mutex},
         thread,
         time::{Duration, Instant},
@@ -685,22 +691,11 @@ mod proxy {
 
         /// Times the local site was asked for the page `tag`.
         fn hits(&self, tag: &str) -> usize {
-            let path = format!("/proxied-page-{tag}");
-            self.site.seen().iter().filter(|p| **p == path).count()
+            hits(self.site, tag)
         }
 
-        /// Run the main loop until `done` holds; fail after 15 s, saying what the site and proxies saw.
         fn wait_for(&self, what: &str, mocks: &[&Mock], done: impl Fn() -> bool) -> Result<(), String> {
-            let end = Instant::now() + Duration::from_secs(15);
-            while !done() {
-                if Instant::now() >= end {
-                    let site: Vec<_> = self.site.seen().into_iter().filter(|p| p.starts_with("/proxied")).collect();
-                    let proxies: Vec<_> = mocks.iter().map(|m| m.seen()).collect();
-                    return Err(format!("timed out waiting for {what}; the site saw {site:?}, the proxies {proxies:?}"));
-                }
-                pump();
-            }
-            Ok(())
+            wait_for(self.site, what, mocks, done)
         }
 
         /// The profile goes to sleep: its webview is dropped and WebKit gets a moment to let go.
@@ -711,25 +706,50 @@ mod proxy {
 
         /// Ask WebKit to remove every store made, then the id files. Best effort.
         fn clean_up(&self) {
-            let left = Arc::new(Mutex::new(self.ids.borrow().clone()));
-            let end = Instant::now() + Duration::from_secs(5);
-            while !left.lock().unwrap().is_empty() && Instant::now() < end {
-                let todo = left.lock().unwrap().clone(); // unlocked before asking: an answer may come straight back
-                for id in todo {
-                    let left = left.clone();
-                    WebView::remove_data_store(&id, move |done| {
-                        if done.is_ok() {
-                            left.lock().unwrap().retain(|i| *i != id);
-                        }
-                    });
-                }
-                settle(300);
-            }
-            let stuck = left.lock().unwrap().len();
-            if stuck > 0 {
-                eprintln!("note: {stuck} data store(s) of the proxy checks could not be removed");
-            }
+            remove_stores(&self.ids.borrow());
             drop(std::fs::remove_dir_all(&self.dir));
+        }
+    }
+
+    /// Times the local site was asked for the page `tag`.
+    fn hits(site: &Site, tag: &str) -> usize {
+        let path = format!("/proxied-page-{tag}");
+        site.seen().iter().filter(|p| **p == path).count()
+    }
+
+    /// Run the main loop until `done` holds; fail after 15 s, saying what the site and proxies saw.
+    fn wait_for(site: &Site, what: &str, mocks: &[&Mock], done: impl Fn() -> bool) -> Result<(), String> {
+        let end = Instant::now() + Duration::from_secs(15);
+        while !done() {
+            if Instant::now() >= end {
+                let seen: Vec<_> = site.seen().into_iter().filter(|p| p.starts_with("/proxied")).collect();
+                let proxies: Vec<_> = mocks.iter().map(|m| m.seen()).collect();
+                return Err(format!("timed out waiting for {what}; the site saw {seen:?}, the proxies {proxies:?}"));
+            }
+            pump();
+        }
+        Ok(())
+    }
+
+    /// Ask WebKit to remove these data stores, for up to 5 s (it refuses one a webview still holds).
+    fn remove_stores(ids: &[[u8; 16]]) {
+        let left = Arc::new(Mutex::new(ids.to_vec()));
+        let end = Instant::now() + Duration::from_secs(5);
+        while !left.lock().unwrap().is_empty() && Instant::now() < end {
+            let todo = left.lock().unwrap().clone(); // unlocked before asking: an answer may come straight back
+            for id in todo {
+                let left = left.clone();
+                WebView::remove_data_store(&id, move |done| {
+                    if done.is_ok() {
+                        left.lock().unwrap().retain(|i| *i != id);
+                    }
+                });
+            }
+            settle(300);
+        }
+        let stuck = left.lock().unwrap().len();
+        if stuck > 0 {
+            eprintln!("note: {stuck} data store(s) of the proxy checks could not be removed");
         }
     }
 
@@ -769,12 +789,14 @@ mod proxy {
 
     /// Needs the main thread and a window; prints `ok  <check>` for each pass. The webviews are
     /// built on stores of their own, so nothing here touches the profiles the other checks use.
-    pub fn checks(app: &App, site: &Site) -> Result<(), String> {
+    pub fn checks(app: &mut App, site: &Site) -> Result<(), String> {
         let dir = std::env::temp_dir().join(format!("wisp-selftest-proxy-{}", std::process::id()));
         let lab = Lab { app, site, dir, ids: RefCell::default() };
         let result = run(&lab);
         lab.clean_up();
-        result
+        drop(lab);
+        result?;
+        end_to_end(app, site)
     }
 
     fn run(lab: &Lab) -> Result<(), String> {
@@ -869,6 +891,201 @@ mod proxy {
             same("proxies on the store", proxies_on(&id)?, 0)?;
             Lab::sleep(view);
             Ok(())
+        })
+    }
+
+    /// The sidebar's own commands (`newprofile`, `netset`, `del`), sent as its dialog sends them,
+    /// against the mock proxies. The profiles are real ones, named `px-...`, and are all deleted
+    /// again, pass or fail: `del` takes the Keychain item of a profile with it, and the data
+    /// stores are removed here.
+    fn end_to_end(app: &mut App, site: &Site) -> Result<(), String> {
+        let mut ids = Vec::new();
+        let result = commands(app, site, &mut ids);
+        for name in app.names().into_iter().filter(|n| n.starts_with("px-")) {
+            drop(ui(app, &format!("del:{name}")));
+        }
+        settle(300);
+        remove_stores(&ids);
+        result
+    }
+
+    /// The id of the data store in a profile folder, kept in `ids` to remove the store later.
+    fn remember(ids: &mut Vec<[u8; 16]>, dir: &Path) -> Result<[u8; 16], String> {
+        let bytes = fs::read(dir.join("store_id")).map_err(|e| format!("{}/store_id: {e}", dir.display()))?;
+        let id = <[u8; 16]>::try_from(bytes).map_err(|_| format!("{}/store_id is not 16 bytes", dir.display()))?;
+        ids.push(id);
+        Ok(id)
+    }
+
+    /// Load the page `tag` (on the made-up host) in the profile that is showing, and wait until the
+    /// local site is asked for it, which only a proxy that maps the host to the site can make happen.
+    fn go(app: &mut App, site: &Site, mocks: &[&Mock], tag: &str) -> Result<(), String> {
+        let before = hits(site, tag);
+        ui(app, &format!("go:http://{HOST}/proxied-page-{tag}"))?;
+        wait_for(site, &format!("the page {tag} through the proxy"), mocks, || hits(site, tag) > before)
+    }
+
+    fn read(path: &Path) -> Result<String, String> {
+        fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    /// Files under `dir` (up to 4 MiB each) that contain `needle`.
+    fn files_holding(dir: &Path, needle: &str) -> Vec<PathBuf> {
+        let mut found = Vec::new();
+        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                found.extend(files_holding(&path, needle));
+            } else if let Ok(bytes) = fs::read(&path)
+                && bytes.len() <= 4 << 20
+                && bytes.windows(needle.len()).any(|w| w == needle.as_bytes())
+            {
+                found.push(path);
+            }
+        }
+        found
+    }
+
+    fn commands(app: &mut App, site: &Site, ids: &mut Vec<[u8; 16]>) -> Result<(), String> {
+        const USER: &str = "wisp-user";
+        const SECRET: &str = "e2e-test-secret-7"; // a test value, not a real password
+        let root = app.root.clone();
+        let dir = |name: &str| root.join(name);
+        let reached = format!("{HOST}:80");
+        let live = |app: &App| app.live.keys().cloned().collect::<Vec<_>>().join(",");
+        let mock = |speaks| Mock::start(speaks, site.port).map_err(|e| format!("setup: mock proxy: {e}"));
+        let (mut http_id, mut socks_id) = ([0u8; 16], [0u8; 16]);
+
+        let http = mock(Speaks::Http(None))?;
+        check("newprofile with an http proxy saves it without a password, opens the profile, and its page goes through", || {
+            ui(app, &format!("newprofile:px-http\thttp\t127.0.0.1\t{}\t\t", http.port))?;
+            http_id = remember(ids, &dir("px-http"))?;
+            let saved = read(&dir("px-http").join("network"))?;
+            for line in ["kind=http".to_string(), "host=127.0.0.1".into(), format!("port={}", http.port), "user=".into()] {
+                ensure(saved.lines().any(|l| l == line), || format!("the network file has no line {line:?}: {saved:?}"))?;
+            }
+            ensure(!saved.to_lowercase().contains("pass"), || format!("the network file mentions a password: {saved:?}"))?;
+            same("awake profiles", live(app), "px-http")?;
+            same("showing", app.active.as_deref(), Some("px-http"))?;
+            go(app, site, &[&http], "e2e-http")?;
+            let target = format!("connect {reached}");
+            ensure(http.count(&target) >= 1, || format!("the proxy saw {:?}, no {target}", http.seen()))?;
+            same("requests that were not CONNECT", http.count("other"), 0)?;
+            same("proxies on the profile's store", proxies_on(&http_id)?, 1)
+        })?;
+
+        let socks = mock(Speaks::Socks5(Some((USER, SECRET))))?;
+        check("newprofile with a login keeps the password out of the file, in the Keychain, and logs in with it", || {
+            ui(app, &format!("newprofile:px-socks\tsocks5\t127.0.0.1\t{}\t{USER}\t{SECRET}", socks.port))?;
+            let d = dir("px-socks");
+            socks_id = remember(ids, &d)?;
+            let saved = read(&d.join("network"))?;
+            ensure(saved.lines().any(|l| l == format!("user={USER}")), || format!("the network file has no user line: {saved:?}"))?;
+            let holders = files_holding(&d, SECRET);
+            ensure(holders.is_empty(), || format!("the password is in the profile folder, in {holders:?}"))?;
+            ensure(network::has_secret(&d), || "no password is stored for the profile".into())?;
+            ensure(network::load(&d).pass == SECRET, || "network::load does not return the password that was saved".into())?;
+            go(app, site, &[&socks], "e2e-socks")?;
+            ensure(socks.count(&format!("login ok {USER}")) >= 1, || format!("the proxy saw {:?}", socks.seen()))?;
+            ensure(socks.count(&format!("socks {reached}")) >= 1, || format!("the proxy saw {:?}", socks.seen()))?;
+            same("proxies on the profile's store", proxies_on(&socks_id)?, 1)
+        })?;
+
+        check("netset none puts the profile to sleep, and its next page does not touch the old proxy", || {
+            ui(app, "open:px-http")?;
+            let (before, loads) = (http.seen(), hits(site, "e2e-http"));
+            ui(app, "netset:px-http\tnone\t\t\t\t")?;
+            ensure(!dir("px-http").join("network").exists(), || "the network file is still there".into())?;
+            same("showing", app.active.as_deref(), Some("px-http"))?;
+            ensure(app.live.contains_key("px-http"), || "the profile did not wake again".into())?;
+            // Woken, it goes back to its last page. That host exists only inside the mock proxies,
+            // so with the proxy gone the page cannot load: neither the proxy nor the site is asked.
+            settle(2500);
+            same("what the old proxy saw", http.seen(), before)?;
+            same("times the site was asked for the page", hits(site, "e2e-http"), loads)?;
+            same("proxies on the profile's store", proxies_on(&http_id)?, 0)
+        })?;
+
+        let socks2 = mock(Speaks::Socks5(Some((USER, SECRET))))?;
+        check("netset with the keep-password mark keeps the stored password, and the new proxy gets the login", || {
+            ui(app, "open:px-socks")?;
+            let (d, old) = (dir("px-socks"), socks.seen());
+            ui(app, &format!("netset:px-socks\tsocks5\t127.0.0.1\t{}\t{USER}\t\u{1}", socks2.port))?;
+            let saved = read(&d.join("network"))?;
+            ensure(saved.lines().any(|l| l == format!("port={}", socks2.port)), || format!("the network file is {saved:?}"))?;
+            ensure(!saved.contains(SECRET) && !saved.contains('\u{1}'), || "the network file holds the password or the mark".into())?;
+            ensure(network::load(&d).pass == SECRET, || "the stored password was lost or changed".into())?;
+            wait_for(site, "the profile to reload through the new proxy", &[&socks2], || {
+                socks2.count(&format!("login ok {USER}")) >= 1 && socks2.count(&format!("socks {reached}")) >= 1
+            })?;
+            settle(300);
+            same("what the old proxy saw", socks.seen(), old)?;
+            same("proxies on the profile's store", proxies_on(&socks_id)?, 1)
+        })?;
+
+        check("netset none also removes the stored password", || {
+            ui(app, &format!("newprofile:px-gone\tsocks5\t127.0.0.1\t{}\t{USER}\t{SECRET}", socks2.port))?;
+            let d = dir("px-gone");
+            remember(ids, &d)?;
+            ensure(network::has_secret(&d), || "no password was stored to remove".into())?;
+            // A page of the mock's host first: woken without a proxy the profile returns to its
+            // last page, which cannot load there, instead of going to the real home page.
+            go(app, site, &[&socks2], "e2e-gone")?;
+            ui(app, "netset:px-gone\tnone\t\t\t\t")?;
+            ensure(!network::has_secret(&d), || "the password is still stored".into())?;
+            ensure(!d.join("network").exists(), || "the network file is still there".into())?;
+            same("proxy of the profile", network::load(&d), Proxy::default())
+        })?;
+
+        check("newprofile that is refused leaves nothing behind, and the sidebar shows why", || {
+            let listing = || {
+                let mut names: Vec<_> = fs::read_dir(&root).into_iter().flatten().flatten().map(|e| e.file_name()).collect();
+                names.sort();
+                names
+            };
+            let (before, awake) = (listing(), live(app));
+            let port = socks2.port;
+            let refused = [
+                ("port too large", "newprofile:px-bad\thttp\t127.0.0.1\t99999\t\t".to_string(), "port"),
+                ("port zero", "newprofile:px-bad\thttp\t127.0.0.1\t0\t\t".to_string(), "port"),
+                ("no host", "newprofile:px-bad\thttp\t\t8080\t\t".to_string(), "host"),
+                ("host with a path", format!("newprofile:px-bad\tsocks5\tproxy.example/x\t{port}\t{USER}\t{SECRET}"), "host name"),
+                ("unknown kind", format!("newprofile:px-bad\tftp\t127.0.0.1\t{port}\t\t"), "Choose"),
+                ("no name", format!("newprofile:\thttp\t127.0.0.1\t{port}\t\t"), "name"),
+                ("bad name", format!("newprofile:px bad!\thttp\t127.0.0.1\t{port}\t\t"), "Names"),
+                // The name is taken: the profile that has it keeps its proxy and its password.
+                ("name taken", format!("newprofile:px-socks\thttp\t127.0.0.1\t{port}\tother\tother-secret"), "already exists"),
+            ];
+            for (what, msg, expect) in refused {
+                let err = turn(|| app.on_ui(&msg)).err().ok_or_else(|| format!("{what}: was not refused"))?.to_string();
+                ensure(err.contains(expect), || format!("{what}: the error is {err:?}, expected it to mention {expect:?}"))?;
+                turn(|| app.sync(&err)); // what the event loop does with a refusal: the sidebar's fail()
+                // The answer is JSON, which writes a slash as `\/`.
+                let shown = ask(&app.ui, "document.getElementById('err').textContent")?.replace("\\/", "/");
+                ensure(shown.contains(&err), || format!("{what}: the sidebar shows {shown}, not {err:?}"))?;
+                ensure(listing() == before, || format!("{what}: the profile folder changed: {:?}", listing()))?;
+                same(&format!("{what}: awake profiles"), live(app), awake.as_str())?;
+            }
+            turn(|| app.sync(""));
+            let d = dir("px-socks");
+            same("the existing profile's port", network::settings(&d).port, socks2.port)?;
+            ensure(network::load(&d).pass == SECRET, || "the existing profile lost its password".into())
+        })?;
+
+        check("del removes the folder and the stored password", || {
+            let d = dir("px-socks");
+            let id = fs::read(d.join("store_id")).map_err(|e| e.to_string())?;
+            ensure(network::has_secret(&d), || "no password was stored, so this would prove nothing".into())?;
+            settle(300); // a real click comes turns later, once WebKit has let go of the old webview
+            ui(app, "del:px-socks")?;
+            ensure(!d.exists(), || "the profile folder is still there".into())?;
+            // The same store id in a fresh folder: the Keychain has nothing under it any more.
+            fs::create_dir_all(&d).map_err(|e| e.to_string())?;
+            fs::write(d.join("store_id"), id).map_err(|e| e.to_string())?;
+            let (stored, loaded) = (network::has_secret(&d), network::load(&d));
+            drop(fs::remove_dir_all(&d));
+            ensure(!stored, || "the password is still in the Keychain".into())?;
+            ensure(loaded.pass.is_empty(), || "network::load still returns a password".into())
         })
     }
 }
