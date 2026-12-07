@@ -85,6 +85,7 @@ fun SwitcherScreen(hub: Hub, s: HubState, onOpen: (String) -> Unit, onClose: (()
     val awake = s.recent.filter { it in hitSet } // most recently used first, like a tab switcher
     val asleep = hits.filter { it !in s.live }
     val raw = query.trim()
+    val creating = raw.isNotEmpty() && raw !in s.all && validName(raw)
     fun submit() {
         // Go opens a profile whose name matches; a new name makes a profile even when some page's site or title matches it.
         val byName = (awake + asleep).firstOrNull { it.lowercase().contains(q) }
@@ -122,6 +123,7 @@ fun SwitcherScreen(hub: Hub, s: HubState, onOpen: (String) -> Unit, onClose: (()
             shape = RoundedCornerShape(12.dp),
             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
         )
+        if (s.proxy != null && !creating) NetworkRow(hub, s) // a proxy is on for every profile: always say so
         LazyVerticalGrid(
             columns = GridCells.Adaptive(150.dp),
             contentPadding = PaddingValues(12.dp),
@@ -132,12 +134,15 @@ fun SwitcherScreen(hub: Hub, s: HubState, onOpen: (String) -> Unit, onClose: (()
             if (raw.isNotEmpty() && raw !in s.all) {
                 item(span = { GridItemSpan(maxLineSpan) }) {
                     if (validName(raw)) {
-                        Card(onClick = { query = ""; onOpen(raw) }, modifier = Modifier.fillMaxWidth()) {
-                            Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Filled.Add, null)
-                                Spacer(Modifier.width(10.dp))
-                                Text("Create “$raw”", fontWeight = FontWeight.SemiBold)
+                        Column {
+                            Card(onClick = { query = ""; onOpen(raw) }, modifier = Modifier.fillMaxWidth()) {
+                                Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Filled.Add, null)
+                                    Spacer(Modifier.width(10.dp))
+                                    Text("Create “$raw”", fontWeight = FontWeight.SemiBold)
+                                }
                             }
+                            NetworkRow(hub, s)
                         }
                     } else {
                         Text("Names use letters, digits, - and _ only, up to 64 characters.", style = MaterialTheme.typography.bodySmall)
