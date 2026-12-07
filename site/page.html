@@ -39,10 +39,10 @@
   @keyframes tumble { from { transform: rotate3d(1, 1, 0, 0deg) rotate(0deg); } to { transform: rotate3d(1, 1, 0, 360deg) rotate(120deg); } }
 
   /* The robot and its beam */
-  .bot { position: fixed; left: 0; top: 0; width: 92px; z-index: 6; pointer-events: none; will-change: transform; }
+  .bot { position: fixed; left: 0; top: 0; width: 92px; z-index: 6; pointer-events: none; will-change: transform; transform-origin: 50% 8%; }
   .bot svg { pointer-events: auto; cursor: pointer; }
   .bot-inner { position: relative; animation: bob 4.2s ease-in-out infinite; }
-  @keyframes bob { 0%, 100% { transform: translateY(0) rotate(-1.5deg); } 50% { transform: translateY(-9px) rotate(1.5deg); } }
+  @keyframes bob { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-5px); } }
   .bot svg { width: 92px; height: auto; display: block; filter: drop-shadow(0 8px 18px rgba(0,0,0,.55)); overflow: visible; }
   .beam { position: absolute; left: 0; top: 0; width: 600px; height: 400px; transform-origin: 100% 50%; will-change: transform, width, height; background: linear-gradient(to left, rgba(var(--accent-rgb), .32), rgba(var(--accent-rgb), .09) 55%, transparent 94%); clip-path: polygon(100% 45%, 0 0, 0 100%, 100% 55%); mix-blend-mode: screen; }
   .say { position: absolute; right: 100px; top: 8px; white-space: nowrap; font: 12px/1 var(--mono); color: var(--accent); background: rgba(14,12,16,.85); border: 1px solid rgba(var(--accent-rgb), .35); padding: 7px 10px; border-radius: 10px 10px 2px 10px; opacity: var(--so, 1); transition: opacity .3s; }
@@ -619,12 +619,15 @@
   // Floating shards drift at their own depth as you scroll.
   var shards = $$('.shard').map(function (s) { return { el: s, x: +s.dataset.x, y: +s.dataset.y, d: +s.dataset.d }; });
 
-  // The robot hops to whatever you are reading and shines its light on it.
+  // The robot hops to whatever you are reading and shines its light on it. It hangs from its
+  // antenna like a pendulum on springs: it overshoots, sways, and flutters when you scroll fast.
   var bot = $('#bot'), eye = $('#eye'), beam = $('#beam'), say = $('#say');
   var SEL = '.card, .tablewrap, .rel, .faq details, .scene, .pool';
   var small = function () { return innerWidth < 820; };
   var px = innerWidth * .5, py = innerHeight * .5;
-  var rx = innerWidth - 110, ry = 110, tx = rx, ty = ry, aimX = innerWidth * .4, aimY = innerHeight * .5, aimA = 0, cur = null, busy = false;
+  var rx = innerWidth - 110, ry = 110, rvx = 0, rvy = 0, rot = 0, rotv = 0;
+  var tx = rx, ty = ry, aimX = innerWidth * .4, aimY = innerHeight * .5, aimA = 0, aimv = 0, bw = 600, bh = 300;
+  var cur = null, running = false, lastT = 0, nextPick = 0, svel = 0, lastY = scrollY, t0 = performance.now();
 
   function pickTarget() {
     var vh = innerHeight, cx = innerWidth * .5, cy = vh * .46, best = null, bd = 1e9, els = document.querySelectorAll(SEL);
@@ -639,37 +642,51 @@
     return best;
   }
   function place(el) {
-    var r = el.getBoundingClientRect(), vw = innerWidth, vh = innerHeight, bw = small() ? 64 : 92;
+    var r = el.getBoundingClientRect(), vw = innerWidth, vh = innerHeight, w = small() ? 64 : 92;
     var wrapR = vw / 2 + Math.min(1120, vw) / 2 - 22, gutter = Math.min(vw - 52, wrapR + 62);
     var x = (el.closest('.grid, .tablewrap, .faq') || r.right > wrapR - 220) ? gutter : Math.min(r.right + 84, gutter);
     var y = clamp(r.top + Math.min(r.height * .3, 90), 100, vh - 170);
     if (small()) { x = vw - 44; y = vh - 150; }
-    tx = x - bw / 2; ty = y - 30;
+    tx = x - w / 2; ty = y - 30;
     aimX = clamp(r.left + r.width * .5, 10, vw - 10); aimY = clamp(r.top + Math.min(r.height * .4, 170), 90, vh - 20);
   }
-  function frame() {
-    busy = false;
-    var y = scrollY, vh = innerHeight, span = vh + 240;
-    shards.forEach(function (s) {
-      var yy = (((s.y / 100) * vh - y * s.d) % span + span) % span - 120;
-      s.el.style.transform = 'translate3d(' + (s.x / 100 * innerWidth).toFixed(0) + 'px,' + yy.toFixed(0) + 'px,0)';
-    });
-    var t = pickTarget(); if (t) { cur = t; place(t); }
-    var k = reduce ? 1 : .1;
-    rx += (tx - rx) * k; ry += (ty - ry) * k;
-    bot.style.transform = 'translate3d(' + rx.toFixed(1) + 'px,' + ry.toFixed(1) + 'px,0)';
-    var sc = small() ? 64 / 92 : 1, ex = rx + 46 * sc, ey = ry + 41 * sc;
-    var dx = aimX - ex, dy = aimY - ey, len = Math.hypot(dx, dy), want = Math.atan2(-dy, -dx) * 180 / Math.PI;
-    var delta = ((want - aimA + 540) % 360) - 180; aimA += delta * (reduce ? 1 : .16);
-    var w = clamp(len * 1.06, 180, 980), h = clamp(len * .62, 150, 520);
-    beam.style.width = w.toFixed(0) + 'px'; beam.style.height = h.toFixed(0) + 'px';
-    beam.style.transform = 'translate(' + (ex - w).toFixed(1) + 'px,' + (ey - h / 2).toFixed(1) + 'px) rotate(' + aimA.toFixed(2) + 'deg)';
+  function tick(now) {
+    running = false;
+    if (document.hidden) { lastT = 0; return; }
+    var dt = lastT ? Math.min(.034, (now - lastT) / 1000) : .016; lastT = now;
+    var y = scrollY; svel += ((y - lastY) / dt - svel) * Math.min(1, dt * 7); lastY = y;
+    if (now >= nextPick || !cur) { var t = pickTarget(); if (t) cur = t; nextPick = now + 140; }
+    if (cur) place(cur);
+    var s = (now - t0) / 1000, sv = clamp(svel, -3000, 3000), fast = clamp(Math.abs(sv) / 500, 0, 1);
+    // Where it wants to be: its spot, a slow drift, a flutter that grows with scroll speed, and a pull back against the scroll.
+    var gx = tx, gy = ty;
+    if (!reduce) {
+      gx += Math.sin(s * .9) * 9 + Math.sin(s * 1.9) * 4 + Math.sin(s * 7) * 16 * fast;
+      gy += Math.sin(s * 1.2) * 8 + Math.sin(s * 2.3) * 3 - sv * .035 + Math.cos(s * 6) * 8 * fast;
+      gy = clamp(gy, 44, innerHeight - 112);
+      rvx += (74 * (gx - rx) - 8.2 * rvx) * dt; rvy += (74 * (gy - ry) - 8.2 * rvy) * dt;
+      rx += rvx * dt; ry += rvy * dt;
+      var want = clamp(-rvx * .04 + sv * .0045 + Math.sin(s * 5.3) * 9 * fast, -26, 26);
+      rotv += (95 * (want - rot) - 6.5 * rotv) * dt; rot += rotv * dt;
+    } else { rx = gx; ry = gy; rot = 0; }
+    bot.style.transform = 'translate3d(' + rx.toFixed(1) + 'px,' + ry.toFixed(1) + 'px,0) rotate(' + rot.toFixed(2) + 'deg)';
+    // The light comes out of the visor, which swings with the robot; it trails behind with a spring of its own.
+    var sc = small() ? 64 / 92 : 1, rad = rot * Math.PI / 180;
+    var ex = rx + 46 * sc - 32 * sc * Math.sin(rad), ey = ry + 9 * sc + 32 * sc * Math.cos(rad);
+    var dx = aimX - ex, dy = aimY - ey, len = Math.hypot(dx, dy), wantA = Math.atan2(-dy, -dx) * 180 / Math.PI;
+    var delta = ((wantA - aimA + 540) % 360) - 180;
+    if (!reduce) { aimv += (55 * delta - 7 * aimv) * dt; aimA += aimv * dt; } else { aimA += delta; }
+    bw += (clamp(len * 1.06, 180, 980) - bw) * Math.min(1, dt * 6); bh += (clamp(len * .62, 150, 520) - bh) * Math.min(1, dt * 6);
+    beam.style.width = bw.toFixed(0) + 'px'; beam.style.height = bh.toFixed(0) + 'px';
+    beam.style.transform = 'translate(' + (ex - bw).toFixed(1) + 'px,' + (ey - bh / 2).toFixed(1) + 'px) rotate(' + aimA.toFixed(2) + 'deg)';
     eye.style.transform = 'translate(' + (clamp((px - ex) / 180, -1, 1) * 3).toFixed(1) + 'px,' + (clamp((py - ey) / 180, -1, 1) * 2).toFixed(1) + 'px)';
-    if (Math.abs(tx - rx) + Math.abs(ty - ry) > .4 || Math.abs(delta) > .2) { busy = true; requestAnimationFrame(frame); }
+    // Keep going while it moves, and always when it floats (it never sits still); reduced motion stops once it has arrived.
+    if (!reduce || Math.abs(aimA - wantA) > .2) { running = true; requestAnimationFrame(tick); }
   }
-  function kick() { if (!busy) { busy = true; requestAnimationFrame(frame); } }
+  function kick() { if (!running) { running = true; requestAnimationFrame(tick); } }
   addEventListener('scroll', kick, { passive: true }); addEventListener('resize', kick);
   addEventListener('pointermove', function (e) { px = e.clientX; py = e.clientY; kick(); }, { passive: true });
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) kick(); });
   kick();
 
   // A ring that trails the pointer and a dot that does not.
