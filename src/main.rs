@@ -639,9 +639,8 @@ impl App {
         let builder = {
             use wry::WebViewBuilderExtDarwin;
             let (proxy, owner) = (self.proxy.clone(), name.to_string());
-            if net.is_on() {
-                mac::proxy::apply(&store_id(&dir)?, &net).map_err(|e| format!("Proxy: {e}"))?;
-            }
+            // Always, so a profile switched back to no proxy drops the old one.
+            mac::proxy::apply(&store_id(&dir)?, &net).map_err(|e| format!("Proxy: {e}"))?;
             let builder = builder
                 .with_back_forward_navigation_gestures(true)
                 .with_data_store_identifier(store_id(&dir)?)
