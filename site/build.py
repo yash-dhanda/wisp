@@ -10,8 +10,10 @@ Nothing in site/public is committed; deploy that folder.
 """
 import datetime
 import hashlib
+import html
 import json
 import os
+import re
 import pathlib
 import shutil
 import subprocess
@@ -105,23 +107,76 @@ STEPS = {
 }
 
 
+ICONS = {"macos": "i-laptop", "windows": "i-windows", "android": "i-android", "ios": "i-phone"}
+
+
 def card(pid, title, req, entry):
-    """HTML for one platform. `entry` is a dict with file, version, size, sha, date or None."""
+    """HTML for one platform. `entry` is a dict with file, version, size, sha256, date or None."""
     if entry:
-        btn = f'<a class="btn" href="/downloads/{entry["file"]}" download>Download</a>'
+        btn = f'<a class="btn" href="/downloads/{entry["file"]}" download><svg class="ic" aria-hidden="true"><use href="#i-down"/></svg>Download</a>'
         meta = f'<span class="meta">Version {entry["version"]} &middot; {entry["size"]} &middot; {entry["date"]}</span>'
         sha = f'<p class="hash">SHA-256 {entry["sha256"]}</p>'
     else:
         btn = '<span class="btn off">Not published yet</span>'
         meta = '<span class="meta">The build exists in the repository but has no public file yet.</span>'
         sha = ""
-    return f"""    <article class="card" id="card-{pid}">
-      <h2>{title}</h2>
-      <p class="req">{req}</p>
-      <div class="row">{btn}{meta}</div>
-      {sha}
-      <details><summary>How to install</summary>{STEPS[pid]}</details>
-    </article>"""
+    return f"""        <article class="card dl rv tilt" id="card-{pid}">
+          <h3><svg class="ic" aria-hidden="true"><use href="#{ICONS[pid]}"/></svg>{title}</h3>
+          <p class="req">{req}</p>
+          <div class="row2">{btn}{meta}</div>
+          {sha}
+          <details><summary>How to install</summary>{STEPS[pid]}</details>
+        </article>"""
+
+
+def inline(text):
+    """Escape, then turn **bold** and `code` into HTML."""
+    text = html.escape(text, quote=False)
+    text = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", text)
+    return re.sub(r"`(.+?)`", r"<code>\1</code>", text)
+
+
+# Release-note lines that only make sense inside the private repository.
+SKIP = ("private", "github", "hostel", "signed in")
+
+
+def notes_html(body):
+    lines = [l.rstrip() for l in body.splitlines()]
+    out, bullets = [], []
+
+    def flush():
+        if bullets:
+            out.append("<ul>" + "".join(f"<li>{inline(b)}</li>" for b in bullets) + "</ul>")
+            bullets.clear()
+
+    for line in lines[:40]:
+        low = line.lower()
+        if not line.strip() or any(k in low for k in SKIP) or re.match(r"^\s*\d+\.\s", line) or line.strip() in ("Install", "**Install**"):
+            flush()
+            continue
+        if line.lstrip().startswith(("- ", "* ")):
+            bullets.append(line.lstrip()[2:])
+        else:
+            flush()
+            out.append(f"<p>{inline(line.strip())}</p>")
+    flush()
+    return "".join(out[:14])
+
+
+def changelog(mac_version, mac_date):
+    entries = [(mac_date, f"wisp {mac_version} for Mac", notes_html(
+        "The first Mac build you can download here.\n"
+        "- The Mac look: traffic lights in the sidebar, light or dark following System Settings.\n"
+        "- A real menu bar: Cmd+C, V, X, A and Z work in pages, and Cmd+Q and Cmd+W save every profile's page.\n"
+        "- Pinned profiles, lite mode, ad and tracker blocking, and a memory floor that keeps your Mac out of swap.\n"
+        "- Two-finger swipe for back and forward."))]
+    rows = json.loads(run(gh(), "release", "list", "--repo", REPO, "--limit", "30", "--json", "tagName,publishedAt,name"))
+    for r in sorted(rows, key=lambda r: r["publishedAt"], reverse=True):
+        body = run(gh(), "release", "view", r["tagName"], "--repo", REPO, "--json", "body", "--jq", ".body")
+        entries.append((r["publishedAt"][:10], r["name"], notes_html(body)))
+    entries.sort(key=lambda e: e[0], reverse=True)
+    return "\n".join(
+        f'      <div class="rel rv"><h3>{html.escape(name)} <time>{date}</time></h3>{notes}</div>' for date, name, notes in entries)
 
 
 def main():
@@ -162,7 +217,9 @@ def main():
         card("ios", "iPhone", "iOS 17 or newer, sideloaded", releases.get("ios")),
     ])
     built = "Built " + datetime.date.today().isoformat() + " from " + run("git", "rev-parse", "--short", "HEAD") + "."
-    page = (SITE / "page.html").read_text().replace("{{CARDS}}", cards).replace("{{BUILT}}", built)
+    page = (SITE / "page.html").read_text()
+    page = page.replace("{{CARDS}}", cards).replace("{{BUILT}}", built).replace("{{VERSION}}", cargo_version())
+    page = page.replace("{{CHANGELOG}}", changelog(releases["macos"]["version"], releases["macos"]["date"]))
     (OUT / "index.html").write_text(page)
     (OUT / "releases.json").write_text(json.dumps(releases, indent=2) + "\n")
     shutil.copy(SITE / "_headers", OUT / "_headers")
