@@ -1,0 +1,7 @@
+{
+  // Static site for browser.yashnas.xyz: the folder site/build.py writes. Deploy with `wrangler deploy`.
+  "name": "wisp-site",
+  "compatibility_date": "2026-12-01",
+  "assets": { "directory": "./site/public" },
+  "routes": [{ "pattern": "browser.yashnas.xyz", "custom_domain": true }]
+}

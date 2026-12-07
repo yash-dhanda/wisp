@@ -1,0 +1,17 @@
+/*
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: no-referrer
+  X-Frame-Options: DENY
+
+/downloads/*
+  Content-Disposition: attachment
+  Cache-Control: public, max-age=300
+
+/*.apk
+  Content-Type: application/vnd.android.package-archive
+
+/*.ipa
+  Content-Type: application/octet-stream
+
+/releases.json
+  Cache-Control: public, max-age=60
