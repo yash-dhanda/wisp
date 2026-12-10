@@ -185,6 +185,7 @@ private fun Suggestions(marks: List<Bookmark>, past: List<Bookmark>, onOpen: (St
 @Composable
 private fun Menu(hub: Hub, s: HubState, onFind: () -> Unit, onBattery: () -> Unit, onShare: () -> Unit, onElsewhere: () -> Unit, onDownloads: () -> Unit) {
     var open by remember { mutableStateOf(false) }
+    var proxyOpen by remember { mutableStateOf(false) }
     val active = s.active
     Box {
         IconButton(onClick = { open = true }) { Icon(Icons.Filled.MoreVert, "Menu") }
@@ -208,11 +209,13 @@ private fun Menu(hub: Hub, s: HubState, onFind: () -> Unit, onBattery: () -> Uni
             item("Downloads", enabled = true) { onDownloads() }()
             item(if (s.google) "Search with DuckDuckGo" else "Search with Google", enabled = true) { hub.setGoogle(!s.google) }()
             item("Keep running with screen off", enabled = true) { onBattery() }()
+            item(s.proxy?.let { "Proxy for all profiles: $it" } ?: "Proxy for all profiles", enabled = true) { proxyOpen = true }()
             item("Keep ${s.floorMb} MB free (tap for more)", enabled = true) {
                 // Steps 400 MB up to 3600 MB, then back to the default: more free RAM means fewer profiles awake.
                 hub.setFloorMb(if (s.floorMb + 400 <= 3600) s.floorMb + 400 else null)
             }()
         }
+        if (proxyOpen) ProxyDialog(hub) { proxyOpen = false }
     }
 }
 

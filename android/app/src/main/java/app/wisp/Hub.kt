@@ -17,6 +17,7 @@ import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.widget.FrameLayout
+import androidx.core.content.ContextCompat
 import androidx.core.view.drawToBitmap
 import androidx.webkit.Profile
 import androidx.webkit.ProfileStore
@@ -25,6 +26,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
 private const val HISTORY_MAX = 200
+/** Proxy logins given in one go (until a page finishes): a wrong login makes the proxy ask again and again, so stop. */
+private const val LOGIN_TRIES_MAX = 30
 
 /** The activity's side of things the Hub cannot do alone. */
 interface HubHost {
@@ -65,6 +68,8 @@ data class HubState(
     val message: String? = null,
     val snapshots: Long = 0,
     val supported: Boolean = true,
+    /** The proxy every profile uses, like "socks5 host:1080", or null for none. */
+    val proxy: String? = null,
 )
 
 /**
@@ -93,6 +98,18 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
     // Asleep profiles' addresses, kept in memory: reading a file per profile on every state change is too slow.
     private val lastUrls = HashMap<String, String>().also { m -> profiles.names().forEach { n -> profiles.lastUrl(n)?.let { m[n] = it } } }
     private val bookmarks = profiles.bookmarks().toMutableList()
+    // Proxy: one for every profile, as WebView has one setting for the whole app. See ProxyNet.
+    private val proxyStore = ProxyStore(app)
+    private var proxy = proxyStore.load()
+    private var proxyWait = false // handed to WebView, not yet confirmed: no page loads until it is
+    private var proxyFailed = false // set but WebView could not take it: no page loads, rather than loading unproxied
+    private var proxyGen = 0
+    private var loginTries = 0
+    private val proxyTimeout = Runnable {
+        proxyWait = false; proxyFailed = true
+        message = "WebView did not confirm the proxy, so wisp is not loading pages. Save the proxy again in Proxy settings, or choose None."
+        publish()
+    }
     private val _state = MutableStateFlow(HubState())
     val state: StateFlow<HubState> = _state
     var host: HubHost? = null
@@ -100,7 +117,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
     /** Awake right now. The state is published a moment later, so the keeper asks here. */
     fun awake(): Int = live.size
 
-    init { measure(); publish() }
+    init { measure(); if (proxy.kind != ProxyKind.None) applyProxy(); publish() }
 
     /** Pages show popups (selects, alerts) through their context: point it at the activity while there is one. */
     fun attachActivity(a: Activity) { context.baseContext = a }
@@ -133,6 +150,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
 
     private fun wake(name: String, first: String? = null) {
         if (live.containsKey(name)) return
+        check(!proxyFailed && !proxyWait) { "the proxy is not ready, so no page loads. See Proxy settings." }
         profiles.create(name)
         val page = Engine.create(context, name, profiles.engineId(name), rules, name in lite, this)
         live[name] = Live(page, 0, profiles.history(name).toMutableList())
@@ -385,7 +403,8 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
 
     /** Wake the profiles that were awake last time, a few at a time, while RAM allows. Once per process. */
     fun restore() {
-        if (restored || !Engine.supported()) return
+        if (restored || !Engine.supported() || proxyFailed) return
+        if (proxyWait) { main.postDelayed({ restore() }, 50); return } // the saved proxy must be in place before any page loads
         restored = true
         runCatching {
             val keep = profiles.names().mapNotNull { profiles.existingEngineId(it) }.toSet() + Profile.DEFAULT_PROFILE_NAME
@@ -439,6 +458,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
         l?.loading = loading
         // A reload or a step back sends no new title: the end of the load counts as the visit too.
         if (l != null && !loading) visited(profile, l, l.page.view.title.orEmpty())
+        if (!loading) loginTries = 0
         publish()
     }
 
@@ -501,6 +521,70 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
 
     fun dismissMessage() { message = null; publish() }
 
+    // ---- proxy ----
+
+    override fun proxyLogin(host: String?, pageHost: String?): Pair<String, String>? {
+        val p = proxy
+        if (p.user.isEmpty() || !sameProxyHost(host, p)) return null
+        if (pageHost != null && sameProxyHost(pageHost, p)) return null // could be that site's own login: never hand it the proxy's
+        if (++loginTries > LOGIN_TRIES_MAX) {
+            loginTries = 0
+            message = "The proxy did not accept the login. Check the user name and password in Proxy settings."
+            publish()
+            return null
+        }
+        return p.user to p.pass
+    }
+
+    /** The saved proxy, without its password. */
+    fun proxySpec(): ProxySpec = proxy.copy(pass = "")
+    fun proxyHasPass(): Boolean = proxy.pass.isNotEmpty()
+
+    /** `spec` with the saved password filled in, when the password was left empty for the same user name. */
+    fun withSavedPass(spec: ProxySpec): ProxySpec =
+        if (spec.pass.isEmpty() && spec.user.isNotEmpty() && spec.user == proxy.user) spec.copy(pass = proxy.pass) else spec
+
+    /** Save `spec` as the proxy for every profile and hand it to WebView. Returns why it could not be saved, or null. */
+    fun setProxy(spec: ProxySpec): String? {
+        val next = withSavedPass(spec)
+        proxyProblem(next)?.let { return it }
+        if (next.kind != ProxyKind.None && !ProxyNet.supported()) return "This phone's Android System WebView cannot use a proxy. Update it from the Play Store."
+        runCatching { proxyStore.save(next) }.onFailure { return "Could not save the proxy: ${it.message}" }
+        proxy = next
+        loginTries = 0
+        applyProxy(
+            if (next.kind == ProxyKind.None) "Proxy off. Pages loaded from now on go direct."
+            else "Proxy on: ${proxyLabel(next)}, for every profile. Pages loaded from now on use it; a page already open may keep its old connection until it is reloaded.",
+        )
+        publish()
+        return null
+    }
+
+    /** Hand the saved proxy to WebView, or take it away for None. `told` is shown once WebView has confirmed it. */
+    private fun applyProxy(told: String? = null) {
+        val spec = proxy
+        val gen = ++proxyGen
+        main.removeCallbacks(proxyTimeout)
+        if (!ProxyNet.supported()) {
+            proxyWait = false
+            proxyFailed = spec.kind != ProxyKind.None
+            if (proxyFailed) message = "This phone's Android System WebView cannot use a proxy, so wisp is not loading pages. Update it from the Play Store, or choose Proxy: None."
+            return
+        }
+        proxyWait = true
+        proxyFailed = false
+        main.postDelayed(proxyTimeout, 5000)
+        ProxyNet.install(spec, ContextCompat.getMainExecutor(app)) { err ->
+            if (gen == proxyGen) {
+                main.removeCallbacks(proxyTimeout)
+                proxyWait = false
+                proxyFailed = err != null
+                message = if (err != null) "The proxy could not be applied, so wisp is not loading pages: $err" else told ?: message
+                publish()
+            }
+        }
+    }
+
     fun setFloorMb(mb: Long?) { profiles.setSetting("floor_mb", mb); evict(); publish() }
 
     // ---- state for the UI ----
@@ -529,6 +613,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
             message = message,
             snapshots = snapshots,
             supported = Engine.supported(),
+            proxy = proxyLabel(proxy),
         )
     }
 }

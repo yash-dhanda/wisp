@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.view.View
+import android.webkit.HttpAuthHandler
 import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.SslErrorHandler
@@ -46,6 +47,11 @@ interface PageEvents {
     fun onPermission(profile: String, request: PermissionRequest)
     fun onFullscreen(profile: String, view: View?, callback: WebChromeClient.CustomViewCallback?)
     fun onDownload(profile: String, url: String, userAgent: String, contentDisposition: String, mimeType: String)
+    /**
+     * The proxy's login for a request WebView says `host` wants a login from, or null (cancel it). `pageHost` is the host
+     * of the page: a login is never given to a request that could be that page's own site.
+     */
+    fun proxyLogin(host: String?, pageHost: String?): Pair<String, String>?
 }
 
 /** One profile's page. `url` and `lite` are read by the request filter on WebView's own thread. */
@@ -120,6 +126,13 @@ object Engine {
                 handler.cancel()
                 val host = hostOf(error.url.orEmpty()) ?: return
                 if (host == hostOf(page.url)) guarded("onBadCertificate") { events.onBadCertificate(profile, host) }
+            }
+
+            // A proxy that wants a login (407) lands here with the proxy as `host`. Only that is answered, never a site's;
+            // anything else is cancelled, which is WebView's default.
+            override fun onReceivedHttpAuthRequest(v: WebView, handler: HttpAuthHandler, host: String?, realm: String?) {
+                val login = runCatching { events.proxyLogin(host, hostOf(page.url)) }.getOrNull()
+                if (login == null) handler.cancel() else handler.proceed(login.first, login.second)
             }
 
             // The page's engine died (crash or Android freeing memory): never let it take the app down.
