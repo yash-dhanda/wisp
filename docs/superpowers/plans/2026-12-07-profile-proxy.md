@@ -57,7 +57,7 @@ calls `network::load` in `load()` and `mac::proxy::apply(id, &proxy)` on macOS.
 | Mac | Yes: `WKWebsiteDataStore.proxyConfigurations` (macOS 14), HTTP CONNECT or SOCKS5 | Yes, `nw_proxy_config_set_username_and_password` |
 | iPhone | Yes, same API (iOS 17) | Yes |
 | Windows | Yes, but only per WebView2 environment: wisp shares one, so a proxied profile gets its own environment folder with `--proxy-server` | HTTP: yes (`BasicAuthenticationRequested`); SOCKS5: no |
-| Android | No: `ProxyController` is app-wide, and has no login | No |
+| Android | Yes, through a loopback forwarder inside the app (app-wide `ProxyController` points at it; it routes by profile). Untested | HTTP and SOCKS5 |
 | Linux | Yes via WebKitGTK network proxy settings | No (wry has no credentials field) |
 
 Mac and iPhone caveats: HTTP CONNECT carries TCP only; set the proxy on a fresh store before the

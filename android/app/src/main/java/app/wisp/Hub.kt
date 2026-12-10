@@ -22,12 +22,11 @@ import androidx.core.view.drawToBitmap
 import androidx.webkit.Profile
 import androidx.webkit.ProfileStore
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
 private const val HISTORY_MAX = 200
-/** Proxy logins given in one go (until a page finishes): a wrong login makes the proxy ask again and again, so stop. */
-private const val LOGIN_TRIES_MAX = 30
 
 /** The activity's side of things the Hub cannot do alone. */
 interface HubHost {
@@ -68,8 +67,8 @@ data class HubState(
     val message: String? = null,
     val snapshots: Long = 0,
     val supported: Boolean = true,
-    /** The proxy every profile uses, like "socks5 host:1080", or null for none. */
-    val proxy: String? = null,
+    /** Per profile that has a proxy: like "socks5 host:1080". */
+    val proxies: Map<String, String> = emptyMap(),
 )
 
 /**
@@ -98,16 +97,20 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
     // Asleep profiles' addresses, kept in memory: reading a file per profile on every state change is too slow.
     private val lastUrls = HashMap<String, String>().also { m -> profiles.names().forEach { n -> profiles.lastUrl(n)?.let { m[n] = it } } }
     private val bookmarks = profiles.bookmarks().toMutableList()
-    // Proxy: one for every profile, as WebView has one setting for the whole app. See ProxyNet.
+    // Proxy per profile: WebView has one app-wide setting, so it points at wisp's loopback Forwarder, which routes by profile.
     private val proxyStore = ProxyStore(app)
-    private var proxy = proxyStore.load()
+    private val proxies = ConcurrentHashMap<String, ProxySpec>().also { m ->
+        profiles.names().forEach { n -> proxyStore.load(n).takeIf { it.kind != ProxyKind.None }?.let { m[n] = it } }
+    }
+    private var forwarder: Forwarder? = null
+    private var overrideOn = false // WebView has been told to use the forwarder
+    private var loginAnswered = false // WebView has answered a forwarder login this run
     private var proxyWait = false // handed to WebView, not yet confirmed: no page loads until it is
-    private var proxyFailed = false // set but WebView could not take it: no page loads, rather than loading unproxied
+    private var proxyFailed = false // set but could not be applied: no page loads, rather than loading unproxied
     private var proxyGen = 0
-    private var loginTries = 0
     private val proxyTimeout = Runnable {
         proxyWait = false; proxyFailed = true
-        message = "WebView did not confirm the proxy, so wisp is not loading pages. Save the proxy again in Proxy settings, or choose None."
+        message = "WebView did not confirm the proxy, so wisp is not loading pages. Save a profile's proxy again, or set it to None."
         publish()
     }
     private val _state = MutableStateFlow(HubState())
@@ -117,7 +120,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
     /** Awake right now. The state is published a moment later, so the keeper asks here. */
     fun awake(): Int = live.size
 
-    init { measure(); if (proxy.kind != ProxyKind.None) applyProxy(); publish() }
+    init { measure(); if (needsOverride(proxies.values)) applyOverride(); publish() }
 
     /** Pages show popups (selects, alerts) through their context: point it at the activity while there is one. */
     fun attachActivity(a: Activity) { context.baseContext = a }
@@ -128,6 +131,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
     // ---- opening, switching, sleeping ----
 
     fun open(name: String) {
+        if (proxyWait) { main.postDelayed({ open(name) }, 50); return } // the proxy setting is being confirmed (at most 5 s)
         if (!Engine.supported()) {
             message = "Update Android System WebView from the Play Store: this one cannot keep profiles apart."
             return publish()
@@ -150,7 +154,12 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
 
     private fun wake(name: String, first: String? = null) {
         if (live.containsKey(name)) return
-        check(!proxyFailed && !proxyWait) { "the proxy is not ready, so no page loads. See Proxy settings." }
+        check(!proxyFailed && !proxyWait) { "the proxy is not ready, so no page loads. See the profile's Network settings." }
+        if (overrideOn && forwarder?.isUp() != true) { // fail closed: with the override on, no forwarder means no page, never a direct one
+            applyOverride()
+            throw IllegalStateException("wisp's proxy helper stopped, so no page loads. It is restarting: try again in a moment.")
+        }
+        if (name in proxies && !overrideOn) throw IllegalStateException("the proxy is not in place, so this profile loads nothing.")
         profiles.create(name)
         val page = Engine.create(context, name, profiles.engineId(name), rules, name in lite, this)
         live[name] = Live(page, 0, profiles.history(name).toMutableList())
@@ -204,6 +213,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
         if (previous == name) previous = null
         pinned.remove(name); lite.remove(name); lastUrls.remove(name)
         profiles.delete(name)
+        forgetProxy(name)
         // WebView may still hold the profile for a moment after its last page is destroyed: retry once later.
         if (runCatching { ProfileStore.getInstance().deleteProfile(id) }.isFailure) {
             main.postDelayed({ runCatching { ProfileStore.getInstance().deleteProfile(id) } }, 2000)
@@ -228,6 +238,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
             message = "Could not rename $old." // set after open(), which clears the message
             publish(); return false
         }
+        proxies.remove(old)?.let { proxies[new] = it; proxyStore.rename(old, new) }
         for (set in listOf(pinned, lite)) if (set.remove(old)) set.add(new)
         if (previous == old) previous = new
         lastUrls.remove(old)?.let { lastUrls[new] = it }
@@ -458,7 +469,6 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
         l?.loading = loading
         // A reload or a step back sends no new title: the end of the load counts as the visit too.
         if (l != null && !loading) visited(profile, l, l.page.view.title.orEmpty())
-        if (!loading) loginTries = 0
         publish()
     }
 
@@ -523,63 +533,113 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
 
     // ---- proxy ----
 
-    override fun proxyLogin(host: String?, pageHost: String?): Pair<String, String>? {
-        val p = proxy
-        if (p.user.isEmpty() || !sameProxyHost(host, p)) return null
-        if (pageHost != null && sameProxyHost(pageHost, p)) return null // could be that site's own login: never hand it the proxy's
-        if (++loginTries > LOGIN_TRIES_MAX) {
-            loginTries = 0
-            message = "The proxy did not accept the login. Check the user name and password in Proxy settings."
-            publish()
-            return null
-        }
-        return p.user to p.pass
+    /** The forwarder's answer for a profile: never direct for an unknown profile or unusable settings. Runs on forwarder threads. */
+    private fun routeOf(id: String): Route = chooseRoute(profiles.exists(id), proxies[id])
+
+    private fun reportProxy(profile: String, text: String) = main.post {
+        val m = "$profile: $text"
+        if (message != m) { message = m; publish() }
     }
 
-    /** The saved proxy, without its password. */
-    fun proxySpec(): ProxySpec = proxy.copy(pass = "")
-    fun proxyHasPass(): Boolean = proxy.pass.isNotEmpty()
+    /** WebView asks for a login: only the forwarder's 407 gets one (profile id and the per-run token), never a site. */
+    override fun proxyLogin(profile: String, host: String?, pageHost: String?): Pair<String, String>? {
+        val f = forwarder ?: return null
+        if (!overrideOn || !f.isUp() || !isForwarderHost(host, f.port) || isLoopbackHost(pageHost)) return null
+        loginAnswered = true
+        return profile to f.token
+    }
+
+    override fun onLoadError(profile: String, description: String) {
+        if (profile !in proxies && !overrideOn) return
+        proxyErrorAdvice(description, loginAnswered)?.let { message = "$profile: $it"; publish() }
+    }
+
+    /** The saved proxy for a profile, without its password. */
+    fun proxyOf(name: String): ProxySpec = (proxies[name] ?: ProxySpec()).copy(pass = "")
+    fun proxyHasPass(name: String): Boolean = proxies[name]?.pass?.isNotEmpty() == true
 
     /** `spec` with the saved password filled in, when the password was left empty for the same user name. */
-    fun withSavedPass(spec: ProxySpec): ProxySpec =
-        if (spec.pass.isEmpty() && spec.user.isNotEmpty() && spec.user == proxy.user) spec.copy(pass = proxy.pass) else spec
+    fun withSavedPass(name: String, spec: ProxySpec): ProxySpec {
+        val old = proxies[name]
+        return if (old != null && spec.pass.isEmpty() && spec.user.isNotEmpty() && spec.user == old.user) spec.copy(pass = old.pass) else spec
+    }
 
-    /** Save `spec` as the proxy for every profile and hand it to WebView. Returns why it could not be saved, or null. */
-    fun setProxy(spec: ProxySpec): String? {
-        val next = withSavedPass(spec)
+    /** Make a profile with this proxy and open it. */
+    fun createWith(name: String, spec: ProxySpec) {
+        if (!validName(name)) { message = "Names use letters, digits, - and _ only."; return publish() }
+        if (!profiles.exists(name) && spec.kind != ProxyKind.None) {
+            profiles.create(name)
+            val err = setProxy(name, spec)
+            if (err != null) { profiles.delete(name); message = err; return publish() }
+        }
+        open(name)
+    }
+
+    /** Save `spec` as profile `name`'s proxy. An awake profile is put to sleep and woken again once WebView is set up. Returns why not, or null. */
+    fun setProxy(name: String, spec: ProxySpec): String? {
+        if (!profiles.exists(name)) return "No profile named $name."
+        val next = withSavedPass(name, spec)
         proxyProblem(next)?.let { return it }
         if (next.kind != ProxyKind.None && !ProxyNet.supported()) return "This phone's Android System WebView cannot use a proxy. Update it from the Play Store."
-        runCatching { proxyStore.save(next) }.onFailure { return "Could not save the proxy: ${it.message}" }
-        proxy = next
-        loginTries = 0
-        applyProxy(
-            if (next.kind == ProxyKind.None) "Proxy off. Pages loaded from now on go direct."
-            else "Proxy on: ${proxyLabel(next)}, for every profile. Pages loaded from now on use it; a page already open may keep its old connection until it is reloaded.",
-        )
+        runCatching { proxyStore.save(name, next) }.onFailure { return "Could not save the proxy: ${it.message}" }
+        val wasAwake = live.containsKey(name)
+        val wasActive = active == name
+        if (wasAwake) sleep(name) // its open connections must not outlive the old setting
+        if (next.kind == ProxyKind.None) proxies.remove(name) else proxies[name] = next
+        applyOverride {
+            if (wasActive) open(name) else if (wasAwake) { guarded("wake after proxy") { wake(name) }; publish() }
+        }
         publish()
         return null
     }
 
-    /** Hand the saved proxy to WebView, or take it away for None. `told` is shown once WebView has confirmed it. */
-    private fun applyProxy(told: String? = null) {
-        val spec = proxy
+    private fun forgetProxy(name: String) {
+        if (proxies.remove(name) == null) return
+        runCatching { proxyStore.forget(name) }
+        applyOverride()
+    }
+
+    private fun startForwarder(): Int {
+        forwarder?.takeIf { it.isUp() }?.let { return it.port }
+        val f = Forwarder(::routeOf, ::reportProxy)
+        val port = f.start()
+        forwarder = f
+        return port
+    }
+
+    /**
+     * Point WebView at the forwarder while any profile has a proxy, or take the override away when none does.
+     * No page loads (see wake) until WebView has confirmed it. `then` runs once it has.
+     */
+    private fun applyOverride(then: () -> Unit = {}) {
         val gen = ++proxyGen
         main.removeCallbacks(proxyTimeout)
-        if (!ProxyNet.supported()) {
-            proxyWait = false
-            proxyFailed = spec.kind != ProxyKind.None
-            if (proxyFailed) message = "This phone's Android System WebView cannot use a proxy, so wisp is not loading pages. Update it from the Play Store, or choose Proxy: None."
-            return
+        val need = needsOverride(proxies.values)
+        if (!need && !overrideOn) { proxyWait = false; proxyFailed = false; then(); return }
+        var port: Int? = null
+        if (need) {
+            if (!ProxyNet.supported()) {
+                proxyWait = false; proxyFailed = true
+                message = "This phone's Android System WebView cannot use a proxy, so wisp is not loading pages. Update it from the Play Store, or set the proxies to None."
+                return
+            }
+            port = runCatching { startForwarder() }.getOrNull()
+            if (port == null) {
+                proxyWait = false; proxyFailed = true
+                message = "wisp's local proxy helper could not start, so wisp is not loading pages. Restart wisp, or set the proxies to None."
+                return
+            }
         }
         proxyWait = true
         proxyFailed = false
         main.postDelayed(proxyTimeout, 5000)
-        ProxyNet.install(spec, ContextCompat.getMainExecutor(app)) { err ->
+        ProxyNet.install(port, ContextCompat.getMainExecutor(app)) { err ->
             if (gen == proxyGen) {
                 main.removeCallbacks(proxyTimeout)
                 proxyWait = false
                 proxyFailed = err != null
-                message = if (err != null) "The proxy could not be applied, so wisp is not loading pages: $err" else told ?: message
+                if (err == null) overrideOn = port != null
+                if (err != null) message = "The proxy could not be applied, so wisp is not loading pages: $err" else then()
                 publish()
             }
         }
@@ -613,7 +673,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
             message = message,
             snapshots = snapshots,
             supported = Engine.supported(),
-            proxy = proxyLabel(proxy),
+            proxies = proxies.mapNotNull { (n, sp) -> proxyLabel(sp)?.let { n to it } }.toMap(),
         )
     }
 }

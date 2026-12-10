@@ -49,40 +49,61 @@ internal object Vault {
         c.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, raw, 1, n))
         String(c.doFinal(raw, 1 + n, raw.size - 1 - n), Charsets.UTF_8)
     }.getOrNull()
-
-    /** Drop the key, so no password means no key. */
-    fun forget() { runCatching { store().deleteEntry(ALIAS) } }
 }
 
 /**
- * The proxy on disk: host, port and user name in the app's private preferences (backup is off), the password only
- * as [Vault] ciphertext in the same file. Never logs a value.
+ * Each profile's proxy on disk: host, port and user name in the app's private preferences (backup is off), the password only
+ * as [Vault] ciphertext in the same file. Keys are "p.<profile>.<field>"; profile names are letters, digits, - and _.
+ * Never logs a value.
  */
 class ProxyStore(context: Context) {
     private val prefs = context.getSharedPreferences("proxy", Context.MODE_PRIVATE)
+    private val fields = listOf("kind", "host", "port", "user", "pass")
+
+    init { // the earlier one-proxy-for-all setting never shipped: drop its keys
+        if (prefs.contains("kind")) prefs.edit().clear().apply()
+    }
 
     /** Never throws: a password that cannot be read back comes out empty, and the proxy's login will then fail visibly. */
-    fun load(): ProxySpec {
-        val kind = ProxyKind.values().firstOrNull { it.label == prefs.getString("kind", null) } ?: return ProxySpec()
+    fun load(name: String): ProxySpec {
+        val kind = ProxyKind.values().firstOrNull { it.label == prefs.getString("p.$name.kind", null) } ?: return ProxySpec()
         if (kind == ProxyKind.None) return ProxySpec()
-        val sealed = prefs.getString("pass", null).orEmpty()
+        val sealed = prefs.getString("p.$name.pass", null).orEmpty()
         return ProxySpec(
             kind,
-            prefs.getString("host", null).orEmpty(),
-            prefs.getInt("port", 0),
-            prefs.getString("user", null).orEmpty(),
+            prefs.getString("p.$name.host", null).orEmpty(),
+            prefs.getInt("p.$name.port", 0),
+            prefs.getString("p.$name.user", null).orEmpty(),
             if (sealed.isEmpty()) "" else Vault.unseal(sealed).orEmpty(),
         )
     }
 
     /** Throws when the password cannot be sealed or the file cannot be written; then nothing has changed. */
-    fun save(spec: ProxySpec) {
-        val edit = prefs.edit().clear()
+    fun save(name: String, spec: ProxySpec) {
+        require(validName(name))
+        val edit = prefs.edit()
+        fields.forEach { edit.remove("p.$name.$it") }
         if (spec.kind != ProxyKind.None) {
-            edit.putString("kind", spec.kind.label).putString("host", spec.host).putInt("port", spec.port).putString("user", spec.user)
-            if (spec.pass.isNotEmpty()) edit.putString("pass", Vault.seal(spec.pass))
+            edit.putString("p.$name.kind", spec.kind.label).putString("p.$name.host", spec.host)
+                .putInt("p.$name.port", spec.port).putString("p.$name.user", spec.user)
+            if (spec.pass.isNotEmpty()) edit.putString("p.$name.pass", Vault.seal(spec.pass))
         }
         if (!edit.commit()) throw IOException("could not write the proxy settings")
-        if (spec.pass.isEmpty()) Vault.forget()
     }
+
+    fun forget(name: String) { save(name, ProxySpec()) }
+
+    /** Move a profile's entry to its new name; the sealed password moves as it is. */
+    fun rename(old: String, new: String) {
+        val edit = prefs.edit()
+        for (f in fields) {
+            val v = prefs.all["p.$old.$f"]
+            edit.remove("p.$old.$f").remove("p.$new.$f")
+            when (v) { is String -> edit.putString("p.$new.$f", v); is Int -> edit.putInt("p.$new.$f", v) }
+        }
+        edit.commit()
+    }
+
+    /** Every profile that has a proxy saved. */
+    fun names(): List<String> = prefs.all.keys.filter { it.startsWith("p.") && it.endsWith(".kind") }.map { it.removePrefix("p.").removeSuffix(".kind") }
 }

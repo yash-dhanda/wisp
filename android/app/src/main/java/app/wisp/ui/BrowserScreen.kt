@@ -209,13 +209,13 @@ private fun Menu(hub: Hub, s: HubState, onFind: () -> Unit, onBattery: () -> Uni
             item("Downloads", enabled = true) { onDownloads() }()
             item(if (s.google) "Search with DuckDuckGo" else "Search with Google", enabled = true) { hub.setGoogle(!s.google) }()
             item("Keep running with screen off", enabled = true) { onBattery() }()
-            item(s.proxy?.let { "Proxy for all profiles: $it" } ?: "Proxy for all profiles", enabled = true) { proxyOpen = true }()
+            if (active != null) item(s.proxies[active]?.let { "Proxy: $it" } ?: "Proxy for this profile") { proxyOpen = true }()
             item("Keep ${s.floorMb} MB free (tap for more)", enabled = true) {
                 // Steps 400 MB up to 3600 MB, then back to the default: more free RAM means fewer profiles awake.
                 hub.setFloorMb(if (s.floorMb + 400 <= 3600) s.floorMb + 400 else null)
             }()
         }
-        if (proxyOpen) ProxyDialog(hub) { proxyOpen = false }
+        if (proxyOpen && active != null) ProxyDialog(hub, active, hub.proxyOf(active), { hub.setProxy(active, it) }) { proxyOpen = false }
     }
 }
 

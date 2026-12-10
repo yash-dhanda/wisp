@@ -32,32 +32,34 @@ import app.wisp.Hub
 import app.wisp.HubState
 import app.wisp.ProxyKind
 import app.wisp.ProxyNet
+import app.wisp.ProxySpec
+import app.wisp.proxyLabel
 import app.wisp.proxyForm
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * The proxy every profile uses. Android's WebView has one proxy setting for the whole app and no per-profile one,
- * so this is the closest honest thing to a proxy per profile, and the dialog says so.
+ * One profile's proxy. `name` is the profile, or null while it is being created (then `initial` is the draft and `onSave`
+ * keeps it). Traffic goes through wisp's local forwarder, which dials this proxy for this profile only.
  */
 @Composable
-fun ProxyDialog(hub: Hub, onClose: () -> Unit) {
-    val saved = remember { hub.proxySpec() }
-    val hasPass = remember { hub.proxyHasPass() }
+fun ProxyDialog(hub: Hub, name: String?, initial: ProxySpec, onSave: (ProxySpec) -> String?, onClose: () -> Unit) {
+    val saved = initial
+    val hasPass = remember { name != null && hub.proxyHasPass(name) }
     val supported = remember { ProxyNet.supported() }
     var kind by remember { mutableStateOf(saved.kind) }
     var host by remember { mutableStateOf(saved.host) }
     var port by remember { mutableStateOf(if (saved.port > 0) saved.port.toString() else "") }
     var user by remember { mutableStateOf(saved.user) }
-    var pass by remember { mutableStateOf("") } // never pre-filled: a saved password is not put on the screen
+    var pass by remember { mutableStateOf(initial.pass) } // a saved password is never put on the screen; only a draft keeps what was typed
     var result by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
     var testing by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
     fun test() {
         val f = proxyForm(kind, host, port, user, pass)
-        val spec = f.spec?.let { hub.withSavedPass(it) }
+        val spec = f.spec?.let { sp -> if (name != null) hub.withSavedPass(name, sp) else sp }
         if (spec == null) { result = false to f.problem.orEmpty(); return }
         if (spec.kind == ProxyKind.None) { result = false to "Choose HTTP or SOCKS5 first."; return }
         testing = true
@@ -70,19 +72,20 @@ fun ProxyDialog(hub: Hub, onClose: () -> Unit) {
 
     fun save() {
         val f = proxyForm(kind, host, port, user, pass)
-        val err = if (f.spec == null) f.problem else hub.setProxy(f.spec)
+        val err = if (f.spec == null) f.problem else onSave(f.spec)
         if (err == null) onClose() else result = false to err
     }
 
     AlertDialog(
         onDismissRequest = onClose,
-        title = { Text("Proxy for all profiles") },
+        title = { Text(if (name != null) "Proxy for $name" else "Proxy for this profile") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    "Android uses one proxy for every profile: its WebView cannot give each profile its own. " +
-                        "The proxy applies to pages loaded after you save; a page already open may keep its old connection until it is reloaded. " +
-                        "Downloads are fetched by Android's download manager and do not go through it.",
+                    "Only this profile uses this proxy. wisp routes its pages through a small helper inside the app that dials the proxy. " +
+                        "Saving puts an awake profile to sleep and wakes it again. " +
+                        "Downloads are fetched by Android's download manager and do not go through it. " +
+                        "Secure sites need WebView to answer the helper's login; if pages fail with a proxy error, this WebView may not do that.",
                     style = MaterialTheme.typography.bodySmall,
                 )
                 if (!supported) {
@@ -125,9 +128,6 @@ fun ProxyDialog(hub: Hub, onClose: () -> Unit) {
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    if (kind == ProxyKind.Socks5) {
-                        Text("Android cannot send a login to a SOCKS5 proxy, so leave the user name and password empty.", style = MaterialTheme.typography.bodySmall)
-                    }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         OutlinedButton(onClick = { test() }, enabled = !testing) { Text(if (testing) "Testing…" else "Test") }
                     }
@@ -146,19 +146,25 @@ fun ProxyDialog(hub: Hub, onClose: () -> Unit) {
     )
 }
 
-/** The Network part of the new-profile screen: one proxy for every profile, what it is now, and a way to change it. */
+/**
+ * The Network part of a profile: what its proxy is now and a way to change it. For a profile being created (`name` null)
+ * the choice is the draft `spec`; for an existing one it is saved at once.
+ */
 @Composable
-fun NetworkRow(hub: Hub, s: HubState) {
+fun NetworkRow(hub: Hub, s: HubState, name: String?, spec: ProxySpec, onDraft: (ProxySpec) -> Unit) {
     var open by remember { mutableStateOf(false) }
+    val now = if (name != null) s.proxies[name] else proxyLabel(spec)
     Row(Modifier.fillMaxWidth().padding(start = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text("Network", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
             Text(
-                "Android uses one proxy for every profile. " + (s.proxy?.let { "Now: $it." } ?: "Now: none."),
+                "Proxy for this profile: " + (now ?: "none"),
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
         TextButton(onClick = { open = true }) { Text("Proxy") }
     }
-    if (open) ProxyDialog(hub) { open = false }
+    if (open) {
+        ProxyDialog(hub, name, if (name != null) hub.proxyOf(name) else spec, { new -> if (name != null) hub.setProxy(name, new) else { onDraft(new); null } }) { open = false }
+    }
 }

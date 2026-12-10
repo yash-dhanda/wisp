@@ -1,14 +1,13 @@
 package app.wisp
 
-/** What the proxy speaks. Android's WebView takes HTTP and SOCKS5 here; it has no login for SOCKS5. */
+/** What a profile's upstream proxy speaks. wisp's own forwarder dials it, so both kinds can carry a login. */
 enum class ProxyKind(val label: String) { None("none"), Http("http"), Socks5("socks5") }
 
 private const val HOST_MAX = 253
 const val LOGIN_MAX = 255
 
 /**
- * The one proxy every profile's pages use: WebView has a single proxy setting for the whole app, not one per profile.
- * `pass` never reaches a log or a message: toString leaves it out.
+ * One profile's upstream proxy. `pass` never reaches a log or a message: toString leaves it out.
  */
 data class ProxySpec(
     val kind: ProxyKind = ProxyKind.None,
@@ -48,8 +47,7 @@ fun proxyPort(raw: String): Int? {
 }
 
 /**
- * Check the dialog's fields. None is always fine and forgets the rest. A user name goes with an HTTP proxy only:
- * Android has no way to send a login to a SOCKS5 one, so that is refused rather than saved and ignored.
+ * Check the dialog's fields. None is always fine and forgets the rest. A login is optional for both kinds.
  */
 fun proxyForm(kind: ProxyKind, host: String, port: String, user: String, pass: String): ProxyForm {
     if (kind == ProxyKind.None) return ProxyForm(ProxySpec(), null)
@@ -60,9 +58,6 @@ fun proxyForm(kind: ProxyKind, host: String, port: String, user: String, pass: S
     if (u.length > LOGIN_MAX || u.any { it.isISOControl() || it == ':' }) return no("User name: up to $LOGIN_MAX characters, with no colon.")
     if (pass.length > LOGIN_MAX || pass.any { it.isISOControl() }) return no("Password: up to $LOGIN_MAX characters, with no control characters.")
     if (u.isEmpty() && pass.isNotEmpty()) return no("A password needs a user name.")
-    if (kind == ProxyKind.Socks5 && (u.isNotEmpty() || pass.isNotEmpty())) {
-        return no("Android cannot send a login to a SOCKS5 proxy. Clear the user name and password, or use an HTTP proxy.")
-    }
     return ProxyForm(ProxySpec(kind, h, p, u, pass), null)
 }
 
@@ -71,40 +66,32 @@ fun proxyProblem(spec: ProxySpec): String? = proxyForm(spec.kind, spec.host, spe
 
 private fun hostForUrl(host: String) = if (host.contains(':')) "[$host]" else host
 
-/** The rule for `ProxyConfig.Builder.addProxyRule`, or null for no proxy. Only this rule is added: no fallback to a direct connection. */
-fun proxyRule(spec: ProxySpec): String? {
-    val scheme = when (spec.kind) {
-        ProxyKind.None -> return null
-        ProxyKind.Http -> "http"
-        ProxyKind.Socks5 -> "socks5"
-    }
-    return "$scheme://${hostForUrl(spec.host)}:${spec.port}"
-}
+/** The one app-wide rule for `ProxyConfig.Builder.addProxyRule`: wisp's own loopback forwarder. No direct fallback. */
+fun forwarderRule(port: Int): String = "http://127.0.0.1:$port"
+
+/** The override is needed only when some profile has a proxy; otherwise pages go out as before. */
+fun needsOverride(specs: Collection<ProxySpec>): Boolean = specs.any { it.kind != ProxyKind.None }
 
 /** "socks5 proxy.example.com:1080" for the screen, or null for no proxy. */
 fun proxyLabel(spec: ProxySpec): String? =
     if (spec.kind == ProxyKind.None) null else "${spec.kind.label} ${hostForUrl(spec.host)}:${spec.port}"
 
-/**
- * Whether a login request from `authHost` (the `host` WebView passes to `onReceivedHttpAuthRequest`, with or without a
- * port) is the HTTP proxy's own. Only then may the stored proxy login be sent: never to a site.
- */
-fun sameProxyHost(authHost: String?, spec: ProxySpec): Boolean {
-    if (authHost == null || spec.kind != ProxyKind.Http || spec.host.isEmpty()) return false
-    val v = authHost.trim().lowercase()
-    val host: String
-    val port: Int?
-    if (v.startsWith("[")) {
-        val end = v.indexOf(']')
-        if (end < 0) return false
-        host = v.substring(1, end)
-        port = v.substring(end + 1).removePrefix(":").toIntOrNull()
-    } else if (v.count { it == ':' } == 1) {
-        host = v.substringBefore(':')
-        port = v.substringAfter(':').toIntOrNull()
-    } else {
-        host = v
-        port = null
-    }
-    return host.trimEnd('.') == spec.host.lowercase().trimEnd('.') && (port == null || port == spec.port)
+/** Whether `host` (what WebView passes to `onReceivedHttpAuthRequest`, with or without a port) is the forwarder at `port`. */
+fun isForwarderHost(host: String?, port: Int): Boolean {
+    val v = host?.trim()?.lowercase() ?: return false
+    return v == "127.0.0.1" || v == "127.0.0.1:$port"
+}
+
+/** A page on the loopback could be impersonating the forwarder: it never gets the token. */
+fun isLoopbackHost(host: String?): Boolean {
+    val h = host?.trim()?.lowercase()?.removePrefix("[")?.substringBefore("]") ?: return false
+    return h == "localhost" || h.startsWith("localhost:") || h.startsWith("127.") || h == "::1"
+}
+
+/** What to tell the user when a page fails with a proxy error. `answered`: WebView has answered the forwarder's login this run. */
+fun proxyErrorAdvice(description: String?, answered: Boolean): String? {
+    val d = description.orEmpty().uppercase()
+    if (!(d.contains("PROXY") || d.contains("TUNNEL"))) return null
+    return if (answered) "This page could not load through the profile's proxy. Check the proxy in the profile's Network settings."
+    else "This page could not load through the proxy, and WebView never answered wisp's local login. Some Android WebViews do not do that for secure (HTTPS) pages. Update Android System WebView, or set this profile's proxy to None."
 }

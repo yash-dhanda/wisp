@@ -44,16 +44,6 @@ class ProxyRulesTest {
         assertNull(proxyForm(ProxyKind.Http, "h.example", "80", "u".repeat(255), "p".repeat(255)).problem)
     }
 
-    @Test fun socks5RefusesALoginAndSaysWhy() {
-        assertNull(proxyForm(ProxyKind.Socks5, "h.example", "1080", "", "").problem)
-        assertEquals(ProxySpec(ProxyKind.Socks5, "h.example", 1080), proxyForm(ProxyKind.Socks5, "h.example", "1080", "", "").spec)
-        val withUser = proxyForm(ProxyKind.Socks5, "h.example", "1080", "me", "")
-        assertNull(withUser.spec)
-        assertTrue(withUser.problem, withUser.problem!!.contains("SOCKS5"))
-        assertNotNull(proxyForm(ProxyKind.Socks5, "h.example", "1080", "me", "pw").problem)
-        assertNotNull(proxyForm(ProxyKind.Socks5, "h.example", "1080", "", "pw").problem)
-    }
-
     @Test fun otherFieldsAreChecked() {
         assertNotNull(proxyForm(ProxyKind.Http, "", "8080", "", "").problem)
         assertNotNull(proxyForm(ProxyKind.Http, "bad host", "8080", "", "").problem)
@@ -72,41 +62,40 @@ class ProxyRulesTest {
         assertNull(proxyProblem(http("me", "pw")))
         assertNotNull(proxyProblem(ProxySpec(ProxyKind.Http, "", 8080)))
         assertNotNull(proxyProblem(ProxySpec(ProxyKind.Http, "h.example", 0)))
-        assertNotNull(proxyProblem(ProxySpec(ProxyKind.Socks5, "h.example", 1080, "me", "")))
+        assertNull(proxyProblem(ProxySpec(ProxyKind.Socks5, "h.example", 1080, "me", "pw")))
     }
 
-    @Test fun ruleStringsForAddProxyRule() {
-        assertNull(proxyRule(ProxySpec()))
-        assertEquals("http://proxy.example.com:8080", proxyRule(http()))
-        assertEquals("http://proxy.example.com:8080", proxyRule(http("me", "pw"))) // the login is never in the rule
-        assertEquals("socks5://10.0.0.2:1080", proxyRule(ProxySpec(ProxyKind.Socks5, "10.0.0.2", 1080)))
-        assertEquals("socks5://[::1]:1080", proxyRule(ProxySpec(ProxyKind.Socks5, "::1", 1080)))
+    @Test fun socks5CanCarryALogin() {
+        assertNull(proxyForm(ProxyKind.Socks5, "h.example", "1080", "me", "pw").problem)
+    }
+
+    @Test fun theOverrideRuleIsTheLoopbackForwarderOnly() {
+        assertEquals("http://127.0.0.1:4242", forwarderRule(4242))
+        assertFalse(needsOverride(listOf(ProxySpec(), ProxySpec())))
+        assertTrue(needsOverride(listOf(ProxySpec(), http())))
+    }
+
+    @Test fun onlyTheForwardersHostGetsTheLogin() {
+        assertTrue(isForwarderHost("127.0.0.1", 4242))
+        assertTrue(isForwarderHost("127.0.0.1:4242", 4242))
+        assertFalse(isForwarderHost("127.0.0.1:4243", 4242))
+        assertFalse(isForwarderHost("example.com", 4242))
+        assertFalse(isForwarderHost(null, 4242))
+        assertTrue(isLoopbackHost("127.0.0.1:4242"))
+        assertTrue(isLoopbackHost("localhost"))
+        assertFalse(isLoopbackHost("example.com"))
+    }
+
+    @Test fun proxyErrorAdviceOnlyForProxyErrors() {
+        assertNull(proxyErrorAdvice("net::ERR_NAME_NOT_RESOLVED", false))
+        assertNotNull(proxyErrorAdvice("net::ERR_TUNNEL_CONNECTION_FAILED", true))
+        assertTrue(proxyErrorAdvice("net::ERR_PROXY_AUTH_REQUESTED", false)!!.contains("never answered"))
     }
 
     @Test fun labelsForTheScreen() {
         assertNull(proxyLabel(ProxySpec()))
         assertEquals("http proxy.example.com:8080", proxyLabel(http("me", "pw")))
         assertEquals("socks5 [::1]:1080", proxyLabel(ProxySpec(ProxyKind.Socks5, "::1", 1080)))
-    }
-
-    @Test fun onlyTheHttpProxysOwnHostGetsTheLogin() {
-        val p = http("me", "pw")
-        for (yes in listOf("proxy.example.com", "PROXY.Example.com", " proxy.example.com ", "proxy.example.com:8080", "proxy.example.com.")) {
-            assertTrue(yes, sameProxyHost(yes, p))
-        }
-        for (no in listOf("example.com", "evil.proxy.example.com", "proxy.example.com:9999", "proxy.example.com.evil.net", "xproxy.example.com", "", "proxy")) {
-            assertFalse(no, sameProxyHost(no, p))
-        }
-        assertFalse(sameProxyHost(null, p))
-        assertFalse("SOCKS5 has no login", sameProxyHost("proxy.example.com", ProxySpec(ProxyKind.Socks5, "proxy.example.com", 1080)))
-        assertFalse("no proxy", sameProxyHost("proxy.example.com", ProxySpec()))
-        val v6 = ProxySpec(ProxyKind.Http, "::1", 3128, "u", "p")
-        assertTrue(sameProxyHost("[::1]:3128", v6))
-        assertTrue(sameProxyHost("[::1]", v6))
-        assertTrue(sameProxyHost("::1", v6))
-        assertFalse(sameProxyHost("[::1]:80", v6))
-        assertFalse(sameProxyHost("[::2]:3128", v6))
-        assertFalse(sameProxyHost("[::1", v6))
     }
 
     @Test fun thePasswordIsNotInThePrintedSpec() {

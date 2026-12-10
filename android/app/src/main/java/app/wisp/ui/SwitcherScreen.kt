@@ -68,6 +68,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.wisp.Hub
 import app.wisp.HubState
+import app.wisp.ProxyKind
+import app.wisp.ProxySpec
 import app.wisp.avatarColour
 import app.wisp.hostOf
 import app.wisp.initials
@@ -86,6 +88,8 @@ fun SwitcherScreen(hub: Hub, s: HubState, onOpen: (String) -> Unit, onClose: (()
     val asleep = hits.filter { it !in s.live }
     val raw = query.trim()
     val creating = raw.isNotEmpty() && raw !in s.all && validName(raw)
+    var draft by remember { mutableStateOf(ProxySpec()) } // the proxy chosen for a profile that is about to be created
+    fun create(name: String) { val d = draft; draft = ProxySpec(); query = ""; if (d.kind == ProxyKind.None) onOpen(name) else hub.createWith(name, d) }
     fun submit() {
         // Go opens a profile whose name matches; a new name makes a profile even when some page's site or title matches it.
         val byName = (awake + asleep).firstOrNull { it.lowercase().contains(q) }
@@ -95,8 +99,7 @@ fun SwitcherScreen(hub: Hub, s: HubState, onOpen: (String) -> Unit, onClose: (()
             validName(raw) -> raw
             else -> (awake + asleep).firstOrNull() ?: return
         }
-        query = ""
-        onOpen(target)
+        if (target == raw && raw !in s.all) create(target) else { query = ""; onOpen(target) }
     }
 
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).statusBarsPadding().navigationBarsPadding().imePadding()) {
@@ -123,7 +126,6 @@ fun SwitcherScreen(hub: Hub, s: HubState, onOpen: (String) -> Unit, onClose: (()
             shape = RoundedCornerShape(12.dp),
             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
         )
-        if (s.proxy != null && !creating) NetworkRow(hub, s) // a proxy is on for every profile: always say so
         LazyVerticalGrid(
             columns = GridCells.Adaptive(150.dp),
             contentPadding = PaddingValues(12.dp),
@@ -135,14 +137,14 @@ fun SwitcherScreen(hub: Hub, s: HubState, onOpen: (String) -> Unit, onClose: (()
                 item(span = { GridItemSpan(maxLineSpan) }) {
                     if (validName(raw)) {
                         Column {
-                            Card(onClick = { query = ""; onOpen(raw) }, modifier = Modifier.fillMaxWidth()) {
+                            Card(onClick = { create(raw) }, modifier = Modifier.fillMaxWidth()) {
                                 Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
                                     Icon(Icons.Filled.Add, null)
                                     Spacer(Modifier.width(10.dp))
                                     Text("Create “$raw”", fontWeight = FontWeight.SemiBold)
                                 }
                             }
-                            NetworkRow(hub, s)
+                            NetworkRow(hub, s, null, draft) { draft = it }
                         }
                     } else {
                         Text("Names use letters, digits, - and _ only, up to 64 characters.", style = MaterialTheme.typography.bodySmall)
@@ -193,6 +195,7 @@ private fun ProfileCard(hub: Hub, s: HubState, n: String, site: String, onOpen: 
     val awake = n in s.live
     var menu by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf(false) }
+    var network by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
     var clearing by remember { mutableStateOf(false) }
     val swipe = rememberSwipeToDismissBoxState(confirmValueChange = { v ->
@@ -220,9 +223,9 @@ private fun ProfileCard(hub: Hub, s: HubState, n: String, site: String, onOpen: 
                         contentAlignment = Alignment.Center,
                     ) { Text(initials(n), fontSize = 34.sp, fontWeight = FontWeight.Bold, color = Color.White) }
                 }
-                if (n in s.pinned || n in s.lite) {
+                if (n in s.pinned || n in s.lite || n in s.proxies) {
                     Text(
-                        listOfNotNull("PIN".takeIf { n in s.pinned }, "LITE".takeIf { n in s.lite }).joinToString(" · "),
+                        listOfNotNull("PIN".takeIf { n in s.pinned }, "LITE".takeIf { n in s.lite }, "PROXY".takeIf { n in s.proxies }).joinToString(" · "),
                         style = MaterialTheme.typography.labelSmall, color = Color.White,
                         modifier = Modifier.align(Alignment.TopEnd).padding(6.dp).background(Color(0x99000000), RoundedCornerShape(4.dp)).padding(horizontal = 5.dp, vertical = 1.dp),
                     )
@@ -241,12 +244,14 @@ private fun ProfileCard(hub: Hub, s: HubState, n: String, site: String, onOpen: 
                 DropdownMenuItem(text = { Text(if (n in s.pinned) "Unpin" else "Pin") }, onClick = { menu = false; hub.setPinned(n, n !in s.pinned) })
                 DropdownMenuItem(text = { Text(if (n in s.lite) "Lite mode off" else "Lite mode on") }, onClick = { menu = false; hub.setLite(n, n !in s.lite) })
                 if (awake) DropdownMenuItem(text = { Text("Put to sleep") }, onClick = { menu = false; hub.sleep(n) })
+                DropdownMenuItem(text = { Text("Network") }, onClick = { menu = false; network = true })
                 DropdownMenuItem(text = { Text("Rename") }, onClick = { menu = false; renaming = true })
                 DropdownMenuItem(text = { Text("Clear data") }, onClick = { menu = false; clearing = true })
                 DropdownMenuItem(text = { Text("Delete", color = MaterialTheme.colorScheme.error) }, onClick = { menu = false; deleting = true })
             }
         }
     }
+    if (network) ProxyDialog(hub, n, hub.proxyOf(n), { hub.setProxy(n, it) }) { network = false }
     if (renaming) {
         var name by remember { mutableStateOf(n) }
         AlertDialog(

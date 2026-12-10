@@ -16,6 +16,7 @@ import android.webkit.ValueCallback
 import android.webkit.JsPromptResult
 import android.webkit.JsResult
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -48,10 +49,12 @@ interface PageEvents {
     fun onFullscreen(profile: String, view: View?, callback: WebChromeClient.CustomViewCallback?)
     fun onDownload(profile: String, url: String, userAgent: String, contentDisposition: String, mimeType: String)
     /**
-     * The proxy's login for a request WebView says `host` wants a login from, or null (cancel it). `pageHost` is the host
-     * of the page: a login is never given to a request that could be that page's own site.
+     * wisp's forwarder login (profile id and per-run token) for a request WebView says `host` wants a login from, or null
+     * (cancel it). `pageHost` is the host of the page: a login is never given to a request that could be that page's own site.
      */
-    fun proxyLogin(host: String?, pageHost: String?): Pair<String, String>?
+    fun proxyLogin(profile: String, host: String?, pageHost: String?): Pair<String, String>?
+    /** The page's own address failed with a network error (description like net::ERR_TUNNEL_CONNECTION_FAILED). */
+    fun onLoadError(profile: String, description: String)
 }
 
 /** One profile's page. `url` and `lite` are read by the request filter on WebView's own thread. */
@@ -131,8 +134,12 @@ object Engine {
             // A proxy that wants a login (407) lands here with the proxy as `host`. Only that is answered, never a site's;
             // anything else is cancelled, which is WebView's default.
             override fun onReceivedHttpAuthRequest(v: WebView, handler: HttpAuthHandler, host: String?, realm: String?) {
-                val login = runCatching { events.proxyLogin(host, hostOf(page.url)) }.getOrNull()
+                val login = runCatching { events.proxyLogin(profile, host, hostOf(page.url)) }.getOrNull()
                 if (login == null) handler.cancel() else handler.proceed(login.first, login.second)
+            }
+
+            override fun onReceivedError(v: WebView, request: WebResourceRequest, error: WebResourceError) {
+                if (request.isForMainFrame) guarded("onLoadError") { events.onLoadError(profile, error.description?.toString().orEmpty()) }
             }
 
             // The page's engine died (crash or Android freeing memory): never let it take the app down.
