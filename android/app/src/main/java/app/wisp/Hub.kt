@@ -159,7 +159,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
             applyOverride()
             throw IllegalStateException("wisp's proxy helper stopped, so no page loads. It is restarting: try again in a moment.")
         }
-        if (name in proxies && !overrideOn) throw IllegalStateException("the proxy is not in place, so this profile loads nothing.")
+        if (proxies.containsKey(name) && !overrideOn) throw IllegalStateException("the proxy is not in place, so this profile loads nothing.")
         profiles.create(name)
         val page = Engine.create(context, name, profiles.engineId(name), rules, name in lite, this)
         live[name] = Live(page, 0, profiles.history(name).toMutableList())
@@ -550,7 +550,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
     }
 
     override fun onLoadError(profile: String, description: String) {
-        if (profile !in proxies && !overrideOn) return
+        if (!proxies.containsKey(profile) && !overrideOn) return
         proxyErrorAdvice(description, loginAnswered)?.let { message = "$profile: $it"; publish() }
     }
 
