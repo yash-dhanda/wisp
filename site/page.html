@@ -494,9 +494,9 @@
     <div class="wrap">
       <div class="label">Roadmap</div>
       <h2>What is <em>next.</em></h2>
-      <p class="lead rv">Planned, not built yet. Each one will ship for every platform that can support it, and where a platform cannot, the page will say so.</p>
+      <p class="lead rv">Each one will ship for every platform that can support it, and where a platform cannot, the page will say so.</p>
       <div class="grid g2">
-        <div class="card rv tilt"><span class="status">Planned</span><h3>Proxy per profile</h3><p>Choose an HTTP or SOCKS5 proxy when you create a profile, with a login if it needs one. Mac and iPhone can set one per profile; Windows and Android need extra work.</p></div>
+        <div class="card rv tilt"><span class="status">Built</span><h3>Proxy per profile</h3><p>Choose an HTTP or SOCKS5 proxy when you create a profile, with a login if it needs one. Available now on Mac and Android; Windows and iPhone are next.</p></div>
         <div class="card rv tilt" style="--d:.06s"><span class="status">Planned</span><h3>Custom DNS</h3><p>Pick a DNS-over-HTTPS server per profile. No system lets a web view choose one directly, so wisp would run a tiny local resolver for each profile.</p></div>
         <div class="card rv tilt"><span class="status">Planned</span><h3>Stronger blocking</h3><p>Community filter lists in the style of EasyList and EasyPrivacy, on top of today's built-in host list. Windows and Android can check every request; Mac and iPhone compile lists into WebKit's own block rules.</p></div>
         <div class="card rv tilt" style="--d:.06s"><span class="status">Planned</span><h3>Userscripts</h3><p>Run your own JavaScript on the sites you choose, in the style of Greasemonkey and the Via browser. Every platform's web view can inject a script, so this one fits everywhere.</p></div>
@@ -546,7 +546,7 @@
         <details class="rv"><summary>Where is my data kept?</summary><p>On your device: <code>~/Library/Application Support/wisp</code> on Mac, <code>%LOCALAPPDATA%\wisp</code> on Windows, and wisp's own app storage on Android and iPhone. Nothing is uploaded.</p></details>
         <details class="rv"><summary>Can I move my profiles to another device?</summary><p>Not yet. Profiles hold logins, so they stay on the device that made them. On a new device you sign in again.</p></details>
         <details class="rv"><summary>Why does wisp not use Chrome or Chromium everywhere?</summary><p>wisp uses each system's own web engine, which keeps it tiny. iPhone requires WebKit for every browser. Windows (WebView2) and Android (System WebView) are Chromium-based already, and Mac uses WebKit.</p></details>
-        <details class="rv"><summary>Can I use a proxy, a custom DNS or extensions?</summary><p>Not yet. All three are planned; see the roadmap above for what each platform allows.</p></details>
+        <details class="rv"><summary>Can I use a proxy, a custom DNS or extensions?</summary><p>A proxy per profile works on Mac and Android today (HTTP or SOCKS5, with a login). Windows and iPhone are next. Custom DNS and extensions are planned; see the roadmap above.</p></details>
         <details class="rv"><summary>Does a sleeping profile still get notifications?</summary><p>No. A sleeping profile is unloaded and cannot receive anything. On Android, awake profiles keep running in the background; on desktop, pin the ones you need.</p></details>
         <details class="rv"><summary>How do I update?</summary><p>Download the newer file and install it over the old one. Your profiles stay: they live outside the app. On Android, installing over an older version keeps them as long as the new file is signed with the same key.</p></details>
         <details class="rv"><summary>A site misbehaves on Android. What should I check?</summary><p>Update Android System WebView (or Chrome) in the Play Store first. An old WebView is the most common cause. wisp also tells you if your WebView cannot keep profiles apart.</p></details>
