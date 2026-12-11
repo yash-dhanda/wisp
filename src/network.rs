@@ -503,6 +503,7 @@ fn test_within(proxy: &Proxy, limit: Duration) -> Result<u32, String> {
 }
 
 /// A direct connection to `host:port` (no proxy), within `limit`.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // the relay uses it, and only macOS wires the relay so far
 pub fn dial(host: &str, port: u16, limit: Duration) -> Result<TcpStream, String> {
     connect(host, port, &Clock { deadline: Instant::now() + limit })
 }
@@ -511,6 +512,7 @@ pub fn dial(host: &str, port: u16, limit: Duration) -> Result<TcpStream, String>
 /// `limit` for everything: the connect, the login and the tunnel. What comes back carries the
 /// target's bytes and nothing else, and has no timeouts left. Never falls back to a direct
 /// connection: a proxy that fails is an error.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn tunnel(proxy: &Proxy, host: &str, port: u16, limit: Duration) -> Result<TcpStream, String> {
     if !proxy.is_on() {
         return Err("The proxy is not set up.".to_string());

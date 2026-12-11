@@ -40,6 +40,12 @@ mod win;
 #[cfg(windows)]
 use win::{adblock, mem, quiet};
 mod network;
+// Portable: the relay and the data counter work on every platform, but only macOS routes its
+// webviews through them so far (see mac::proxy).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod relay;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod traffic;
 mod fingerprint;
 mod pool;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
