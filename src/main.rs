@@ -370,9 +370,24 @@ struct App {
     /// trims again while the profile is still asleep. Cookies and storage are never touched.
     #[cfg(target_os = "linux")]
     trims: Vec<(String, Instant)>,
+    /// Bytes each profile's pages moved (see `traffic.rs`), counted by the relay, and the totals
+    /// kept on disk from them. Only macOS routes its pages through the relay so far, so only there
+    /// is anything counted.
+    traffic: Arc<traffic::Traffic>,
+    ledger: traffic::Ledger,
+    /// The profile whose Data panel is open in the sidebar, kept up to date while it is.
+    data_open: Option<String>,
+    /// When the totals are next saved and the sidebar's numbers next refreshed.
+    data_at: Instant,
+    /// The relay every profile's data store points at; `None` if it could not start, which stops
+    /// every profile from loading (a page must not bypass the counter).
+    #[cfg(target_os = "macos")]
+    relay: Option<relay::Relay>,
 }
 
 impl App {
+    /// How often the Data numbers are refreshed in the sidebar and changed totals are saved.
+    const DATA_EVERY: Duration = Duration::from_secs(5);
     /// How long a renamed or deleted name is watched for WebKit writing its folder back.
     const GHOST_WINDOW: Duration = Duration::from_secs(30);
     /// Free RAM the pool keeps until the user picks another floor.
@@ -422,7 +437,19 @@ impl App {
             let ids = fs::read(root.join(".forget")).unwrap_or_default();
             Arc::new(Mutex::new(ids.as_chunks::<16>().0.iter().map(|&id| (id, (0, None))).collect()))
         };
+        let traffic = traffic::Traffic::new();
+        #[cfg(target_os = "macos")]
+        let relay = relay::Relay::start(traffic.clone())
+            .map_err(|e| eprintln!("wisp: the local relay could not start, so no page can load: {e}"))
+            .ok();
+        let ledger = traffic::Ledger::open(&root, traffic.clone());
         let mut app = Self {
+            traffic,
+            ledger,
+            data_open: None,
+            data_at: Instant::now() + Self::DATA_EVERY,
+            #[cfg(target_os = "macos")]
+            relay,
             host,
             proxy,
             root,
@@ -460,6 +487,11 @@ impl App {
                 app.lite.insert(name.clone());
             }
             app.remember_net(&name);
+            // The totals of every profile that has had a data store: also the asleep ones, for the list.
+            #[cfg(target_os = "macos")]
+            if let Some(id) = fs::read(dir.join("store_id")).ok().and_then(|id| <[u8; 16]>::try_from(id).ok()) {
+                app.ledger.track(&name, &traffic::id_hex(&id), &dir);
+            }
         }
         Ok(app)
     }
@@ -648,8 +680,13 @@ impl App {
         let builder = {
             use wry::WebViewBuilderExtDarwin;
             let (proxy, owner) = (self.proxy.clone(), name.to_string());
-            // Always, so a profile switched back to no proxy drops the old one.
-            mac::proxy::apply(&store_id(&dir)?, &net).map_err(|e| format!("Proxy: {e}"))?;
+            // Always, and for every profile: its store goes through the relay, which connects
+            // directly or through the profile's proxy (set again here, so a proxy changed or
+            // removed takes effect), and counts the bytes.
+            let id = store_id(&dir)?;
+            let relay = self.relay.as_ref().ok_or("wisp's local relay did not start, so no page can load.")?;
+            mac::proxy::apply(&id, &net, relay).map_err(|e| format!("Proxy: {e}"))?;
+            self.ledger.track(name, &traffic::id_hex(&id), &dir);
             let builder = builder
                 .with_back_forward_navigation_gestures(true)
                 .with_data_store_identifier(store_id(&dir)?)
@@ -755,6 +792,7 @@ impl App {
     /// and so does the address it was on, so waking it again lands on the same page.
     fn close(&mut self, name: &str) {
         self.queue.retain(|n| n != name);
+        self.ledger.save(name); // a sleeping profile's total is on disk at once
         if let Some(p) = self.live.remove(name) {
             // Only web addresses: a page that has not got far enough to have one keeps the last.
             if let Some(url) = p.view.url().ok().filter(|u| u.starts_with("http")) {
@@ -1068,6 +1106,14 @@ impl App {
                     let mut pending = self.forget.lock().unwrap();
                     pending.insert(id, (0, None));
                     Self::save_forget(&self.root.join(".forget"), &pending);
+                    if let Some(relay) = &self.relay {
+                        relay.unregister(&traffic::id_hex(&id)); // nothing of this profile goes through from now on
+                    }
+                }
+                // Its own total goes with its folder; what it moved this run stays in the grand total.
+                self.ledger.delete(arg);
+                if self.data_open.as_deref() == Some(arg) {
+                    self.data_open = None;
                 }
                 #[cfg(target_os = "macos")]
                 self.forget_stores();
@@ -1094,6 +1140,10 @@ impl App {
                 let reopen = self.active.as_deref() == Some(old);
                 self.close(old);
                 fs::rename(self.root.join(old), self.root.join(new))?;
+                self.ledger.rename(old, new, &self.root.join(new)); // its `data` file moved with the folder
+                if self.data_open.as_deref() == Some(old) {
+                    self.data_open = Some(new.to_string());
+                }
                 self.watch_ghost(old);
                 if self.previous.as_deref() == Some(old) {
                     self.previous = Some(new.to_string());
@@ -1181,6 +1231,12 @@ impl App {
                     }
                 }
             }
+            // The Data panel for a profile: its biggest sites this run, kept fresh while it is open.
+            "data" if valid_name(arg) => {
+                self.data_open = Some(arg.to_string());
+                self.push_sites();
+            }
+            "dataclose" => self.data_open = None,
             "pin" => self.mark(arg, Self::PINNED, true)?,
             "unpin" => {
                 self.mark(arg, Self::PINNED, false)?;
@@ -1222,6 +1278,37 @@ impl App {
         Ok(())
     }
 
+    /// The data counts as the sidebar reads them: whether anything is counted on this platform, the
+    /// grand totals (this run, and every run with deleted profiles included), and per profile
+    /// [this run, every run] for those that have moved any.
+    fn data_json(&self) -> String {
+        let rows: Vec<String> = self.ledger.counts().iter().map(|(name, now, all)| format!("{name:?}:[{now},{all}]")).collect();
+        format!(
+            "{{on:{},now:{},all:{},rows:{{{}}}}}",
+            cfg!(target_os = "macos"),
+            self.ledger.grand_session(),
+            self.ledger.grand_total(),
+            rows.join(",")
+        )
+    }
+
+    /// Send the open Data panel its profile's biggest sites. Site names are host names, so `{:?}` is valid JS for them.
+    fn push_sites(&self) {
+        let Some(name) = &self.data_open else { return };
+        let sites: Vec<String> = self.ledger.top(name, 30).iter().map(|(site, bytes)| format!("[{site:?},{bytes}]")).collect();
+        let _ = self.ui.evaluate_script(&format!("datasites({name:?},[{}])", sites.join(",")));
+    }
+
+    /// Every few seconds: write the totals that changed, and show new numbers if any bytes moved.
+    fn data_tick(&mut self) {
+        self.data_at = Instant::now() + Self::DATA_EVERY;
+        self.ledger.save_if_due();
+        if self.traffic.take_changed() {
+            let _ = self.ui.evaluate_script(&format!("setData({})", self.data_json()));
+            self.push_sites();
+        }
+    }
+
     /// Push current state to the sidebar. Rust's `{:?}` string escaping is valid JS string
     /// syntax, and a `Vec`'s is a valid JS array. Uses the cached RAM numbers: no measuring here.
     fn sync(&self, error: &str) {
@@ -1239,13 +1326,14 @@ impl App {
         // Profiles with a proxy and where it points, for the row's "proxy" mark and its tooltip.
         let proxied: Vec<String> = self.net.iter().map(|(name, net)| format!("{name:?}:{:?}", net.label())).collect();
         let extra = format!(
-            "{{pinned:{pinned:?},lite:{lite:?},loading:{loading:?},sites:{{{}}},prev:{:?},wispMB:{},freeMB:{},floorMB:{},proxied:{{{}}}}}",
+            "{{pinned:{pinned:?},lite:{lite:?},loading:{loading:?},sites:{{{}}},prev:{:?},wispMB:{},freeMB:{},floorMB:{},proxied:{{{}}},data:{}}}",
             sites.join(","),
             self.previous.as_deref().unwrap_or(""),
             self.wisp_kb / 1024,
             self.free_kb / 1024,
             self.floor_mb,
-            proxied.join(",")
+            proxied.join(","),
+            self.data_json()
         );
         let error = if error.is_empty() { self.net_note() } else { error };
         let js = format!(
@@ -1730,6 +1818,7 @@ fn main() -> Res {
                 if bench.is_none() {
                     app.save_awake(); // which profiles to wake next start
                     app.close_all(); // and each profile's address
+                    app.ledger.save_all(); // and every profile's data total, and the grand one
                 }
                 *flow = ControlFlow::Exit;
             }
@@ -1744,7 +1833,10 @@ fn main() -> Res {
             let error = app.refresh().err().map(|e| e.to_string()).unwrap_or_default();
             app.sync(&error);
         }
-        let mut until = app.due();
+        if Instant::now() >= app.data_at {
+            app.data_tick();
+        }
+        let mut until = app.due().min(app.data_at);
         if let Some(b) = bench.as_mut() {
             if b.deadline.is_some_and(|d| Instant::now() >= d) {
                 done = b.step(&mut app); // page never reported "finished": move on anyway

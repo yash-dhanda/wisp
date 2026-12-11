@@ -698,7 +698,8 @@ mod proxy {
 
         /// A webview on the store `id`, built as `App::load` builds a profile's, after its proxy is set.
         fn open_url(&self, id: &[u8; 16], proxy: &Proxy, url: &str) -> Result<WebView, String> {
-            turn(|| apply(id, proxy))?;
+            let relay = self.app.relay.as_ref().ok_or("the relay did not start")?;
+            turn(|| apply(id, proxy, relay))?;
             let builder = WebViewBuilder::new()
                 .with_url(url)
                 .with_visible(false)
@@ -845,7 +846,7 @@ mod proxy {
             lab.wait_for("the direct page", &[&http], || lab.hits("direct") >= 1)?;
             settle(300);
             same("what the first profile's proxy saw", http.seen(), before)?;
-            same("proxies on the plain profile's store", proxies_on(&plain)?, 0)?;
+            same("configs on the plain profile's store (the relay)", proxies_on(&plain)?, 1)?;
             same("proxies on the proxied profile's store", proxies_on(&proxied)?, 1)?;
             Lab::sleep(view);
             Ok(())
@@ -908,10 +909,10 @@ mod proxy {
             ensure(second.count(&socks_target) >= 1, || format!("the second proxy saw {:?}", second.seen()))?;
             same("what the first proxy saw", first.seen(), tunnels)?;
             Lab::sleep(view);
-            // Woken with none: the store holds no proxy at all (it keeps the last one until told otherwise).
+            // Woken with none: the store goes through the relay alone, which now connects directly (the old proxy is gone from it).
             let view = lab.open_url(&id, &Proxy::default(), &format!("http://127.0.0.1:{}/proxied-page-none", lab.site.port))?;
             lab.wait_for("the page without a proxy", &[&first, &second], || lab.hits("none") >= 1)?;
-            same("proxies on the store", proxies_on(&id)?, 0)?;
+            same("proxies on the store", proxies_on(&id)?, 1)?;
             Lab::sleep(view);
             Ok(())
         })
@@ -1026,7 +1027,7 @@ mod proxy {
             settle(2500);
             same("what the old proxy saw", http.seen(), before)?;
             same("times the site was asked for the page", hits(site, "e2e-http"), loads)?;
-            same("proxies on the profile's store", proxies_on(&http_id)?, 0)
+            same("proxies on the profile's store", proxies_on(&http_id)?, 1)
         })?;
 
         let socks2 = mock(Speaks::Socks5(Some((USER, SECRET))))?;
