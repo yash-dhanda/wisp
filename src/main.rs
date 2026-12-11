@@ -40,6 +40,7 @@ mod win;
 #[cfg(windows)]
 use win::{adblock, mem, quiet};
 mod network;
+mod fingerprint;
 mod pool;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod selftest;
@@ -621,6 +622,8 @@ impl App {
             .with_autoplay(self.bench)
             .with_bounds(self.host.rects(false).1)
             .with_initialization_script(PAGE_WINDOWS)
+            // Its own device and browser look, kept for the life of the profile (see fingerprint.rs).
+            .with_initialization_script(fingerprint::script(&fingerprint::seed(&dir), true))
             // Pages are untrusted: this one fixed word is all they can say to wisp.
             .with_ipc_handler(move |request| {
                 let word = request.body();

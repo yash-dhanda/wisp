@@ -151,10 +151,33 @@ fn checks(app: &mut App, site: &Site, root: &Path) -> Result<(), String> {
              document.body.append(a);a.click();return 1})()",
         )?;
         wait(site, "the new-window link to load in this profile", || site.count("/page-link") >= 1)?;
-        let page = app.active_view().ok_or("no page is showing")?;
-        ask(page, "(()=>{window.open('/page-popup');return 1})()")?;
-        wait(site, "window.open to load in this profile", || site.count("/page-popup") >= 1)?;
+        // A script's window.open can be dropped by WebKit's popup rules (it has no click behind it), so ask again.
+        let (asked, last) = (std::cell::Cell::new(0), std::cell::Cell::new(Instant::now()));
+        wait(site, "window.open to load in this profile", || {
+            if site.count("/page-popup") == 0 && asked.get() < 4 && last.get().elapsed() > Duration::from_secs(2) {
+                asked.set(asked.get() + 1);
+                last.set(Instant::now());
+                if let Some(page) = app.active_view() {
+                    let _ = ask(page, "(()=>{window.open('/page-popup');return 1})()");
+                }
+            }
+            site.count("/page-popup") >= 1
+        })?;
         same("still one page per profile", live(app), "a,c")
+    })?;
+    check("each profile looks like its own device and browser", || {
+        // The same drawing, read in two profiles: the noise comes from each profile's seed.
+        const PROBE: &str = "(()=>{const c=document.createElement('canvas');c.width=120;c.height=40;const x=c.getContext('2d');\
+            x.fillStyle='#f60';x.fillRect(0,0,120,40);x.fillStyle='#069';x.font='16px Arial';x.fillText('wisp fp 1.2.3',4,24);\
+            const u=c.toDataURL();let h=0;for(let i=0;i<u.length;i++)h=(h*31+u.charCodeAt(i))|0;\
+            return [h,navigator.hardwareConcurrency,screen.width,screen.height].join('/')})()";
+        let probe = |name: &str| -> Result<String, String> {
+            let p = app.live.get(name).ok_or(format!("{name} is not awake"))?;
+            ask(&p.view, PROBE)
+        };
+        let (a, c) = (probe("a")?, probe("c")?);
+        ensure(a != c, || format!("a and c look the same to a page: {a}"))?;
+        same("a looks the same twice", probe("a")?, a)
     })?;
     check("Ctrl+L and Ctrl+R work from a page", || {
         ensure(!app.page_said("a", "del:a").map_err(|e| e.to_string())?, || "a page word was not ignored".into())?;
