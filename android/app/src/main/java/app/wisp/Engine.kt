@@ -74,11 +74,18 @@ object Engine {
      * alone. `context` should be a MutableContextWrapper (see Hub), so the view outlives activities.
      */
     @SuppressLint("SetJavaScriptEnabled", "RequiresFeature")
-    fun create(context: Context, profile: String, engineId: String, rules: Rules, lite: Boolean, events: PageEvents): Page {
+    fun create(context: Context, profile: String, engineId: String, fpSeed: ByteArray, rules: Rules, lite: Boolean, events: PageEvents): Page {
         val view = WebView(context)
         // Before anything else uses the view. If the profile cannot be set, the view must not live on.
         try { WebViewCompat.setProfile(view, engineId) } catch (e: Throwable) { view.destroy(); throw e }
         val page = Page(view).also { it.lite = lite }
+        // This profile's own device look (see Fingerprint). At document start in every frame where WebView can do it;
+        // otherwise it runs when a page starts loading (top page only, and after the page's first scripts may have begun).
+        val fpScript = Fingerprint.script(fpSeed, desktop = false)
+        val atStart = runCatching {
+            WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT) &&
+                WebViewCompat.addDocumentStartJavaScript(view, fpScript, setOf("*")).let { true }
+        }.getOrDefault(false)
         view.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
@@ -103,6 +110,7 @@ object Engine {
 
             override fun onPageStarted(v: WebView, url: String, favicon: Bitmap?) {
                 page.url = url
+                if (!atStart) guarded("fingerprint") { v.evaluateJavascript(fpScript, null) }
                 guarded("onPageStarted") { events.onUrl(profile, url); events.onLoading(profile, true) }
             }
 

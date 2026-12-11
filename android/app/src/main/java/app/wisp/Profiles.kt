@@ -62,6 +62,21 @@ class Profiles(val root: File) {
         return "w$hex"
     }
 
+    /**
+     * The profile's look-alike seed (see Fingerprint): 16 random bytes made once and kept in `fp_seed` in the
+     * profile's folder, so a rename keeps it and deleting the profile removes it. Same file as desktop.
+     */
+    fun fpSeed(name: String): ByteArray {
+        val f = File(dir(name), "fp_seed")
+        f.takeIf { it.isFile }?.readBytes()?.takeIf { it.size == Fingerprint.SEED_BYTES }?.let { return it }
+        val seed = ByteArray(Fingerprint.SEED_BYTES).also { SecureRandom().nextBytes(it) }
+        dir(name).mkdirs()
+        val tmp = File(dir(name), "fp_seed.tmp")
+        tmp.writeBytes(seed)
+        Files.move(tmp.toPath(), f.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        return seed
+    }
+
     fun lastUrl(name: String): String? =
         File(dir(name), "last_url").takeIf { it.isFile }?.readText()?.trim()?.takeIf { it.startsWith("http") }
 

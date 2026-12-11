@@ -161,7 +161,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
         }
         if (proxies.containsKey(name) && !overrideOn) throw IllegalStateException("the proxy is not in place, so this profile loads nothing.")
         profiles.create(name)
-        val page = Engine.create(context, name, profiles.engineId(name), rules, name in lite, this)
+        val page = Engine.create(context, name, profiles.engineId(name), profiles.fpSeed(name), rules, name in lite, this)
         live[name] = Live(page, 0, profiles.history(name).toMutableList())
         try { page.view.loadUrl(first ?: profiles.lastUrl(name) ?: profiles.home() ?: if (google()) GOOGLE else HOME) } catch (e: Throwable) {
             live.remove(name); runCatching { page.view.destroy() }; throw e
