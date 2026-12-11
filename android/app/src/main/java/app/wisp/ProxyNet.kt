@@ -61,7 +61,7 @@ object ProxyNet {
             val ms = (System.nanoTime() - start) / 1_000_000
             if (line.startsWith("HTTP/")) true to "Connected in $ms ms" else false to "Reached the proxy, but the site's answer made no sense."
         } catch (e: Exception) {
-            false to why(e, spec)
+            false to explain(e, spec)
         } finally {
             runCatching { sock?.close() }
         }
@@ -69,7 +69,8 @@ object ProxyNet {
 
     private const val NEEDS_LOGIN = "The proxy wants a login, or did not accept this one (407)."
 
-    private fun why(e: Exception, spec: ProxySpec): String {
+    /** A fixed-wording reason for a failed connection to `spec`'s proxy; the password never appears in it. */
+    fun explain(e: Exception, spec: ProxySpec): String {
         val text = when {
             e is UpstreamFailure -> e.message.orEmpty()
             e is SocketTimeoutException -> "No answer within ${TEST_MS / 1000} seconds."

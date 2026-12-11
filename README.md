@@ -192,6 +192,12 @@ Each profile keeps its own history (the last 200 pages): it shows under the book
 the address, and the X on a line forgets that page. "Clear data" forgets all of it. "Search with
 Google" in the menu switches the search engine; DuckDuckGo is the default.
 
+Proxy: "Proxy for this profile" in the menu (or the globe on a profile) gives that profile its own
+HTTP or SOCKS5 proxy, with a login if it needs one. Leave it on Auto and wisp asks the proxy which
+kind it is. Paste the whole thing into Host (`1.2.3.4:1080`, `user:pass@host:port`,
+`host:port:user:pass`, or `socks5://user:pass@host:port`) and the fields fill themselves. Test makes
+one request through it.
+
 Battery: awake profiles keep their pages running, so many YouTube-style profiles cost battery.
 Keep few awake, or let the pool sleep them.
 

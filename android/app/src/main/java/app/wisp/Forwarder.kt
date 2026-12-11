@@ -55,6 +55,31 @@ object Upstream {
         }
     }
 
+    /**
+     * Which kind of proxy answers at host:port: SOCKS5 (it answers a SOCKS greeting with a first byte of 5) or HTTP (it answers a
+     * CONNECT line with an HTTP status, even a 407 or 403). Null when neither does. A host that cannot be reached throws.
+     */
+    fun detect(host: String, port: Int, user: String, pass: String, timeoutMs: Int = 5_000): ProxyKind? {
+        try {
+            tcp(host, port, timeoutMs).use { s ->
+                s.soTimeout = timeoutMs
+                s.getOutputStream().apply { write(byteArrayOf(5, 1, 0)); flush() }
+                if (s.getInputStream().read() == 5) return ProxyKind.Socks5
+            }
+        } catch (_: SocketTimeoutException) { // an HTTP proxy waiting for a request line says nothing to a SOCKS greeting
+        } catch (_: IOException) { // it hung up on the greeting: try HTTP below, a refused connection fails there too
+        }
+        tcp(host, port, timeoutMs).use { s ->
+            s.soTimeout = timeoutMs
+            val hp = hostPort("example.com", 443)
+            val auth = if (user.isNotEmpty()) "Proxy-Authorization: ${basicHeader(user, pass)}\r\n" else ""
+            s.getOutputStream().apply { write("CONNECT $hp HTTP/1.1\r\nHost: $hp\r\n$auth\r\n".toByteArray(Charsets.ISO_8859_1)); flush() }
+            val raw = try { readHead(s.getInputStream()) } catch (_: IOException) { null }
+            if (raw != null && statusOf(runCatching { parseHead(raw).first }.getOrDefault("")) != null) return ProxyKind.Http
+        }
+        return null
+    }
+
     private fun readFully(input: InputStream, buf: ByteArray) {
         var n = 0
         while (n < buf.size) {

@@ -61,6 +61,54 @@ fun proxyForm(kind: ProxyKind, host: String, port: String, user: String, pass: S
     return ProxyForm(ProxySpec(kind, h, p, u, pass), null)
 }
 
+/** What a pasted proxy line says. `kind` is set only when the line names a scheme (socks5://, http://). */
+class PastedProxy(val kind: ProxyKind?, val host: String, val port: String, val user: String, val pass: String)
+
+/**
+ * A proxy as people paste it: `host:port`, `user:pass@host:port`, `host:port:user:pass`, optionally behind `socks5://`,
+ * `socks5h://`, `socks://`, `http://` or `https://`, an IPv6 host in brackets. Null when it is none of these.
+ * Percent-escapes in a user name or password are not decoded.
+ */
+fun parsePastedProxy(raw: String): PastedProxy? {
+    var t = raw.trim()
+    if (t.isEmpty() || t.any { it.isWhitespace() || it.isISOControl() }) return null
+    var kind: ProxyKind? = null
+    if (t.contains("://")) {
+        kind = when (t.substringBefore("://").lowercase()) {
+            "socks5", "socks5h", "socks" -> ProxyKind.Socks5
+            "http", "https" -> ProxyKind.Http
+            else -> return null
+        }
+        t = t.substringAfter("://").trimEnd('/')
+    }
+    var user = ""
+    var pass = ""
+    var hasLogin = false
+    if (t.contains('@')) {
+        val cred = t.substringBeforeLast('@')
+        t = t.substringAfterLast('@')
+        user = cred.substringBefore(':')
+        pass = cred.substringAfter(':', "")
+        hasLogin = true
+    }
+    val host: String
+    val rest: List<String>
+    if (t.startsWith("[")) {
+        val end = t.indexOf(']')
+        if (end < 0) return null
+        host = t.substring(0, end + 1)
+        rest = t.substring(end + 1).removePrefix(":").split(':', limit = 3)
+    } else {
+        val parts = t.split(':', limit = 4)
+        host = parts[0]
+        rest = parts.drop(1)
+    }
+    val port = rest.getOrNull(0) ?: return null
+    if (!hasLogin && rest.size == 3) { user = rest[1]; pass = rest[2] } else if (rest.size != 1) return null
+    if (proxyHost(host) == null || proxyPort(port) == null) return null
+    return PastedProxy(kind, proxyHost(host)!!, port.trim(), user, pass)
+}
+
 /** Why a spec cannot be used (for one read back from disk, or filled in from a saved password), or null. */
 fun proxyProblem(spec: ProxySpec): String? = proxyForm(spec.kind, spec.host, spec.port.toString(), spec.user, spec.pass).problem
 

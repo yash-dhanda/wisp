@@ -9,7 +9,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -33,22 +36,30 @@ import app.wisp.HubState
 import app.wisp.ProxyKind
 import app.wisp.ProxyNet
 import app.wisp.ProxySpec
-import app.wisp.proxyLabel
+import app.wisp.Upstream
+import app.wisp.parsePastedProxy
 import app.wisp.proxyForm
+import app.wisp.proxyHost
+import app.wisp.proxyLabel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+private enum class Pick(val label: String, val kind: ProxyKind?) {
+    Auto("Auto", null), Http("HTTP", ProxyKind.Http), Socks5("SOCKS5", ProxyKind.Socks5), None("None", ProxyKind.None),
+}
 
 /**
  * One profile's proxy. `name` is the profile, or null while it is being created (then `initial` is the draft and `onSave`
  * keeps it). Traffic goes through wisp's local forwarder, which dials this proxy for this profile only.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ProxyDialog(hub: Hub, name: String?, initial: ProxySpec, onSave: (ProxySpec) -> String?, onClose: () -> Unit) {
     val saved = initial
     val hasPass = remember { name != null && hub.proxyHasPass(name) }
     val supported = remember { ProxyNet.supported() }
-    var kind by remember { mutableStateOf(saved.kind) }
+    var pick by remember { mutableStateOf(when (saved.kind) { ProxyKind.Http -> Pick.Http; ProxyKind.Socks5 -> Pick.Socks5; ProxyKind.None -> Pick.Auto }) }
     var host by remember { mutableStateOf(saved.host) }
     var port by remember { mutableStateOf(if (saved.port > 0) saved.port.toString() else "") }
     var user by remember { mutableStateOf(saved.user) }
@@ -57,23 +68,66 @@ fun ProxyDialog(hub: Hub, name: String?, initial: ProxySpec, onSave: (ProxySpec)
     var testing by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
-    fun test() {
-        val f = proxyForm(kind, host, port, user, pass)
-        val spec = f.spec?.let { sp -> if (name != null) hub.withSavedPass(name, sp) else sp }
-        if (spec == null) { result = false to f.problem.orEmpty(); return }
-        if (spec.kind == ProxyKind.None) { result = false to "Choose HTTP or SOCKS5 first."; return }
+    /** A pasted line like socks5://user:pass@1.2.3.4:1080 or 1.2.3.4:8080:user:pass fills every field. False if `text` is not one. */
+    fun fillFromPasted(text: String): Boolean {
+        val pasted = (if (proxyHost(text) == null) parsePastedProxy(text) else null) ?: return false
+        host = pasted.host; port = pasted.port
+        if (pasted.user.isNotEmpty()) { user = pasted.user; pass = pasted.pass }
+        when (pasted.kind) { ProxyKind.Http -> pick = Pick.Http; ProxyKind.Socks5 -> pick = Pick.Socks5; else -> {} }
+        return true
+    }
+
+    /** Only a paste (more than one character at once) is split into fields; typing "1.2.3.4:" must not jump around. Test and Save split what was typed. */
+    fun hostTyped(text: String) {
+        result = null
+        if (text.length - host.length > 1 && fillFromPasted(text)) return
+        host = text
+    }
+
+    /**
+     * Test (`save` false) or save (`save` true). With Auto the proxy is asked what it speaks first. Nothing typed under Auto
+     * means no proxy.
+     */
+    fun go(save: Boolean) {
+        fillFromPasted(host)
+        if (pick == Pick.None || (pick == Pick.Auto && host.isBlank() && port.isBlank())) {
+            if (!save) { result = false to "Type the proxy's host and port first."; return }
+            val err = onSave(ProxySpec())
+            if (err == null) onClose() else result = false to err
+            return
+        }
+        val f = proxyForm(pick.kind ?: ProxyKind.Http, host, port, user, pass)
+        val typed = f.spec ?: run { result = false to f.problem.orEmpty(); return }
+        if (save && pick.kind != null) {
+            val err = onSave(typed)
+            if (err == null) onClose() else result = false to err
+            return
+        }
+        val full = if (name != null) hub.withSavedPass(name, typed) else typed // what is tested includes a saved password
         testing = true
         result = null
         scope.launch {
-            result = withContext(Dispatchers.IO) { ProxyNet.test(spec) } // a background thread: the test can take ten seconds
+            // A background thread: detecting and testing can take many seconds.
+            val found: ProxyKind? = pick.kind ?: try {
+                withContext(Dispatchers.IO) { Upstream.detect(full.host, full.port, full.user, full.pass) }
+            } catch (e: Exception) {
+                result = false to ProxyNet.explain(e, full); testing = false; return@launch
+            }
+            if (found == null) {
+                result = false to "Nothing on ${full.host}:${full.port} answers as an HTTP or SOCKS5 proxy."
+                testing = false
+                return@launch
+            }
+            val kindName = if (found == ProxyKind.Socks5) "SOCKS5" else "HTTP"
+            if (save) {
+                val err = onSave(typed.copy(kind = found))
+                if (err == null) onClose() else result = false to err
+            } else {
+                val (ok, text) = withContext(Dispatchers.IO) { ProxyNet.test(full.copy(kind = found)) }
+                result = ok to (if (pick.kind == null) "Found a $kindName proxy. $text" else text)
+            }
             testing = false
         }
-    }
-
-    fun save() {
-        val f = proxyForm(kind, host, port, user, pass)
-        val err = if (f.spec == null) f.problem else onSave(f.spec)
-        if (err == null) onClose() else result = false to err
     }
 
     AlertDialog(
@@ -94,18 +148,13 @@ fun ProxyDialog(hub: Hub, name: String?, initial: ProxySpec, onSave: (ProxySpec)
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error,
                     )
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    for ((k, label) in listOf(ProxyKind.None to "None", ProxyKind.Http to "HTTP", ProxyKind.Socks5 to "SOCKS5")) {
-                        Row(Modifier.clickable { kind = k; result = null }.padding(end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            RadioButton(selected = kind == k, onClick = { kind = k; result = null })
-                            Text(label)
-                        }
-                    }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for (p in Pick.values()) FilterChip(selected = pick == p, onClick = { pick = p; result = null }, label = { Text(p.label) })
                 }
-                if (kind != ProxyKind.None) {
+                if (pick != Pick.None) {
                     OutlinedTextField(
-                        value = host, onValueChange = { host = it; result = null }, singleLine = true,
-                        label = { Text("Host") },
+                        value = host, onValueChange = { hostTyped(it) }, singleLine = true,
+                        label = { Text("Host (or paste the whole proxy)") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -129,19 +178,19 @@ fun ProxyDialog(hub: Hub, name: String?, initial: ProxySpec, onSave: (ProxySpec)
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedButton(onClick = { test() }, enabled = !testing) { Text(if (testing) "Testing…" else "Test") }
+                        OutlinedButton(onClick = { go(false) }, enabled = !testing) { Text(if (testing) "Testing…" else "Test") }
+                    }
+                    result?.let { (ok, text) ->
+                        Text(text, style = MaterialTheme.typography.bodyMedium, color = if (ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error)
                     }
                     Text(
-                        "Test makes one request to example.com through the proxy. It checks the proxy, not WebView.",
+                        "Auto asks the proxy whether it speaks SOCKS5 or HTTP. Test makes one request to example.com through it. It checks the proxy, not WebView.",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                result?.let { (ok, text) ->
-                    Text(text, style = MaterialTheme.typography.bodyMedium, color = if (ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error)
-                }
             }
         },
-        confirmButton = { TextButton(enabled = !testing, onClick = { save() }) { Text("Save") } },
+        confirmButton = { TextButton(enabled = !testing, onClick = { go(true) }) { Text("Save") } },
         dismissButton = { TextButton(onClick = onClose) { Text("Cancel") } },
     )
 }
