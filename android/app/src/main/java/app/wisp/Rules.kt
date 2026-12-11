@@ -54,7 +54,7 @@ fun liteBlocks(kind: Kind, url: String, page: String): Boolean = when (kind) {
 }
 
 /** A host's site: its last two labels. shortcut: wrong for two-part suffixes like co.uk; use the public suffix list if that matters. */
-private fun site(host: String): String {
+internal fun site(host: String): String {
     val parts = host.split('.')
     return if (parts.size <= 2) host else parts.takeLast(2).joinToString(".")
 }

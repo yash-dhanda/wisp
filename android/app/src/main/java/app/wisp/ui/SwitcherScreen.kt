@@ -71,6 +71,7 @@ import app.wisp.HubState
 import app.wisp.ProxyKind
 import app.wisp.ProxySpec
 import app.wisp.avatarColour
+import app.wisp.formatBytes
 import app.wisp.hostOf
 import app.wisp.initials
 import app.wisp.validName
@@ -107,7 +108,8 @@ fun SwitcherScreen(hub: Hub, s: HubState, onOpen: (String) -> Unit, onClose: (()
             Column(Modifier.weight(1f)) {
                 Text(if (s.all.isEmpty()) "Welcome to wisp" else "Profiles", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
                 Text(
-                    "${s.live.size} awake" + (if (s.freeMb > 0) " · ${mb(s.freeMb)} free" else ""),
+                    "${s.live.size} awake" + (if (s.freeMb > 0) " · ${mb(s.freeMb)} free" else "") +
+                        (if (s.counting || s.dataAll > 0) " · data ${formatBytes(s.dataSessionAll)} now, ${formatBytes(s.dataAll)} total" else ""),
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
@@ -239,6 +241,7 @@ private fun ProfileCard(hub: Hub, s: HubState, n: String, site: String, onOpen: 
                 Column(Modifier.weight(1f)) {
                     Text(n, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = if (n == s.active) FontWeight.Bold else FontWeight.Medium)
                     if (site.isNotEmpty()) Text(site, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    s.dataTotal[n]?.let { Text("${formatBytes(s.dataSession[n] ?: 0)} now · ${formatBytes(it)} total", maxLines = 1, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                 }
                 if (awake) Box(Modifier.size(8.dp).background(if (n in s.loading) MaterialTheme.colorScheme.tertiary else Color(0xFF2EB872), CircleShape))
             }

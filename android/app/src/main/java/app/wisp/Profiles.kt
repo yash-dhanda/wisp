@@ -113,6 +113,11 @@ class Profiles(val root: File) {
         }
     }
 
+    /** Bytes this profile moved through wisp's helper in earlier runs. */
+    fun dataTotal(name: String): Long = File(dir(name), "data").takeIf { it.isFile }?.readText()?.trim()?.toLongOrNull()?.coerceAtLeast(0) ?: 0
+
+    fun setDataTotal(name: String, bytes: Long) { if (exists(name)) File(dir(name), "data").writeText(bytes.toString()) }
+
     fun snapshot(name: String) = File(dir(name), "snapshot.jpg")
 
     /** Profiles awake when wisp last stopped, most recently used first. */

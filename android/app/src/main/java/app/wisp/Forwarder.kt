@@ -155,6 +155,8 @@ class Forwarder(
     private val routeOf: (String) -> Route,
     private val report: (profile: String, text: String) -> Unit,
     val token: String = newToken(),
+    /** Bytes that passed for `profile` to or from `host`: called for every chunk, from many threads. */
+    private val count: (profile: String, host: String, bytes: Long) -> Unit = { _, _, _ -> },
 ) {
     companion object {
         private const val SETUP_MS = 15_000
@@ -222,7 +224,7 @@ class Forwarder(
                     upstream = dial(profile, route, req.host, req.port, cout) ?: return
                     cout.write("HTTP/1.1 200 Connection Established\r\n\r\n".toByteArray()); cout.flush()
                     client.soTimeout = 0
-                    pipe(client, upstream, false)
+                    pipe(client, upstream, false, profile, req.host)
                 }
                 is Request.Plain -> {
                     val via = (route as? Route.Via)?.spec?.takeIf { it.kind == ProxyKind.Http }
@@ -230,7 +232,7 @@ class Forwarder(
                     if (upstream == null) return
                     upstream.getOutputStream().apply { write(plainHead(req, via)); flush() }
                     client.soTimeout = 0
-                    pipe(client, upstream, true)
+                    pipe(client, upstream, true, profile, req.host)
                 }
             }
         } catch (_: IOException) {
@@ -275,13 +277,13 @@ class Forwarder(
         }
     }
 
-    private fun pipe(client: Socket, upstream: Socket, closeWhenUpstreamEnds: Boolean) {
-        val t = Thread({ copy(client, upstream, false) }, "wisp-fwd-up").apply { isDaemon = true; start() }
-        copy(upstream, client, closeWhenUpstreamEnds)
+    private fun pipe(client: Socket, upstream: Socket, closeWhenUpstreamEnds: Boolean, profile: String, host: String) {
+        val t = Thread({ copy(client, upstream, false, profile, host) }, "wisp-fwd-up").apply { isDaemon = true; start() }
+        copy(upstream, client, closeWhenUpstreamEnds, profile, host)
         t.join()
     }
 
-    private fun copy(from: Socket, to: Socket, closeBoth: Boolean) {
+    private fun copy(from: Socket, to: Socket, closeBoth: Boolean, profile: String, host: String) {
         try {
             val buf = ByteArray(16 * 1024)
             val i = from.getInputStream()
@@ -290,6 +292,7 @@ class Forwarder(
                 val n = i.read(buf)
                 if (n < 0) break
                 o.write(buf, 0, n); o.flush()
+                count(profile, host, n.toLong())
             }
             if (closeBoth) { runCatching { from.close() }; runCatching { to.close() } } else runCatching { to.shutdownOutput() }
         } catch (_: IOException) {

@@ -206,6 +206,12 @@ a card) saves a profile's settings, history, device look and proxy address as a 
 profiles screen makes a profile from one. Logins and the proxy password are not in the file: WebView
 keeps them where only it can read them, so an imported profile starts signed out.
 
+Data: the menu shows how much data a profile's pages moved this run, and its card shows this run and every
+run; tap "Data" for the sites that took the most. It counts bytes on the wire (both directions, secure sites
+encrypted, as a proxy bills them) as they pass through wisp's local helper, so it covers profiles that have
+a proxy. "Count data for every profile" in the menu sends the others through the helper too. Downloads made
+by Android's download manager are not counted.
+
 Battery: awake profiles keep their pages running, so many YouTube-style profiles cost battery.
 Keep few awake, or let the pool sleep them.
 

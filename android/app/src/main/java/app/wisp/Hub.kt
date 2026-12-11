@@ -28,6 +28,7 @@ import kotlinx.coroutines.flow.StateFlow
 
 private const val HISTORY_MAX = 200
 private const val HEALTH_MS = 300_000L
+private const val DATA_MS = 5_000L
 
 /** The activity's side of things the Hub cannot do alone. */
 interface HubHost {
@@ -74,6 +75,14 @@ data class HubState(
     val proxyHealth: Map<String, Boolean> = emptyMap(),
     /** Text size of the profile on screen, in percent. */
     val zoom: Int = 100,
+    /** Bytes through wisp's helper this run, and over every run, per profile; `dataAll` is every profile ever, deleted ones too. */
+    val dataSession: Map<String, Long> = emptyMap(),
+    val dataTotal: Map<String, Long> = emptyMap(),
+    val dataSessionAll: Long = 0,
+    val dataAll: Long = 0,
+    /** Whether traffic goes through the helper now, so it is counted: some profile has a proxy, or counting is on for all. */
+    val counting: Boolean = false,
+    val countAll: Boolean = false,
 )
 
 /**
@@ -111,6 +120,15 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
     private val testing = HashSet<String>() // proxies being tried right now (main thread only)
     private val healthTick: Runnable = Runnable { checkProxies(); if (proxies.isNotEmpty()) main.postDelayed(healthTick, HEALTH_MS) }
     private val looks = HashMap<String, Look>()
+    val traffic = Traffic()
+    private val dataBase = HashMap<String, Long>() // bytes of earlier runs, read from the profile's folder on first use
+    private var dataBaseAll = profiles.setting("data_total") ?: 0L
+    private var dataTicks = 0
+    private val dataTick: Runnable = Runnable {
+        if (traffic.dirty) { traffic.dirty = false; publish() }
+        if (++dataTicks % 6 == 0) saveData() // every 30 s, and when a profile sleeps
+        main.postDelayed(dataTick, DATA_MS)
+    }
     private var forwarder: Forwarder? = null
     private var overrideOn = false // WebView has been told to use the forwarder
     private var loginAnswered = false // WebView has answered a forwarder login this run
@@ -129,7 +147,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
     /** Awake right now. The state is published a moment later, so the keeper asks here. */
     fun awake(): Int = live.size
 
-    init { measure(); if (needsOverride(proxies.values)) applyOverride(); if (proxies.isNotEmpty()) main.postDelayed(healthTick, 5000); publish() }
+    init { measure(); if (wantOverride()) applyOverride(); if (proxies.isNotEmpty()) main.postDelayed(healthTick, 5000); main.postDelayed(dataTick, DATA_MS); publish() }
 
     /** Pages show popups (selects, alerts) through their context: point it at the activity while there is one. */
     fun attachActivity(a: Activity) { context.baseContext = a }
@@ -194,6 +212,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
     /** Put a profile to sleep: its address and a snapshot are kept, its page is destroyed, its login stays. */
     fun sleep(name: String) {
         val l = live[name] ?: return
+        guarded("saveData") { saveData() }
         l.page.view.url?.takeIf { it.startsWith("http") }?.let { lastUrls[name] = it; profiles.setLastUrl(name, it) }
         snapshot(name)
         drop(name)
@@ -221,7 +240,9 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
         val id = profiles.engineId(name)
         drop(name)
         if (previous == name) previous = null
-        pinned.remove(name); lite.remove(name); lastUrls.remove(name); looks.remove(name)
+        pinned.remove(name); lite.remove(name); lastUrls.remove(name); looks.remove(name); dataBase.remove(name)
+        dataBaseAll += traffic.session(name); traffic.forget(name) // the profile goes, its bytes stay in the grand total
+        guarded("saveData") { saveData() }
         profiles.delete(name)
         forgetProxy(name)
         // WebView may still hold the profile for a moment after its last page is destroyed: retry once later.
@@ -250,6 +271,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
         }
         proxies.remove(old)?.let { proxies[new] = it; proxyStore.rename(old, new) }
         health.remove(old); looks.remove(old)?.let { looks[new] = it }
+        dataBase.remove(old)?.let { dataBase[new] = it }; traffic.rename(old, new)
         for (set in listOf(pinned, lite)) if (set.remove(old)) set.add(new)
         if (previous == old) previous = new
         lastUrls.remove(old)?.let { lastUrls[new] = it }
@@ -674,9 +696,34 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
         }
     }
 
+    private fun wantOverride() = needsOverride(proxies.values) || countAll()
+
+    private fun countAll() = profiles.setting("count_all") == 1L
+
+    /** Count every profile's traffic, not only proxied ones. That sends all pages through wisp's local helper. */
+    fun setCountAll(on: Boolean) {
+        profiles.setSetting("count_all", if (on) 1 else null)
+        applyOverride()
+        publish()
+    }
+
+    private fun baseOf(name: String) = dataBase.getOrPut(name) { runCatching { profiles.dataTotal(name) }.getOrDefault(0) }
+
+    fun dataTotalOf(name: String) = baseOf(name) + traffic.session(name)
+
+    /** Write the counts to disk: each profile's total in its folder, the grand total in the app's settings. */
+    fun saveData() {
+        val now = traffic.all()
+        for ((n, s) in now) if (profiles.exists(n)) guarded("saveData") { profiles.setDataTotal(n, baseOf(n) + s) }
+        guarded("saveDataAll") { profiles.setSetting("data_total", dataBaseAll + now.values.sum()) }
+    }
+
+    /** The profile's biggest sites by bytes this run. */
+    fun sitesOf(name: String) = traffic.top(name)
+
     private fun startForwarder(): Int {
         forwarder?.takeIf { it.isUp() }?.let { return it.port }
-        val f = Forwarder(::routeOf, ::reportProxy)
+        val f = Forwarder(::routeOf, ::reportProxy, count = traffic::add)
         val port = f.start()
         forwarder = f
         return port
@@ -689,7 +736,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
     private fun applyOverride(then: () -> Unit = {}) {
         val gen = ++proxyGen
         main.removeCallbacks(proxyTimeout)
-        val need = needsOverride(proxies.values)
+        val need = wantOverride()
         if (!need && !overrideOn) { proxyWait = false; proxyFailed = false; then(); return }
         var port: Int? = null
         if (need) {
@@ -749,6 +796,12 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
             snapshots = snapshots,
             supported = Engine.supported(),
             proxyHealth = health.toMap(),
+            dataSession = traffic.all(),
+            dataTotal = all.associateWith { dataTotalOf(it) }.filterValues { it > 0 },
+            dataSessionAll = traffic.sessionAll(),
+            dataAll = dataBaseAll + traffic.sessionAll(),
+            counting = overrideOn,
+            countAll = countAll(),
             zoom = active?.let { lookOf(it).zoom } ?: 100,
             proxies = proxies.mapNotNull { (n, sp) -> proxyLabel(sp)?.let { n to it } }.toMap(),
         )

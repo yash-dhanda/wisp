@@ -66,6 +66,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import app.wisp.Bookmark
 import app.wisp.Hub
 import app.wisp.HubState
+import app.wisp.formatBytes
 import app.wisp.hostOf
 import kotlin.math.abs
 
@@ -187,6 +188,7 @@ private fun Menu(hub: Hub, s: HubState, onFind: () -> Unit, onBattery: () -> Uni
     var open by remember { mutableStateOf(false) }
     var proxyOpen by remember { mutableStateOf(false) }
     var lookOpen by remember { mutableStateOf(false) }
+    var dataOpen by remember { mutableStateOf(false) }
     val active = s.active
     Box {
         IconButton(onClick = { open = true }) { Icon(Icons.Filled.MoreVert, "Menu") }
@@ -207,10 +209,12 @@ private fun Menu(hub: Hub, s: HubState, onFind: () -> Unit, onBattery: () -> Uni
                 item(if (active in s.lite) "Lite mode: off" else "Lite mode: on (no images, video, fonts)") { hub.setLite(active, active !in s.lite) }()
                 item("Text size: ${s.zoom}% (tap to change)") { hub.cycleZoom() }()
                 item("Identity (browser, language)") { lookOpen = true }()
+                item("Data: ${formatBytes(s.dataSession[active] ?: 0)} this run (tap for sites)") { dataOpen = true }()
                 item("Put to sleep") { hub.sleep(active) }()
             }
             item("Downloads", enabled = true) { onDownloads() }()
             item(if (s.google) "Search with DuckDuckGo" else "Search with Google", enabled = true) { hub.setGoogle(!s.google) }()
+            item(if (s.countAll) "Count data for every profile: on" else "Count data for every profile: off", enabled = true) { hub.setCountAll(!s.countAll) }()
             item("Keep running with screen off", enabled = true) { onBattery() }()
             if (active != null) item(s.proxies[active]?.let { "Proxy: $it" + if (s.proxyHealth[active] == false) " (not answering)" else "" } ?: "Proxy for this profile") { proxyOpen = true }()
             item("Keep ${s.floorMb} MB free (tap for more)", enabled = true) {
@@ -218,6 +222,7 @@ private fun Menu(hub: Hub, s: HubState, onFind: () -> Unit, onBattery: () -> Uni
                 hub.setFloorMb(if (s.floorMb + 400 <= 3600) s.floorMb + 400 else null)
             }()
         }
+        if (dataOpen && active != null) DataDialog(hub, s, active) { dataOpen = false }
         if (lookOpen && active != null) LookDialog(hub, active) { lookOpen = false }
         if (proxyOpen && active != null) ProxyDialog(hub, active, hub.proxyOf(active), { hub.setProxy(active, it) }) { proxyOpen = false }
     }
