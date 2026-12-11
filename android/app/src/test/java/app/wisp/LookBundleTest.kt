@@ -27,8 +27,8 @@ class LookBundleTest {
     @Test fun languageNames() {
         for (ok in listOf("en", "en-US", "pt-BR", "zh-Hans")) assertTrue(ok, validLang(ok))
         for (bad in listOf("", "EN", "english", "en_US", "en-", "e", "en-US;q=0.9", "'x")) assertFalse(bad, validLang(bad))
-        assertTrue(langScript("en-US").contains("['en-US','en']"))
-        assertTrue(runCatching { langScript("x'];alert(1)//") }.isFailure)
+        assertTrue(Persona.language("en-US").contains("['en-US','en']"))
+        assertTrue(runCatching { Persona.language("x'];alert(1)//") }.isFailure)
     }
 
     @Test fun userAgentKeepsWebViewsChromeVersion() {

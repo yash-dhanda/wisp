@@ -143,3 +143,13 @@ fun proxyErrorAdvice(description: String?, answered: Boolean): String? {
     return if (answered) "This page could not load through the profile's proxy. Check the proxy in the profile's Network settings."
     else "This page could not load through the proxy, and WebView never answered wisp's local login. Some Android WebViews do not do that for secure (HTTPS) pages. Update Android System WebView, or set this profile's proxy to None."
 }
+
+/** Reads the answer of the exit-address service: `"ip"`, `"country_code"` and the zone in `"timezone":{"id":...}`. */
+fun parseExit(body: String): ProxyNet.Exit? {
+    val ip = Regex("\"ip\"\\s*:\\s*\"([0-9a-fA-F.:]{3,45})\"").find(body)?.groupValues?.get(1) ?: return null
+    val cc = Regex("\"country_code\"\\s*:\\s*\"([A-Z]{2})\"").find(body)?.groupValues?.get(1) ?: ""
+    val zone = Regex("\"timezone\"\\s*:\\s*\\{[^}]*?\"id\"\\s*:\\s*\"([^\"]+)\"").find(body)?.groupValues?.get(1) ?: return null
+    val lat = Regex("\"latitude\"\\s*:\\s*(-?[0-9.]+)").find(body)?.groupValues?.get(1)?.toDoubleOrNull()
+    val lon = Regex("\"longitude\"\\s*:\\s*(-?[0-9.]+)").find(body)?.groupValues?.get(1)?.toDoubleOrNull()
+    return if (validZone(zone)) ProxyNet.Exit(ip, cc, zone, lat, lon) else null
+}

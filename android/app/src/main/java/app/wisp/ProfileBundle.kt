@@ -13,7 +13,7 @@ import java.util.zip.ZipOutputStream
  * The proxy password is left out too. Entry names are looked up in a fixed list, never used as paths.
  */
 object ProfileBundle {
-    private val FILES = listOf("fp_seed", "last_url", "history", "zoom", "ua", "lang", Profiles.PINNED, Profiles.LITE)
+    private val FILES = listOf("fp_seed", "last_url", "history", "zoom", "ua", "lang", "tz", "tz_auto", "rtc", "geo", Profiles.PINNED, Profiles.LITE)
     private const val MAX_BYTES = 1 shl 20
     private const val MAX_ENTRIES = 32
 
@@ -59,6 +59,10 @@ object ProfileBundle {
                 zoom = text("zoom").toIntOrNull()?.takeIf { it in 50..300 } ?: 100,
                 ua = text("ua").takeIf { it in UserAgents.keys } ?: UserAgents.DEFAULT,
                 lang = text("lang").takeIf { validLang(it) } ?: "",
+                tz = text("tz").takeIf { validTz(it) } ?: "",
+                tzAuto = text("tz_auto").takeIf { validZone(it) } ?: "",
+                rtc = text("rtc").takeIf { it == "off" } ?: "",
+                geo = text("geo").takeIf { validGeo(it) } ?: "",
             ))
             for (flag in listOf(Profiles.PINNED, Profiles.LITE)) if (flag in got) p.setFlag(name, flag, true)
             return Imported(name, proxyOf(text("proxy")))

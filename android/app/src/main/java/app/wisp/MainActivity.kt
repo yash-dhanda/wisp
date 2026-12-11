@@ -130,7 +130,7 @@ class MainActivity : ComponentActivity(), HubHost {
     }
 
     private fun copy(text: String) {
-        getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("link", text))
+        getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("link", if (text.startsWith("http")) stripTracking(text) else text))
         if (Build.VERSION.SDK_INT < 33) Toast.makeText(this, "Copied.", Toast.LENGTH_SHORT).show() // Android 13+ shows its own
     }
 
@@ -143,7 +143,7 @@ class MainActivity : ComponentActivity(), HubHost {
     }
 
     private fun share(url: String) {
-        runCatching { startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, url), null)) }
+        runCatching { startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, stripTracking(url)), null)) }
     }
 
     override fun linkMenu(profile: String, link: String?, image: String?) {

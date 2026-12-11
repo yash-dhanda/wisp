@@ -101,13 +101,23 @@ class Profiles(val root: File) {
             zoom = text("zoom").toIntOrNull()?.takeIf { it in 50..300 } ?: 100,
             ua = text("ua").takeIf { it in UserAgents.keys } ?: UserAgents.DEFAULT,
             lang = text("lang").takeIf { validLang(it) } ?: "",
+            tz = text("tz").takeIf { validTz(it) } ?: "",
+            tzAuto = text("tz_auto").takeIf { validZone(it) } ?: "",
+            rtc = text("rtc").takeIf { it == "off" } ?: "",
+            geo = text("geo").takeIf { validGeo(it) } ?: "",
         )
     }
 
     fun setLook(name: String, look: Look) {
         require(look.zoom in 50..300 && look.ua in UserAgents.keys && (look.lang.isEmpty() || validLang(look.lang)))
+        require(validTz(look.tz) && (look.tzAuto.isEmpty() || validZone(look.tzAuto)) && look.rtc in listOf("", "off") && (look.geo.isEmpty() || validGeo(look.geo)))
         if (!exists(name)) return
-        for ((f, v, off) in listOf(Triple("zoom", look.zoom.toString(), look.zoom == 100), Triple("ua", look.ua, look.ua == UserAgents.DEFAULT), Triple("lang", look.lang, look.lang.isEmpty()))) {
+        for ((f, v, off) in listOf(
+            Triple("zoom", look.zoom.toString(), look.zoom == 100), Triple("ua", look.ua, look.ua == UserAgents.DEFAULT),
+            Triple("lang", look.lang, look.lang.isEmpty()), Triple("tz", look.tz, look.tz.isEmpty()),
+            Triple("tz_auto", look.tzAuto, look.tzAuto.isEmpty()), Triple("rtc", look.rtc, look.rtc.isEmpty()),
+            Triple("geo", look.geo, look.geo.isEmpty()),
+        )) {
             val file = File(dir(name), f)
             if (off) file.delete() else file.writeText(v)
         }

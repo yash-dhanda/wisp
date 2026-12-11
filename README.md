@@ -200,8 +200,16 @@ one request through it. wisp tries each awake profile's proxy every few minutes:
 and a banner appears when one stops answering.
 
 Per profile, from the menu: Text size (steps through 80 to 200%) and Identity, which makes the profile
-say it is Windows Chrome or Linux Chrome (user-agent and the matching client hints) and read a chosen
-language from scripts. The language header the phone sends does not change. Export to a file (long press
+look like one device: Android Chrome, Windows Chrome or Linux Chrome (user-agent, client hints, platform,
+no touch, a plausible graphics card and PDF viewer for the desktop ones), a chosen language, a timezone and
+WebRTC handling. "Follow proxy" asks the proxy where it exits and sets the timezone (and the place a site
+gets if it asks for location, moved a little per profile) to match; it re-checks when the proxy changes.
+With a proxy WebRTC may only use relayed connections, so the phone's own address cannot leak; Off removes
+WebRTC. wisp also stops sending the `X-Requested-With` header that names the app. Limits: the TLS and
+HTTP/2 fingerprint stays Chromium's (the same family as desktop Chrome), the language header the phone
+sends does not change, local-time setters use the phone's zone, and screen, fonts and WebGL limits stay
+phone-like. Address box: `!yt cats` style searches (`!g !ddg !gh !w !r !maps !amz !yt`); copied and shared
+links lose tracking parts (utm_*, fbclid, gclid...). Export to a file (long press
 a card) saves a profile's settings, history, device look and proxy address as a zip; Import on the
 profiles screen makes a profile from one. Logins and the proxy password are not in the file: WebView
 keeps them where only it can read them, so an imported profile starts signed out.

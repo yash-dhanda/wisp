@@ -75,17 +75,16 @@ object Engine {
         runCatching {
             val full = "$major.0.0.0"
             fun brand(b: String) = UserAgentMetadata.BrandVersion.Builder().setBrand(b).setMajorVersion(major).setFullVersion(full).build()
-            val windows = ua == "windows"
-            WebSettingsCompat.setUserAgentMetadata(
-                settings,
-                UserAgentMetadata.Builder()
-                    .setBrandVersionList(listOf(brand("Chromium"), brand("Google Chrome")))
-                    .setFullVersion(full)
-                    .setPlatform(if (windows) "Windows" else "Linux")
-                    .setPlatformVersion(if (windows) "10.0.0" else "6.5.0")
-                    .setArchitecture("x86").setBitness(64).setModel("").setMobile(false).setWow64(false)
-                    .build(),
-            )
+            val b = UserAgentMetadata.Builder()
+                .setBrandVersionList(listOf(brand("Chromium"), brand("Google Chrome")))
+                .setFullVersion(full)
+            val meta = when (ua) {
+                "windows" -> b.setPlatform("Windows").setPlatformVersion("10.0.0").setArchitecture("x86").setBitness(64).setModel("").setMobile(false).setWow64(false)
+                "linux" -> b.setPlatform("Linux").setPlatformVersion("6.5.0").setArchitecture("x86").setBitness(64).setModel("").setMobile(false).setWow64(false)
+                // The phone as Chrome would report it, instead of "Android WebView".
+                else -> b.setPlatform("Android").setPlatformVersion(android.os.Build.VERSION.RELEASE + ".0.0").setArchitecture("").setBitness(0).setModel(android.os.Build.MODEL).setMobile(true).setWow64(false)
+            }
+            WebSettingsCompat.setUserAgentMetadata(settings, meta.build())
         }.onFailure { android.util.Log.w("wisp", "user-agent hints", it) }
     }
 
@@ -97,14 +96,15 @@ object Engine {
      * alone. `context` should be a MutableContextWrapper (see Hub), so the view outlives activities.
      */
     @SuppressLint("SetJavaScriptEnabled", "RequiresFeature")
-    fun create(context: Context, profile: String, engineId: String, fpSeed: ByteArray, rules: Rules, lite: Boolean, look: Look, events: PageEvents): Page {
+    fun create(context: Context, profile: String, engineId: String, fpSeed: ByteArray, rules: Rules, lite: Boolean, look: Look, proxied: Boolean, events: PageEvents): Page {
         val view = WebView(context)
         // Before anything else uses the view. If the profile cannot be set, the view must not live on.
         try { WebViewCompat.setProfile(view, engineId) } catch (e: Throwable) { view.destroy(); throw e }
         val page = Page(view).also { it.lite = lite }
         // This profile's own device look (see Fingerprint). At document start in every frame where WebView can do it;
         // otherwise it runs when a page starts loading (top page only, and after the page's first scripts may have begun).
-        val fpScript = Fingerprint.script(fpSeed, desktop = false) + if (look.lang.isEmpty()) "" else langScript(look.lang)
+        val fpScript = Fingerprint.script(fpSeed, desktop = Persona.isDesktop(look.ua)) +
+            Persona.script(look, fpSeed, proxied)
         val atStart = runCatching {
             WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT) &&
                 WebViewCompat.addDocumentStartJavaScript(view, fpScript, setOf("*")).let { true }
@@ -122,6 +122,10 @@ object Engine {
             textZoom = look.zoom
             val phoneUa = userAgentString
             UserAgents.build(look.ua, phoneUa)?.let { userAgentString = it; hints(this, look.ua, UserAgents.chromeMajor(phoneUa)) }
+            // WebView adds X-Requested-With: <this app's id> to every request, which tells each site which app this is.
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
+                runCatching { WebSettingsCompat.setRequestedWithHeaderOriginAllowList(this, emptySet()) }
+            }
         }
         // Keep the renderer's priority up when the page is not on screen, so it keeps running.
         view.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)

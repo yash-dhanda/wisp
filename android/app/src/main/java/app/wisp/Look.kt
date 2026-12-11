@@ -10,14 +10,39 @@ fun nextZoom(now: Int): Int = ZOOMS[(ZOOMS.indexOf(now) + 1) % ZOOMS.size]
 fun validLang(s: String) = Regex("[a-z]{2,3}(-[A-Za-z]{2,4})?").matches(s)
 
 /** A profile's own browser identity besides its device look (Fingerprint). `ua` is a [UserAgents] key. */
-data class Look(val zoom: Int = 100, val ua: String = UserAgents.DEFAULT, val lang: String = "")
+data class Look(
+    val zoom: Int = 100,
+    val ua: String = UserAgents.DEFAULT,
+    val lang: String = "",
+    /** "" the phone's timezone, "auto" the one of the proxy's exit address (see `tzAuto`), or a zone name like Europe/Paris. */
+    val tz: String = "",
+    /** The zone found for the proxy's exit address, when `tz` is "auto". */
+    val tzAuto: String = "",
+    /** "" WebRTC follows the proxy (relay only), "off" the page gets no WebRTC at all. */
+    val rtc: String = "",
+    /** "lat,lon" of the proxy's exit, found with `tzAuto`. Pages that ask for the location get it (jittered per profile). */
+    val geo: String = "",
+) {
+    /** The zone pages should see, or null for the phone's own. */
+    val zone: String? get() = (if (tz == "auto") tzAuto else tz).takeIf { validZone(it) }
+}
+
+/** A timezone name Android knows, like Asia/Kolkata. Safe to put in a script. */
+fun validZone(s: String) = Regex("[A-Za-z_]+(/[A-Za-z0-9_+-]+){0,2}").matches(s) && s in java.time.ZoneId.getAvailableZoneIds()
+
+fun validGeo(s: String): Boolean {
+    val m = Regex("(-?\\d{1,2}(?:\\.\\d{1,6})?),(-?\\d{1,3}(?:\\.\\d{1,6})?)").matchEntire(s) ?: return false
+    return m.groupValues[1].toDouble() in -90.0..90.0 && m.groupValues[2].toDouble() in -180.0..180.0
+}
+
+fun validTz(s: String) = s.isEmpty() || s == "auto" || validZone(s)
 
 /** User-agent presets. `build` turns a key into the header text, or null for WebView's own. */
 object UserAgents {
     const val DEFAULT = "default"
-    val keys = listOf(DEFAULT, "windows", "linux")
+    val keys = listOf(DEFAULT, "chrome", "windows", "linux")
     fun label(key: String) = when (key) {
-        "windows" -> "Windows Chrome"; "linux" -> "Linux Chrome"; else -> "Phone default"
+        "chrome" -> "Android Chrome"; "windows" -> "Windows Chrome"; "linux" -> "Linux Chrome"; else -> "Phone default"
     }
 
     /** The Chrome major version in WebView's own string, or 120. */
@@ -28,21 +53,11 @@ object UserAgents {
         val v = chromeMajor(phoneUa)
         val chrome = "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/$v.0.0.0 Safari/537.36"
         return when (key) {
+            // WebView's own string carries "; wv)" and "Version/4.0", which only a WebView sends: drop them to read as Chrome.
+            "chrome" -> phoneUa.replace("; wv)", ")").replace(" Version/4.0", "")
             "windows" -> "Mozilla/5.0 (Windows NT 10.0; Win64; x64) $chrome"
             "linux" -> "Mozilla/5.0 (X11; Linux x86_64) $chrome"
             else -> null
         }
     }
-}
-
-/**
- * Script that makes navigator.language(s) say `lang`, run before a page's own scripts. shortcut: only what scripts read; the
- * Accept-Language header keeps the phone's language, because WebView cannot set it per page. Upgrade if sites must see both.
- */
-fun langScript(lang: String): String {
-    require(validLang(lang))
-    val short = lang.substringBefore('-')
-    val list = if (short == lang) "['$lang']" else "['$lang','$short']"
-    return "(()=>{const L='$lang',A=Object.freeze($list);for(const [k,v] of [['language',L],['languages',A]])" +
-        "try{Object.defineProperty(Navigator.prototype,k,{get:()=>v,configurable:true,enumerable:true})}catch(e){}})();"
 }

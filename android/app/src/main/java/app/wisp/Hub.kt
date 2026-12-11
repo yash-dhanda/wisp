@@ -188,7 +188,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
         }
         if (proxies.containsKey(name) && !overrideOn) throw IllegalStateException("the proxy is not in place, so this profile loads nothing.")
         profiles.create(name)
-        val page = Engine.create(context, name, profiles.engineId(name), profiles.fpSeed(name), rules, name in lite, lookOf(name), this)
+        val page = Engine.create(context, name, profiles.engineId(name), profiles.fpSeed(name), rules, name in lite, lookOf(name), proxies.containsKey(name), this)
         live[name] = Live(page, 0, profiles.history(name).toMutableList())
         if (proxies.containsKey(name)) checkProxies(name)
         try { page.view.loadUrl(first ?: profiles.lastUrl(name) ?: profiles.home() ?: if (google()) GOOGLE else HOME) } catch (e: Throwable) {
@@ -300,7 +300,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
     fun cycleZoom() { active?.let { setZoom(it, nextZoom(lookOf(it).zoom)) } }
 
     /** Browser identity and language. An awake profile is put to sleep and woken again: both are read when its page is made. */
-    fun setLook(name: String, look: Look) {
+    fun setLook(name: String, look: Look, note: String? = null) {
         if (!profiles.exists(name)) return
         runCatching { profiles.setLook(name, look) }.onFailure { message = "Could not save: ${it.message}"; return publish() }
         looks[name] = look
@@ -308,6 +308,23 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
         val wasActive = active == name
         if (wasAwake) sleep(name)
         if (wasActive) open(name) else if (wasAwake) { guarded("wake after look") { wake(name) }; publish() } else publish()
+        if (note != null) { message = note; publish() }
+    }
+
+    /** Find where the profile's proxy comes out on the internet and make the profile's timezone follow it. */
+    fun matchProxy(name: String) {
+        val spec = proxies[name] ?: run { message = "$name has no proxy."; return publish() }
+        message = "$name: looking up where its proxy comes out..."; publish()
+        Thread {
+            val (exit, why) = ProxyNet.exitInfo(spec)
+            main.post {
+                if (proxies[name] !== spec) return@post // the proxy changed meanwhile
+                if (exit == null) { message = "$name: could not find the proxy's timezone. $why"; return@post publish() }
+                val where = exit.ip + if (exit.country.isNotEmpty()) " (${exit.country})" else ""
+                val geo = if (exit.lat != null && exit.lon != null) "%.4f,%.4f".format(java.util.Locale.ROOT, exit.lat, exit.lon).takeIf { validGeo(it) } ?: "" else ""
+                setLook(name, lookOf(name).copy(tz = "auto", tzAuto = exit.zone, geo = geo), "$name: its proxy comes out at $where, so its timezone is ${exit.zone}.")
+            }
+        }.apply { isDaemon = true }.start()
     }
 
     /** Write profile `name` as a zip file to `out`, closing it. */
@@ -658,6 +675,11 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
         proxyProblem(next)?.let { return it }
         if (next.kind != ProxyKind.None && !ProxyNet.supported()) return "This phone's Android System WebView cannot use a proxy. Update it from the Play Store."
         runCatching { proxyStore.save(name, next) }.onFailure { return "Could not save the proxy: ${it.message}" }
+        // A timezone that follows the proxy means nothing without one.
+        if (next.kind == ProxyKind.None && lookOf(name).tz == "auto") {
+            val l = lookOf(name).copy(tz = "", tzAuto = "")
+            if (runCatching { profiles.setLook(name, l) }.isSuccess) looks[name] = l
+        }
         val wasAwake = live.containsKey(name)
         val wasActive = active == name
         if (wasAwake) sleep(name) // its open connections must not outlive the old setting
@@ -668,6 +690,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
             if (wasActive) open(name) else if (wasAwake) { guarded("wake after proxy") { wake(name) }; publish() }
         }
         publish()
+        if (next.kind != ProxyKind.None && lookOf(name).tz.let { it == "" || it == "auto" }) matchProxy(name)
         return null
     }
 

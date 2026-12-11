@@ -67,6 +67,38 @@ object ProxyNet {
         }
     }
 
+    /** Where a proxy comes out on the internet: its address, country and the timezone there. */
+    class Exit(val ip: String, val country: String, val zone: String, val lat: Double? = null, val lon: Double? = null)
+
+    private const val EXIT_HOST = "ipwho.is"
+
+    /**
+     * Asks a public address service (see EXIT_HOST) through the proxy where it comes out. The service sees the proxy's address,
+     * never the phone's. Blocks up to about 30 seconds: call it off the main thread. Returns the Exit, or why not.
+     */
+    fun exitInfo(spec: ProxySpec): Pair<Exit?, String> {
+        proxyProblem(spec)?.let { return null to it }
+        if (spec.kind == ProxyKind.None) return null to "No proxy."
+        var sock: java.net.Socket? = null
+        return try {
+            val tunnel = Upstream.open(spec, EXIT_HOST, 443, TEST_MS)
+            sock = tunnel
+            tunnel.soTimeout = TEST_MS
+            val ssl = (SSLSocketFactory.getDefault() as SSLSocketFactory).createSocket(tunnel, EXIT_HOST, 443, true) as SSLSocket
+            sock = ssl
+            ssl.sslParameters = ssl.sslParameters.apply { endpointIdentificationAlgorithm = "HTTPS" }
+            ssl.startHandshake()
+            // HTTP/1.0 so the answer is not chunked.
+            ssl.getOutputStream().apply { write("GET / HTTP/1.0\r\nHost: $EXIT_HOST\r\nAccept: application/json\r\nUser-Agent: wisp\r\n\r\n".toByteArray()); flush() }
+            val body = ssl.getInputStream().readNBytes(16_384).toString(Charsets.UTF_8)
+            parseExit(body)?.let { it to "" } ?: (null to "The address service gave no timezone for this proxy.")
+        } catch (e: Exception) {
+            null to explain(e, spec)
+        } finally {
+            runCatching { sock?.close() }
+        }
+    }
+
     private const val NEEDS_LOGIN = "The proxy wants a login, or did not accept this one (407)."
 
     /** A fixed-wording reason for a failed connection to `spec`'s proxy; the password never appears in it. */
