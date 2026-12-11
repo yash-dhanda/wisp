@@ -22,6 +22,9 @@ class Profiles(val root: File) {
         return File(root, name)
     }
 
+    /** A file in a profile's folder. `f` must be a fixed name from the code, never from a user or a file. */
+    internal fun fileOf(name: String, f: String) = File(dir(name), f)
+
     /** Flag and setting names become file names, so they get the same guard as profile names. */
     private fun safeKey(key: String): String {
         require(Regex("[A-Za-z0-9_]{1,32}").matches(key)) { "Flag and setting names use letters, digits and _ only (1-32)." }
@@ -89,6 +92,25 @@ class Profiles(val root: File) {
     fun setFlag(name: String, flag: String, on: Boolean) {
         val f = File(dir(name), safeKey(flag))
         if (on) { dir(name).mkdirs(); f.createNewFile() } else f.delete()
+    }
+
+    /** Text size, browser identity and language of a profile: three small files in its folder. */
+    fun look(name: String): Look {
+        fun text(f: String) = File(dir(name), f).takeIf { it.isFile }?.readText()?.trim().orEmpty()
+        return Look(
+            zoom = text("zoom").toIntOrNull()?.takeIf { it in 50..300 } ?: 100,
+            ua = text("ua").takeIf { it in UserAgents.keys } ?: UserAgents.DEFAULT,
+            lang = text("lang").takeIf { validLang(it) } ?: "",
+        )
+    }
+
+    fun setLook(name: String, look: Look) {
+        require(look.zoom in 50..300 && look.ua in UserAgents.keys && (look.lang.isEmpty() || validLang(look.lang)))
+        if (!exists(name)) return
+        for ((f, v, off) in listOf(Triple("zoom", look.zoom.toString(), look.zoom == 100), Triple("ua", look.ua, look.ua == UserAgents.DEFAULT), Triple("lang", look.lang, look.lang.isEmpty()))) {
+            val file = File(dir(name), f)
+            if (off) file.delete() else file.writeText(v)
+        }
     }
 
     fun snapshot(name: String) = File(dir(name), "snapshot.jpg")

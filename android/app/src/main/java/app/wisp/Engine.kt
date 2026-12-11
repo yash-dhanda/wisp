@@ -22,6 +22,8 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.webkit.UserAgentMetadata
+import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import java.io.ByteArrayInputStream
@@ -66,6 +68,27 @@ class Page(val view: WebView) {
 object Engine {
     fun supported(): Boolean = runCatching { WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE) }.getOrDefault(false)
 
+    /** The Sec-CH-UA headers and navigator.userAgentData must say what the user-agent string says, or the page sees both. */
+    @SuppressLint("RequiresFeature")
+    private fun hints(settings: WebSettings, ua: String, major: String) {
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.USER_AGENT_METADATA)) return
+        runCatching {
+            val full = "$major.0.0.0"
+            fun brand(b: String) = UserAgentMetadata.BrandVersion.Builder().setBrand(b).setMajorVersion(major).setFullVersion(full).build()
+            val windows = ua == "windows"
+            WebSettingsCompat.setUserAgentMetadata(
+                settings,
+                UserAgentMetadata.Builder()
+                    .setBrandVersionList(listOf(brand("Chromium"), brand("Google Chrome")))
+                    .setFullVersion(full)
+                    .setPlatform(if (windows) "Windows" else "Linux")
+                    .setPlatformVersion(if (windows) "10.0.0" else "6.5.0")
+                    .setArchitecture("x86").setBitness(64).setModel("").setMobile(false).setWow64(false)
+                    .build(),
+            )
+        }.onFailure { android.util.Log.w("wisp", "user-agent hints", it) }
+    }
+
     private fun blockedReply() =
         WebResourceResponse("text/plain", "utf-8", 403, "Blocked", emptyMap(), ByteArrayInputStream(ByteArray(0)))
 
@@ -74,14 +97,14 @@ object Engine {
      * alone. `context` should be a MutableContextWrapper (see Hub), so the view outlives activities.
      */
     @SuppressLint("SetJavaScriptEnabled", "RequiresFeature")
-    fun create(context: Context, profile: String, engineId: String, fpSeed: ByteArray, rules: Rules, lite: Boolean, events: PageEvents): Page {
+    fun create(context: Context, profile: String, engineId: String, fpSeed: ByteArray, rules: Rules, lite: Boolean, look: Look, events: PageEvents): Page {
         val view = WebView(context)
         // Before anything else uses the view. If the profile cannot be set, the view must not live on.
         try { WebViewCompat.setProfile(view, engineId) } catch (e: Throwable) { view.destroy(); throw e }
         val page = Page(view).also { it.lite = lite }
         // This profile's own device look (see Fingerprint). At document start in every frame where WebView can do it;
         // otherwise it runs when a page starts loading (top page only, and after the page's first scripts may have begun).
-        val fpScript = Fingerprint.script(fpSeed, desktop = false)
+        val fpScript = Fingerprint.script(fpSeed, desktop = false) + if (look.lang.isEmpty()) "" else langScript(look.lang)
         val atStart = runCatching {
             WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT) &&
                 WebViewCompat.addDocumentStartJavaScript(view, fpScript, setOf("*")).let { true }
@@ -96,6 +119,9 @@ object Engine {
             builtInZoomControls = true
             displayZoomControls = false
             mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+            textZoom = look.zoom
+            val phoneUa = userAgentString
+            UserAgents.build(look.ua, phoneUa)?.let { userAgentString = it; hints(this, look.ua, UserAgents.chromeMajor(phoneUa)) }
         }
         // Keep the renderer's priority up when the page is not on screen, so it keeps running.
         view.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)

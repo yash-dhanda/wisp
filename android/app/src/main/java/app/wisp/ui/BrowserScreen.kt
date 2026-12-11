@@ -186,6 +186,7 @@ private fun Suggestions(marks: List<Bookmark>, past: List<Bookmark>, onOpen: (St
 private fun Menu(hub: Hub, s: HubState, onFind: () -> Unit, onBattery: () -> Unit, onShare: () -> Unit, onElsewhere: () -> Unit, onDownloads: () -> Unit) {
     var open by remember { mutableStateOf(false) }
     var proxyOpen by remember { mutableStateOf(false) }
+    var lookOpen by remember { mutableStateOf(false) }
     val active = s.active
     Box {
         IconButton(onClick = { open = true }) { Icon(Icons.Filled.MoreVert, "Menu") }
@@ -204,17 +205,20 @@ private fun Menu(hub: Hub, s: HubState, onFind: () -> Unit, onBattery: () -> Uni
                 else item("New profiles start on this page", enabled = here != null) { hub.setHome(here) }()
                 item(if (active in s.pinned) "Unpin (may sleep when RAM is low)" else "Pin (never sleeps on its own)") { hub.setPinned(active, active !in s.pinned) }()
                 item(if (active in s.lite) "Lite mode: off" else "Lite mode: on (no images, video, fonts)") { hub.setLite(active, active !in s.lite) }()
+                item("Text size: ${s.zoom}% (tap to change)") { hub.cycleZoom() }()
+                item("Identity (browser, language)") { lookOpen = true }()
                 item("Put to sleep") { hub.sleep(active) }()
             }
             item("Downloads", enabled = true) { onDownloads() }()
             item(if (s.google) "Search with DuckDuckGo" else "Search with Google", enabled = true) { hub.setGoogle(!s.google) }()
             item("Keep running with screen off", enabled = true) { onBattery() }()
-            if (active != null) item(s.proxies[active]?.let { "Proxy: $it" } ?: "Proxy for this profile") { proxyOpen = true }()
+            if (active != null) item(s.proxies[active]?.let { "Proxy: $it" + if (s.proxyHealth[active] == false) " (not answering)" else "" } ?: "Proxy for this profile") { proxyOpen = true }()
             item("Keep ${s.floorMb} MB free (tap for more)", enabled = true) {
                 // Steps 400 MB up to 3600 MB, then back to the default: more free RAM means fewer profiles awake.
                 hub.setFloorMb(if (s.floorMb + 400 <= 3600) s.floorMb + 400 else null)
             }()
         }
+        if (lookOpen && active != null) LookDialog(hub, active) { lookOpen = false }
         if (proxyOpen && active != null) ProxyDialog(hub, active, hub.proxyOf(active), { hub.setProxy(active, it) }) { proxyOpen = false }
     }
 }

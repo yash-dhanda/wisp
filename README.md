@@ -196,7 +196,15 @@ Proxy: "Proxy for this profile" in the menu (or the globe on a profile) gives th
 HTTP or SOCKS5 proxy, with a login if it needs one. Leave it on Auto and wisp asks the proxy which
 kind it is. Paste the whole thing into Host (`1.2.3.4:1080`, `user:pass@host:port`,
 `host:port:user:pass`, or `socks5://user:pass@host:port`) and the fields fill themselves. Test makes
-one request through it.
+one request through it. wisp tries each awake profile's proxy every few minutes: a card says PROXY DOWN
+and a banner appears when one stops answering.
+
+Per profile, from the menu: Text size (steps through 80 to 200%) and Identity, which makes the profile
+say it is Windows Chrome or Linux Chrome (user-agent and the matching client hints) and read a chosen
+language from scripts. The language header the phone sends does not change. Export to a file (long press
+a card) saves a profile's settings, history, device look and proxy address as a zip; Import on the
+profiles screen makes a profile from one. Logins and the proxy password are not in the file: WebView
+keeps them where only it can read them, so an imported profile starts signed out.
 
 Battery: awake profiles keep their pages running, so many YouTube-style profiles cost battery.
 Keep few awake, or let the pool sleep them.

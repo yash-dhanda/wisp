@@ -78,7 +78,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 @Composable
-fun SwitcherScreen(hub: Hub, s: HubState, onOpen: (String) -> Unit, onClose: (() -> Unit)?) {
+fun SwitcherScreen(hub: Hub, s: HubState, onOpen: (String) -> Unit, onClose: (() -> Unit)?, onExport: (String) -> Unit, onImport: () -> Unit) {
     var query by remember { mutableStateOf("") }
     val q = query.trim().lowercase()
     fun site(n: String) = hostOf(s.sites[n].orEmpty())?.removePrefix("www.").orEmpty()
@@ -111,6 +111,7 @@ fun SwitcherScreen(hub: Hub, s: HubState, onOpen: (String) -> Unit, onClose: (()
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+            TextButton(onClick = onImport) { Text("Import") }
             if (s.live.size > 1) TextButton(onClick = { hub.sleepAll() }) { Text("Sleep all") }
             if (onClose != null) IconButton(onClick = onClose) { Icon(Icons.Filled.Close, "Back to the page") }
         }
@@ -152,9 +153,9 @@ fun SwitcherScreen(hub: Hub, s: HubState, onOpen: (String) -> Unit, onClose: (()
                 }
             }
             if (awake.isNotEmpty()) item(span = { GridItemSpan(maxLineSpan) }) { Heading("Awake", awake.size) }
-            items(awake, key = { "a-$it" }) { n -> ProfileCard(hub, s, n, s.titles[n] ?: site(n), onOpen) }
+            items(awake, key = { "a-$it" }) { n -> ProfileCard(hub, s, n, s.titles[n] ?: site(n), onOpen, onExport) }
             if (asleep.isNotEmpty()) item(span = { GridItemSpan(maxLineSpan) }) { Heading("Asleep", asleep.size) }
-            items(asleep, key = { "s-$it" }) { n -> ProfileCard(hub, s, n, site(n), onOpen) }
+            items(asleep, key = { "s-$it" }) { n -> ProfileCard(hub, s, n, site(n), onOpen, onExport) }
             if (s.all.isEmpty() && raw.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
                 Text(
                     "A profile is a browser of its own: its own logins, cookies and history. Type a name above, like work or personal, and press Go.",
@@ -191,11 +192,12 @@ internal fun Banner(text: String, onDismiss: (() -> Unit)?) {
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
-private fun ProfileCard(hub: Hub, s: HubState, n: String, site: String, onOpen: (String) -> Unit) {
+private fun ProfileCard(hub: Hub, s: HubState, n: String, site: String, onOpen: (String) -> Unit, onExport: (String) -> Unit) {
     val awake = n in s.live
     var menu by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf(false) }
     var network by remember { mutableStateOf(false) }
+    var identity by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
     var clearing by remember { mutableStateOf(false) }
     val swipe = rememberSwipeToDismissBoxState(confirmValueChange = { v ->
@@ -225,7 +227,7 @@ private fun ProfileCard(hub: Hub, s: HubState, n: String, site: String, onOpen: 
                 }
                 if (n in s.pinned || n in s.lite || n in s.proxies) {
                     Text(
-                        listOfNotNull("PIN".takeIf { n in s.pinned }, "LITE".takeIf { n in s.lite }, "PROXY".takeIf { n in s.proxies }).joinToString(" · "),
+                        listOfNotNull("PIN".takeIf { n in s.pinned }, "LITE".takeIf { n in s.lite }, (if (s.proxyHealth[n] == false) "PROXY DOWN" else "PROXY").takeIf { n in s.proxies }).joinToString(" · "),
                         style = MaterialTheme.typography.labelSmall, color = Color.White,
                         modifier = Modifier.align(Alignment.TopEnd).padding(6.dp).background(Color(0x99000000), RoundedCornerShape(4.dp)).padding(horizontal = 5.dp, vertical = 1.dp),
                     )
@@ -245,12 +247,15 @@ private fun ProfileCard(hub: Hub, s: HubState, n: String, site: String, onOpen: 
                 DropdownMenuItem(text = { Text(if (n in s.lite) "Lite mode off" else "Lite mode on") }, onClick = { menu = false; hub.setLite(n, n !in s.lite) })
                 if (awake) DropdownMenuItem(text = { Text("Put to sleep") }, onClick = { menu = false; hub.sleep(n) })
                 DropdownMenuItem(text = { Text("Network") }, onClick = { menu = false; network = true })
+                DropdownMenuItem(text = { Text("Identity") }, onClick = { menu = false; identity = true })
+                DropdownMenuItem(text = { Text("Export to a file") }, onClick = { menu = false; onExport(n) })
                 DropdownMenuItem(text = { Text("Rename") }, onClick = { menu = false; renaming = true })
                 DropdownMenuItem(text = { Text("Clear data") }, onClick = { menu = false; clearing = true })
                 DropdownMenuItem(text = { Text("Delete", color = MaterialTheme.colorScheme.error) }, onClick = { menu = false; deleting = true })
             }
         }
     }
+    if (identity) LookDialog(hub, n) { identity = false }
     if (network) ProxyDialog(hub, n, hub.proxyOf(n), { hub.setProxy(n, it) }) { network = false }
     if (renaming) {
         var name by remember { mutableStateOf(n) }

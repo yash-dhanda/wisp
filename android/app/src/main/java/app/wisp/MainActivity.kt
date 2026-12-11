@@ -60,6 +60,20 @@ class MainActivity : ComponentActivity(), HubHost {
         files = null
     }
 
+    // Export and import: the system's file picker, so wisp needs no storage permission.
+    private var exporting: String? = null
+    private val saveFile = registerForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        val name = exporting; exporting = null
+        if (uri != null && name != null) {
+            val out = runCatching { contentResolver.openOutputStream(uri) }.getOrNull()
+            if (out != null) hub.exportProfile(name, out) else Toast.makeText(this, "Could not write that file.", Toast.LENGTH_LONG).show()
+        }
+    }
+    private val openFile = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val input = uri?.let { runCatching { contentResolver.openInputStream(it) }.getOrNull() }
+        if (input != null) hub.importProfile(input) else if (uri != null) Toast.makeText(this, "Could not read that file.", Toast.LENGTH_LONG).show()
+    }
+
     private var pending: PermissionRequest? = null
     private val askAndroid = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { _ -> grantWhatAndroidAllows() }
     private val askNotify = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
@@ -93,7 +107,10 @@ class MainActivity : ComponentActivity(), HubHost {
                     LaunchedEffect(s.live.size >= 2) { if (s.live.size >= 2) offerBatteryOnce() }
                     BrowserScreen(hub, s, onSwitcher = ::openSwitcher, onBattery = ::askBattery, onShare = { hub.currentUrl()?.let(::share) }, onElsewhere = { hub.currentUrl()?.let(::anotherProfile) }, onDownloads = ::downloads, covered = switcher || s.active == null)
                     if (switcher || s.active == null) {
-                        SwitcherScreen(hub, s, onOpen = { hub.open(it); if (hub.state.value.active == it) switcher = false }, onClose = if (s.active != null) ({ switcher = false }) else null)
+                        SwitcherScreen(
+                            hub, s, onOpen = { hub.open(it); if (hub.state.value.active == it) switcher = false }, onClose = if (s.active != null) ({ switcher = false }) else null,
+                            onExport = { exporting = it; saveFile.launch("wisp-$it.zip") }, onImport = { openFile.launch(arrayOf("application/zip", "application/octet-stream")) },
+                        )
                     }
                     fullscreen?.let { (v, _) -> AndroidView({ v }, Modifier.fillMaxSize().background(Color.Black)) }
                 }

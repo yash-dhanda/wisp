@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
 private const val HISTORY_MAX = 200
+private const val HEALTH_MS = 300_000L
 
 /** The activity's side of things the Hub cannot do alone. */
 interface HubHost {
@@ -69,6 +70,10 @@ data class HubState(
     val supported: Boolean = true,
     /** Per profile that has a proxy: like "socks5 host:1080". */
     val proxies: Map<String, String> = emptyMap(),
+    /** Per profile whose proxy has been tried lately: whether it answered. */
+    val proxyHealth: Map<String, Boolean> = emptyMap(),
+    /** Text size of the profile on screen, in percent. */
+    val zoom: Int = 100,
 )
 
 /**
@@ -102,6 +107,10 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
     private val proxies = ConcurrentHashMap<String, ProxySpec>().also { m ->
         profiles.names().forEach { n -> proxyStore.load(n).takeIf { it.kind != ProxyKind.None }?.let { m[n] = it } }
     }
+    private val health = ConcurrentHashMap<String, Boolean>()
+    private val testing = HashSet<String>() // proxies being tried right now (main thread only)
+    private val healthTick: Runnable = Runnable { checkProxies(); if (proxies.isNotEmpty()) main.postDelayed(healthTick, HEALTH_MS) }
+    private val looks = HashMap<String, Look>()
     private var forwarder: Forwarder? = null
     private var overrideOn = false // WebView has been told to use the forwarder
     private var loginAnswered = false // WebView has answered a forwarder login this run
@@ -120,7 +129,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
     /** Awake right now. The state is published a moment later, so the keeper asks here. */
     fun awake(): Int = live.size
 
-    init { measure(); if (needsOverride(proxies.values)) applyOverride(); publish() }
+    init { measure(); if (needsOverride(proxies.values)) applyOverride(); if (proxies.isNotEmpty()) main.postDelayed(healthTick, 5000); publish() }
 
     /** Pages show popups (selects, alerts) through their context: point it at the activity while there is one. */
     fun attachActivity(a: Activity) { context.baseContext = a }
@@ -161,8 +170,9 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
         }
         if (proxies.containsKey(name) && !overrideOn) throw IllegalStateException("the proxy is not in place, so this profile loads nothing.")
         profiles.create(name)
-        val page = Engine.create(context, name, profiles.engineId(name), profiles.fpSeed(name), rules, name in lite, this)
+        val page = Engine.create(context, name, profiles.engineId(name), profiles.fpSeed(name), rules, name in lite, lookOf(name), this)
         live[name] = Live(page, 0, profiles.history(name).toMutableList())
+        if (proxies.containsKey(name)) checkProxies(name)
         try { page.view.loadUrl(first ?: profiles.lastUrl(name) ?: profiles.home() ?: if (google()) GOOGLE else HOME) } catch (e: Throwable) {
             live.remove(name); runCatching { page.view.destroy() }; throw e
         }
@@ -211,7 +221,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
         val id = profiles.engineId(name)
         drop(name)
         if (previous == name) previous = null
-        pinned.remove(name); lite.remove(name); lastUrls.remove(name)
+        pinned.remove(name); lite.remove(name); lastUrls.remove(name); looks.remove(name)
         profiles.delete(name)
         forgetProxy(name)
         // WebView may still hold the profile for a moment after its last page is destroyed: retry once later.
@@ -239,6 +249,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
             publish(); return false
         }
         proxies.remove(old)?.let { proxies[new] = it; proxyStore.rename(old, new) }
+        health.remove(old); looks.remove(old)?.let { looks[new] = it }
         for (set in listOf(pinned, lite)) if (set.remove(old)) set.add(new)
         if (previous == old) previous = new
         lastUrls.remove(old)?.let { lastUrls[new] = it }
@@ -250,6 +261,49 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
         profiles.setFlag(name, Profiles.PINNED, on)
         if (on) pinned.add(name) else pinned.remove(name)
         if (!on) evict()
+        publish()
+    }
+
+    fun lookOf(name: String): Look = looks.getOrPut(name) { profiles.look(name) }
+
+    /** Text size for one profile, applied to its page at once. */
+    fun setZoom(name: String, percent: Int) {
+        if (!profiles.exists(name)) return
+        val look = lookOf(name).copy(zoom = percent)
+        runCatching { profiles.setLook(name, look) }.onSuccess { looks[name] = look; live[name]?.page?.view?.settings?.textZoom = percent }
+        publish()
+    }
+
+    /** Step the text size of the profile on screen through [ZOOMS]. */
+    fun cycleZoom() { active?.let { setZoom(it, nextZoom(lookOf(it).zoom)) } }
+
+    /** Browser identity and language. An awake profile is put to sleep and woken again: both are read when its page is made. */
+    fun setLook(name: String, look: Look) {
+        if (!profiles.exists(name)) return
+        runCatching { profiles.setLook(name, look) }.onFailure { message = "Could not save: ${it.message}"; return publish() }
+        looks[name] = look
+        val wasAwake = live.containsKey(name)
+        val wasActive = active == name
+        if (wasAwake) sleep(name)
+        if (wasActive) open(name) else if (wasAwake) { guarded("wake after look") { wake(name) }; publish() } else publish()
+    }
+
+    /** Write profile `name` as a zip file to `out`, closing it. */
+    fun exportProfile(name: String, out: java.io.OutputStream) {
+        message = runCatching { ProfileBundle.export(profiles, name, proxyOf(name), out); "Saved $name as a file. It holds settings and history, not logins." }
+            .getOrElse { "Could not save $name: ${it.message}" }
+        publish()
+    }
+
+    /** Make a profile from a file written by [exportProfile]. */
+    fun importProfile(input: java.io.InputStream) {
+        val got = runCatching { input.use { ProfileBundle.import(profiles, it) } }.getOrElse { message = "Could not import: ${it.message}"; return publish() }
+        val n = got.name
+        if (profiles.flag(n, Profiles.PINNED)) pinned.add(n)
+        if (profiles.flag(n, Profiles.LITE)) lite.add(n)
+        profiles.lastUrl(n)?.let { lastUrls[n] = it }
+        val err = if (got.proxy.kind != ProxyKind.None) setProxy(n, got.proxy) else null
+        message = "Imported as $n. It starts signed out." + (if (got.proxy.kind != ProxyKind.None && err == null) " Its proxy needs the password again (Network)." else "") + (err?.let { " Proxy not set: $it" } ?: "")
         publish()
     }
 
@@ -586,6 +640,8 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
         val wasActive = active == name
         if (wasAwake) sleep(name) // its open connections must not outlive the old setting
         if (next.kind == ProxyKind.None) proxies.remove(name) else proxies[name] = next
+        health.remove(name)
+        if (next.kind != ProxyKind.None) { main.removeCallbacks(healthTick); healthTick.run() }
         applyOverride {
             if (wasActive) open(name) else if (wasAwake) { guarded("wake after proxy") { wake(name) }; publish() }
         }
@@ -594,9 +650,28 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
     }
 
     private fun forgetProxy(name: String) {
+        health.remove(name)
         if (proxies.remove(name) == null) return
         runCatching { proxyStore.forget(name) }
         applyOverride()
+    }
+
+    /** Try the proxies of awake profiles (or only `only`) in the background, and say once when one stops answering. */
+    private fun checkProxies(only: String? = null) {
+        for ((n, spec) in proxies.entries.toList()) {
+            if (if (only != null) n != only else n !in live) continue
+            if (!testing.add(n)) continue
+            Thread {
+                val (ok, why) = ProxyNet.test(spec)
+                main.post {
+                    testing.remove(n)
+                    if (proxies[n] !== spec) return@post // changed or removed while it was being tried
+                    val was = health.put(n, ok)
+                    if (!ok && was != false && n in live) message = "$n: its proxy is not answering. $why"
+                    if (was != ok) publish()
+                }
+            }.apply { isDaemon = true }.start()
+        }
     }
 
     private fun startForwarder(): Int {
@@ -673,6 +748,8 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
             message = message,
             snapshots = snapshots,
             supported = Engine.supported(),
+            proxyHealth = health.toMap(),
+            zoom = active?.let { lookOf(it).zoom } ?: 100,
             proxies = proxies.mapNotNull { (n, sp) -> proxyLabel(sp)?.let { n to it } }.toMap(),
         )
     }
