@@ -148,7 +148,7 @@ pub fn forget(dir: &Path) {
 
 /// Write `data` to `path` so a reader sees the old file or the new one, never half of it: write a
 /// sibling `.tmp`, then rename it over. `private` makes it readable by the owner only (unix).
-fn write_atomic(path: &Path, data: &[u8], private: bool) -> io::Result<()> {
+pub(crate) fn write_atomic(path: &Path, data: &[u8], private: bool) -> io::Result<()> {
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".tmp");
     let tmp = std::path::PathBuf::from(tmp);
@@ -498,11 +498,36 @@ fn test_within(proxy: &Proxy, limit: Duration) -> Result<u32, String> {
     let start = Instant::now();
     let clock = Clock { deadline: start + limit };
     let mut stream = connect(&proxy.host, proxy.port, &clock)?;
-    match proxy.kind {
-        Kind::Socks5 => socks5_tunnel(&mut stream, proxy, &clock)?,
-        _ => http_tunnel(&mut stream, proxy, &clock)?,
-    }
+    open_tunnel(&mut stream, proxy, TARGET, &clock)?;
     Ok(u32::try_from(start.elapsed().as_millis()).unwrap_or(u32::MAX).max(1))
+}
+
+/// A direct connection to `host:port` (no proxy), within `limit`.
+pub fn dial(host: &str, port: u16, limit: Duration) -> Result<TcpStream, String> {
+    connect(host, port, &Clock { deadline: Instant::now() + limit })
+}
+
+/// A connection to `host:port` made through `proxy` (HTTP CONNECT or SOCKS5, with its login), within
+/// `limit` for everything: the connect, the login and the tunnel. What comes back carries the
+/// target's bytes and nothing else, and has no timeouts left. Never falls back to a direct
+/// connection: a proxy that fails is an error.
+pub fn tunnel(proxy: &Proxy, host: &str, port: u16, limit: Duration) -> Result<TcpStream, String> {
+    if !proxy.is_on() {
+        return Err("The proxy is not set up.".to_string());
+    }
+    let clock = Clock { deadline: Instant::now() + limit };
+    let mut stream = connect(&proxy.host, proxy.port, &clock)?;
+    open_tunnel(&mut stream, proxy, (host, port), &clock)?;
+    stream.set_read_timeout(None).map_err(|e| io_fail(&e))?;
+    stream.set_write_timeout(None).map_err(|e| io_fail(&e))?;
+    Ok(stream)
+}
+
+fn open_tunnel(stream: &mut TcpStream, proxy: &Proxy, target: (&str, u16), clock: &Clock) -> Result<(), String> {
+    match proxy.kind {
+        Kind::Socks5 => socks5_tunnel(stream, proxy, target, clock),
+        _ => http_tunnel(stream, proxy, target, clock),
+    }
 }
 
 /// One deadline for the whole test, so slow steps add up to the limit and not past it.
@@ -580,10 +605,11 @@ fn receive(stream: &mut TcpStream, buf: &mut [u8], clock: &Clock) -> Result<(), 
     Ok(())
 }
 
-/// HTTP: `CONNECT example.com:443`, with Basic login when a user is set; any 2xx status means the
-/// proxy opened the tunnel.
-fn http_tunnel(stream: &mut TcpStream, proxy: &Proxy, clock: &Clock) -> Result<(), String> {
-    let target = format!("{}:{}", TARGET.0, TARGET.1);
+/// HTTP: `CONNECT host:port`, with Basic login when a user is set; any 2xx status means the proxy
+/// opened the tunnel. The answer is read up to its blank line and no further, so the first byte
+/// the target sends is still unread when this returns.
+fn http_tunnel(stream: &mut TcpStream, proxy: &Proxy, target: (&str, u16), clock: &Clock) -> Result<(), String> {
+    let target = if target.0.contains(':') { format!("[{}]:{}", target.0, target.1) } else { format!("{}:{}", target.0, target.1) };
     let mut request = format!("CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n");
     if !proxy.user.is_empty() {
         let login = base64(format!("{}:{}", proxy.user, proxy.pass).as_bytes());
@@ -592,21 +618,21 @@ fn http_tunnel(stream: &mut TcpStream, proxy: &Proxy, clock: &Clock) -> Result<(
     request.push_str("\r\n");
     send(stream, request.as_bytes(), clock)?;
     // Only the status line matters; a tunnel's answer has no body.
-    let mut buf = [0u8; 1024];
-    let mut got = 0;
-    while got < buf.len() && !buf[..got].contains(&b'\n') {
+    let mut head = Vec::with_capacity(256);
+    let mut byte = [0u8; 1];
+    while head.len() < 8192 && !head.ends_with(b"\r\n\r\n") {
         stream.set_read_timeout(Some(clock.left()?)).map_err(|e| io_fail(&e))?;
-        match stream.read(&mut buf[got..]) {
+        match stream.read(&mut byte) {
             Ok(0) => break,
-            Ok(n) => got += n,
+            Ok(_) => head.push(byte[0]),
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
             Err(e) => return Err(io_fail(&e)),
         }
     }
-    if got == 0 {
+    if head.is_empty() {
         return Err(HUNG_UP.to_string());
     }
-    let line = String::from_utf8_lossy(&buf[..got]);
+    let line = String::from_utf8_lossy(&head);
     let mut words = line.lines().next().unwrap_or("").split_whitespace();
     let code = match (words.next(), words.next().and_then(|c| c.parse::<u16>().ok())) {
         (Some(version), Some(code)) if version.starts_with("HTTP/") => code,
@@ -621,8 +647,9 @@ fn http_tunnel(stream: &mut TcpStream, proxy: &Proxy, clock: &Clock) -> Result<(
 }
 
 /// SOCKS5 (RFC 1928): offer no login, plus username and password (RFC 1929) when a user is set,
-/// then CONNECT to the host name (address type 3), so the proxy does the lookup.
-fn socks5_tunnel(stream: &mut TcpStream, proxy: &Proxy, clock: &Clock) -> Result<(), String> {
+/// then CONNECT to the host name (address type 3), so the proxy does the lookup; an IP address goes
+/// as itself. The answer is read to its end, bound address included.
+fn socks5_tunnel(stream: &mut TcpStream, proxy: &Proxy, target: (&str, u16), clock: &Clock) -> Result<(), String> {
     let login = !proxy.user.is_empty();
     if login && (proxy.user.len() > 255 || proxy.pass.len() > 255) {
         return Err("A SOCKS5 username and password can be 255 bytes at most.".to_string());
@@ -654,21 +681,51 @@ fn socks5_tunnel(stream: &mut TcpStream, proxy: &Proxy, clock: &Clock) -> Result
         0xFF => return Err(LOGIN_NEEDED.to_string()),
         _ => return Err("The proxy wants a kind of login wisp does not support.".to_string()),
     }
-    let mut ask = vec![5, 1, 0, 3, TARGET.0.len() as u8];
-    ask.extend_from_slice(TARGET.0.as_bytes());
-    ask.extend_from_slice(&TARGET.1.to_be_bytes());
+    let mut ask = vec![5, 1, 0];
+    match target.0.parse::<IpAddr>() {
+        Ok(IpAddr::V4(ip)) => {
+            ask.push(1);
+            ask.extend_from_slice(&ip.octets());
+        }
+        Ok(IpAddr::V6(ip)) => {
+            ask.push(4);
+            ask.extend_from_slice(&ip.octets());
+        }
+        Err(_) => {
+            let name = target.0.as_bytes();
+            if name.len() > 255 {
+                return Err("That host name is too long for SOCKS5.".to_string());
+            }
+            ask.push(3);
+            ask.push(name.len() as u8);
+            ask.extend_from_slice(name);
+        }
+    }
+    ask.extend_from_slice(&target.1.to_be_bytes());
     send(stream, &ask, clock)?;
-    let mut answer = [0u8; 4]; // version, reply, reserved, address type; the address after it is not needed
+    let mut answer = [0u8; 4]; // version, reply, reserved, address type
     receive(stream, &mut answer, clock)?;
     match (answer[0], answer[1]) {
-        (5, 0) => Ok(()),
-        (5, _) => Err(NO_INTERNET.to_string()),
-        _ => Err(NOT_SOCKS.to_string()),
+        (5, 0) => {}
+        (5, _) => return Err(NO_INTERNET.to_string()),
+        _ => return Err(NOT_SOCKS.to_string()),
     }
+    // The address the proxy bound, then its port: read so that none of it is taken for the target's bytes.
+    let rest = match answer[3] {
+        1 => 4,
+        4 => 16,
+        3 => {
+            let mut len = [0u8; 1];
+            receive(stream, &mut len, clock)?;
+            len[0] as usize
+        }
+        _ => return Err(NOT_SOCKS.to_string()),
+    };
+    receive(stream, &mut vec![0u8; rest + 2], clock)
 }
 
 /// Standard base64 with padding, for the HTTP Basic login.
-fn base64(bytes: &[u8]) -> String {
+pub(crate) fn base64(bytes: &[u8]) -> String {
     const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
