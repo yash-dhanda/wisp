@@ -71,6 +71,19 @@ final class Profiles {
         return data.withUnsafeBytes { UUID(uuid: $0.loadUnaligned(as: uuid_t.self)) }
     }
 
+    /// The profile's look-alike seed: 16 random bytes made once and kept in its folder as `fp_seed` (the
+    /// same file the desktop app uses), so a rename keeps it and deleting the profile removes it.
+    func fingerprintSeed(_ name: String) throws -> [UInt8] {
+        let d = try dir(name)
+        let file = d.appendingPathComponent("fp_seed")
+        if let data = try? Data(contentsOf: file), data.count == 16 { return [UInt8](data) }
+        try fm.createDirectory(at: d, withIntermediateDirectories: true)
+        var gen = SystemRandomNumberGenerator()
+        let seed = (0..<16).map { _ in UInt8.random(in: 0...255, using: &gen) }
+        try Data(seed).write(to: file, options: .atomic)
+        return seed
+    }
+
     func lastUrl(_ name: String) -> String? {
         guard let d = try? dir(name),
               let s = try? String(contentsOf: d.appendingPathComponent("last_url"), encoding: .utf8) else { return nil }

@@ -129,6 +129,8 @@ final class Hub: NSObject, ObservableObject {
         config.allowsInlineMediaPlayback = true
         config.preferences.isElementFullscreenEnabled = true
         config.mediaTypesRequiringUserActionForPlayback = .all
+        // Each profile gets its own core count, memory and rendering noise; the screen is left alone on iPhone.
+        config.userContentController.addUserScript(Fingerprint.userScript(try profiles.fingerprintSeed(name), desktop: false))
         if let hostsList { config.userContentController.add(hostsList) }
         if lite.contains(name), let liteList { config.userContentController.add(liteList) }
         let view = WKWebView(frame: .zero, configuration: config)
@@ -352,7 +354,10 @@ final class Hub: NSObject, ObservableObject {
         Task { @MainActor [weak self] in
             // Stores no profile owns (deleted while a page held them, or left by a failed rename).
             guard let self else { return }
-            let ids = await WKWebsiteDataStore.fetchAllDataStoreIdentifiers()
+            // The completion-handler form: the iOS 27 SDK renames the async one, this exists in every SDK.
+            let ids = await withCheckedContinuation { (k: CheckedContinuation<[UUID], Never>) in
+                WKWebsiteDataStore.fetchAllDataStoreIdentifiers { k.resume(returning: $0) }
+            }
             let keep = Set(self.profiles.names().compactMap { self.profiles.existingStoreID($0) })
             for id in ids where !keep.contains(id) { try? await WKWebsiteDataStore.remove(forIdentifier: id) }
         }
