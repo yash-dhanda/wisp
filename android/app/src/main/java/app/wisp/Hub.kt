@@ -28,6 +28,8 @@ import kotlinx.coroutines.flow.StateFlow
 
 private const val HISTORY_MAX = 200
 private const val HEALTH_MS = 300_000L
+private const val TEST_GAP_MS = 1_500L // between the tests of two profiles
+private const val RETEST_MS = 20_000L // a failed test is tried again this much later
 private const val DATA_MS = 5_000L
 
 /** The activity's side of things the Hub cannot do alone. */
@@ -116,7 +118,19 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
     private val proxies = ConcurrentHashMap<String, ProxySpec>().also { m ->
         profiles.names().forEach { n -> proxyStore.load(n).takeIf { it.kind != ProxyKind.None }?.let { m[n] = it } }
     }
+    // Profiles that were given a proxy and not set back to None by the user (a file in their folder). They never go direct,
+    // even if the proxy settings above are lost or cannot be read; nothing but the user's own None removes the lock.
+    private val locked: MutableSet<String> = ConcurrentHashMap.newKeySet<String>().also { s ->
+        profiles.names().forEach { n ->
+            // Profiles given a proxy before the lock existed get theirs now.
+            if (proxies.containsKey(n) && !profiles.flag(n, PROXY_LOCK)) runCatching { profiles.setFlag(n, PROXY_LOCK, true) }
+            if (profiles.flag(n, PROXY_LOCK) || proxies.containsKey(n)) s.add(n)
+        }
+    }
+    private fun isProxied(name: String) = proxies.containsKey(name) || name in locked
     private val health = ConcurrentHashMap<String, Boolean>()
+    private val strikes = HashMap<String, Int>() // failed proxy tests in a row (main thread only)
+    private val bytesAtTest = HashMap<String, Long>() // a profile's traffic when its last test started (main thread only)
     private val testing = HashSet<String>() // proxies being tried right now (main thread only)
     private val healthTick: Runnable = Runnable { checkProxies(); if (proxies.isNotEmpty()) main.postDelayed(healthTick, HEALTH_MS) }
     private val looks = HashMap<String, Look>()
@@ -186,9 +200,9 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
             applyOverride()
             throw IllegalStateException("wisp's proxy helper stopped, so no page loads. It is restarting: try again in a moment.")
         }
-        if (proxies.containsKey(name) && !overrideOn) throw IllegalStateException("the proxy is not in place, so this profile loads nothing.")
+        if (isProxied(name) && !overrideOn) throw IllegalStateException("the proxy is not in place, so this profile loads nothing.")
         profiles.create(name)
-        val page = Engine.create(context, name, profiles.engineId(name), profiles.fpSeed(name), rules, name in lite, lookOf(name), proxies.containsKey(name), this)
+        val page = Engine.create(context, name, profiles.engineId(name), profiles.fpSeed(name), rules, name in lite, lookOf(name), isProxied(name), this)
         live[name] = Live(page, 0, profiles.history(name).toMutableList())
         if (proxies.containsKey(name)) checkProxies(name)
         try { page.view.loadUrl(first ?: profiles.lastUrl(name) ?: profiles.home() ?: if (google()) GOOGLE else HOME) } catch (e: Throwable) {
@@ -270,6 +284,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
             publish(); return false
         }
         proxies.remove(old)?.let { proxies[new] = it; proxyStore.rename(old, new) }
+        if (locked.remove(old)) locked.add(new) // the lock file moved with the folder
         health.remove(old); looks.remove(old)?.let { looks[new] = it }
         dataBase.remove(old)?.let { dataBase[new] = it }; traffic.rename(old, new)
         for (set in listOf(pinned, lite)) if (set.remove(old)) set.add(new)
@@ -619,6 +634,11 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
         else callback?.onCustomViewHidden()
     }
     override fun onDownload(profile: String, url: String, userAgent: String, contentDisposition: String, mimeType: String) {
+        // Android's downloader fetches the file itself, from the phone's own address: never for a profile with a proxy.
+        if (isProxied(profile)) {
+            message = "$profile: downloads are off in profiles with a proxy, because Android's downloader would fetch the file without the proxy."
+            return publish()
+        }
         host?.download(profile, profiles.engineId(profile), url, userAgent, contentDisposition, mimeType)
     }
 
@@ -627,7 +647,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
     // ---- proxy ----
 
     /** The forwarder's answer for a profile: never direct for an unknown profile or unusable settings. Runs on forwarder threads. */
-    private fun routeOf(id: String): Route = chooseRoute(profiles.exists(id), proxies[id])
+    private fun routeOf(id: String): Route = chooseRoute(profiles.exists(id), proxies[id], id in locked)
 
     private fun reportProxy(profile: String, text: String) = main.post {
         val m = "$profile: $text"
@@ -643,7 +663,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
     }
 
     override fun onLoadError(profile: String, description: String) {
-        if (!proxies.containsKey(profile) && !overrideOn) return
+        if (!isProxied(profile) && !overrideOn) return
         proxyErrorAdvice(description, loginAnswered)?.let { message = "$profile: $it"; publish() }
     }
 
@@ -674,7 +694,17 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
         val next = withSavedPass(name, spec)
         proxyProblem(next)?.let { return it }
         if (next.kind != ProxyKind.None && !ProxyNet.supported()) return "This phone's Android System WebView cannot use a proxy. Update it from the Play Store."
+        // The lock goes on before the proxy is saved, and comes off only once None is: at no moment can this profile go direct
+        // while it still has a proxy.
+        if (next.kind != ProxyKind.None) {
+            runCatching { profiles.setFlag(name, PROXY_LOCK, true) }.onFailure { return "Could not save the proxy: ${it.message}" }
+            locked.add(name)
+        }
         runCatching { proxyStore.save(name, next) }.onFailure { return "Could not save the proxy: ${it.message}" }
+        if (next.kind == ProxyKind.None) {
+            runCatching { profiles.setFlag(name, PROXY_LOCK, false) }.onFailure { return "Could not take the proxy off: ${it.message}" }
+            locked.remove(name)
+        }
         // A timezone that follows the proxy means nothing without one.
         if (next.kind == ProxyKind.None && lookOf(name).tz == "auto") {
             val l = lookOf(name).copy(tz = "", tzAuto = "")
@@ -684,7 +714,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
         val wasActive = active == name
         if (wasAwake) sleep(name) // its open connections must not outlive the old setting
         if (next.kind == ProxyKind.None) proxies.remove(name) else proxies[name] = next
-        health.remove(name)
+        health.remove(name); strikes.remove(name)
         if (next.kind != ProxyKind.None) { main.removeCallbacks(healthTick); healthTick.run() }
         applyOverride {
             if (wasActive) open(name) else if (wasAwake) { guarded("wake after proxy") { wake(name) }; publish() }
@@ -695,31 +725,50 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
     }
 
     private fun forgetProxy(name: String) {
-        health.remove(name)
+        health.remove(name); strikes.remove(name); locked.remove(name) // the profile itself is gone
         if (proxies.remove(name) == null) return
         runCatching { proxyStore.forget(name) }
         applyOverride()
     }
 
-    /** Try the proxies of awake profiles (or only `only`) in the background, and say once when one stops answering. */
+    /**
+     * Try the proxies of awake profiles (or only `only`) in the background, a second apart rather than all at once, and say once
+     * when one stops answering. This only labels the profile: it never changes where its pages go. A proxy counts as down only
+     * after two failed tries in a row with no page traffic through it in between, since rotating residential proxies are often
+     * slow to open a first connection.
+     */
     private fun checkProxies(only: String? = null) {
+        var delay = 0L
         for ((n, spec) in proxies.entries.toList()) {
             if (if (only != null) n != only else n !in live) continue
-            if (!testing.add(n)) continue
-            Thread {
-                val (ok, why) = ProxyNet.test(spec)
-                main.post {
-                    testing.remove(n)
-                    if (proxies[n] !== spec) return@post // changed or removed while it was being tried
-                    val was = health.put(n, ok)
-                    if (!ok && was != false && n in live) message = "$n: its proxy is not answering. $why"
-                    if (was != ok) publish()
-                }
-            }.apply { isDaemon = true }.start()
+            if (n in testing) continue
+            testing.add(n)
+            bytesAtTest[n] = traffic.session(n)
+            main.postDelayed({
+                Thread {
+                    val (ok, why) = ProxyNet.test(spec)
+                    main.post { tested(n, spec, ok, why) }
+                }.apply { isDaemon = true }.start()
+            }, delay)
+            delay += TEST_GAP_MS
         }
     }
 
-    private fun wantOverride() = needsOverride(proxies.values) || countAll()
+    private fun tested(n: String, spec: ProxySpec, ok: Boolean, why: String) {
+        testing.remove(n)
+        if (proxies[n] !== spec) return // changed or removed while it was being tried
+        // Pages loaded through it meanwhile: it works, whatever the test said.
+        val alive = ok || traffic.session(n) > (bytesAtTest[n] ?: Long.MAX_VALUE)
+        val miss = if (alive) 0 else (strikes[n] ?: 0) + 1
+        strikes[n] = miss
+        if (miss == 1) { main.postDelayed({ if (n in live) checkProxies(n) }, RETEST_MS); return } // try once more before saying so
+        val up = miss == 0
+        val was = health.put(n, up)
+        if (!up && was != false && n in live) message = "$n: its proxy is not answering, so this profile loads nothing until it does. $why"
+        if (was != up) publish()
+    }
+
+    private fun wantOverride() = needsOverride(proxies.values) || locked.isNotEmpty() || countAll()
 
     private fun countAll() = profiles.setting("count_all") == 1L
 
@@ -818,7 +867,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
             message = message,
             snapshots = snapshots,
             supported = Engine.supported(),
-            proxyHealth = health.toMap(),
+            proxyHealth = health.toMap() + locked.filter { it !in proxies }.associateWith { false }, // lost settings: down
             dataSession = traffic.all(),
             dataTotal = all.associateWith { dataTotalOf(it) }.filterValues { it > 0 },
             dataSessionAll = traffic.sessionAll(),
@@ -826,7 +875,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
             counting = overrideOn,
             countAll = countAll(),
             zoom = active?.let { lookOf(it).zoom } ?: 100,
-            proxies = proxies.mapNotNull { (n, sp) -> proxyLabel(sp)?.let { n to it } }.toMap(),
+            proxies = proxies.mapNotNull { (n, sp) -> proxyLabel(sp)?.let { n to it } }.toMap() + locked.filter { it !in proxies }.associateWith { "settings lost" },
         )
     }
 }

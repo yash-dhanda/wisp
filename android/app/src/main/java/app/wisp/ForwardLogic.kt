@@ -169,8 +169,13 @@ sealed interface Route {
 }
 
 /** Where a profile's connections go. An unknown profile or unusable settings are refused, never sent direct. */
-fun chooseRoute(profileExists: Boolean, spec: ProxySpec?): Route = when {
+/**
+ * `locked`: the profile was given a proxy and the user has not set it back to None. Such a profile never goes direct, even when
+ * its proxy settings can no longer be read: only choosing None in its Network settings takes the lock away.
+ */
+fun chooseRoute(profileExists: Boolean, spec: ProxySpec?, locked: Boolean = false): Route = when {
     !profileExists -> Route.Refuse("unknown profile", false)
+    (spec == null || spec.kind == ProxyKind.None) && locked -> Route.Refuse(LOCK_LOST, true)
     spec == null || spec.kind == ProxyKind.None -> Route.Direct
     proxyProblem(spec) != null -> Route.Refuse("The saved proxy settings are not valid, so this profile loads nothing. Open its Network settings.", true)
     else -> Route.Via(spec)
@@ -181,3 +186,8 @@ fun responseBytes(code: Int, reason: String, text: String, extra: String = ""): 
     val head = "HTTP/1.1 $code $reason\r\n$extra" + "Content-Type: text/plain; charset=utf-8\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n"
     return head.toByteArray(Charsets.ISO_8859_1) + body
 }
+
+const val LOCK_LOST = "This profile has a proxy, but its settings could not be read, so it loads nothing. Set the proxy again, or choose None in its Network settings to let it go direct."
+
+/** The file in a profile's folder that says it has a proxy. Only choosing None in the profile's settings removes it. */
+const val PROXY_LOCK = "proxy_lock"

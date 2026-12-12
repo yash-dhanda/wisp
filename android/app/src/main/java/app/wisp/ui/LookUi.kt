@@ -70,14 +70,21 @@ fun LookDialog(hub: Hub, name: String, onDone: () -> Unit) {
                 )
                 if (proxied) TextButton(onClick = { hub.matchProxy(name); onDone() }) { Text("Look up the proxy's timezone now") }
                 Text("WebRTC", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 8.dp))
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(selected = rtc == "", onClick = { rtc = "" }, label = { Text(if (proxied) "Relay only" else "Normal") })
-                    FilterChip(selected = rtc == "off", onClick = { rtc = "off" }, label = { Text("Off") })
+                if (proxied) {
+                    Text(
+                        "Off while this profile has a proxy. A page could otherwise reach a relay server from the phone's own address, around the proxy. Video calls do not work here.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(selected = rtc == "", onClick = { rtc = "" }, label = { Text("Normal") })
+                        FilterChip(selected = rtc == "off", onClick = { rtc = "off" }, label = { Text("Off") })
+                    }
+                    Text(
+                        "WebRTC can show a page the phone's own address. Off removes it, and video calls stop working. With a proxy it is always off.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
-                Text(
-                    "WebRTC can show a page the phone's own address. With a proxy it is limited to relayed connections; Off removes it, and video calls stop working.",
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
             }
         },
         confirmButton = {

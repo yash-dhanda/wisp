@@ -61,6 +61,20 @@ class ForwardLogicTest {
         assertTrue(broken.loud)
     }
 
+    @Test fun aLockedProfileNeverGoesDirect() {
+        // Its proxy settings were lost or cannot be read: it loads nothing, and says why.
+        val gone = chooseRoute(true, null, locked = true) as Route.Refuse
+        assertTrue(gone.loud)
+        assertEquals(LOCK_LOST, gone.why)
+        assertTrue(chooseRoute(true, ProxySpec(), locked = true) is Route.Refuse)
+        // A good proxy is used as usual, and a broken one is still refused.
+        val spec = ProxySpec(ProxyKind.Http, "h.example", 8080)
+        assertEquals(spec, (chooseRoute(true, spec, locked = true) as Route.Via).spec)
+        assertTrue(chooseRoute(true, ProxySpec(ProxyKind.Http, "", 0), locked = true) is Route.Refuse)
+        // Only a profile without the lock may go direct.
+        assertTrue(chooseRoute(true, null, locked = false) === Route.Direct)
+    }
+
     @Test fun plainHeadDropsOurLoginAndForcesClose() {
         val r = classify(head("GET http://h.example/p HTTP/1.1\nHost: h.example\nProxy-Authorization: Basic x\nProxy-Connection: keep-alive\nAccept: */*\n\n")) as Request.Plain
         val direct = String(plainHead(r, null))

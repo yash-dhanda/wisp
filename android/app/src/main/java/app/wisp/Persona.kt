@@ -22,14 +22,17 @@ object Persona {
 
     fun isDesktop(ua: String) = ua == "windows" || ua == "linux"
 
-    /** The script for a profile, or "" when nothing changes. `proxied`: it has a proxy, so WebRTC goes relay only. */
+    /**
+     * The script for a profile, or "" when nothing changes. `proxied`: it has a proxy, so WebRTC is removed entirely. Relay only
+     * is not enough: the relay (TURN) server is reached over UDP from the phone's own address, around the proxy.
+     */
     fun script(look: Look, seed: ByteArray, proxied: Boolean): String {
         val pieces = buildList {
             if (look.lang.isNotEmpty()) add(language(look.lang))
             if (isDesktop(look.ua)) { add(desktop(look.ua, seed)); add(PLUGINS) }
             look.zone?.let { add(timezone(it)) }
             if (look.tz == "auto" && validGeo(look.geo)) add(geolocation(look.geo, seed))
-            if (look.rtc == "off") add(RTC_OFF) else if (proxied) add(RTC_RELAY)
+            if (look.rtc == "off" || proxied) add(RTC_OFF)
         }
         return if (pieces.isEmpty()) "" else "(()=>{$HELPERS${pieces.joinToString("")}})();"
     }
@@ -149,18 +152,6 @@ for(const [a,list] of [[pa,plugins],[ma,mimes]]){
   Object.defineProperty(a,Symbol.iterator,{value:function(){return list[Symbol.iterator]()}});
 }
 def(Navigator.prototype,'plugins',pa);def(Navigator.prototype,'mimeTypes',ma);def(Navigator.prototype,'pdfViewerEnabled',true);
-""")
-
-    /** WebRTC may only use relay candidates, so a page never learns the phone's own or its real public address. */
-    private val RTC_RELAY = piece("""
-for(const n of ['RTCPeerConnection','webkitRTCPeerConnection']){
-  const O=window[n];if(typeof O!=='function')continue;
-  const W=function RTCPeerConnection(cfg){const c=Object.assign({},cfg);c.iceTransportPolicy='relay';const a=[c];for(let i=1;i<arguments.length;i++)a.push(arguments[i]);return Reflect.construct(O,a,new.target||W)};
-  W.prototype=O.prototype;
-  if(O.generateCertificate)W.generateCertificate=O.generateCertificate;
-  try{Object.defineProperty(O.prototype,'constructor',{value:W,writable:true,configurable:true})}catch(e){}
-  mask(W,O);window[n]=W;
-}
 """)
 
     private val RTC_OFF = piece("""

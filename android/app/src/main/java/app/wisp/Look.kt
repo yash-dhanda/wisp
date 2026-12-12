@@ -18,7 +18,7 @@ data class Look(
     val tz: String = "",
     /** The zone found for the proxy's exit address, when `tz` is "auto". */
     val tzAuto: String = "",
-    /** "" WebRTC follows the proxy (relay only), "off" the page gets no WebRTC at all. */
+    /** "" WebRTC is normal without a proxy and off with one; "off" the page never gets WebRTC. */
     val rtc: String = "",
     /** "lat,lon" of the proxy's exit, found with `tzAuto`. Pages that ask for the location get it (jittered per profile). */
     val geo: String = "",

@@ -29,7 +29,10 @@ class PersonaTest {
 
     @Test fun nothingChangesForThePhoneDefault() {
         assertEquals("", Persona.script(Look(), seed, proxied = false))
-        assertTrue(Persona.script(Look(), seed, proxied = true).contains("relay")) // a proxy alone limits WebRTC
+        val proxied = Persona.script(Look(), seed, proxied = true)
+        assertTrue(proxied.contains("delete window")) // a proxy alone takes WebRTC away: a relay would still see the phone
+        assertFalse(proxied.contains("iceTransportPolicy"))
+        assertTrue(Persona.script(Look(rtc = ""), seed, proxied = true).contains("delete window"))
         assertTrue(Persona.script(Look(rtc = "off"), seed, proxied = false).contains("delete window"))
         assertTrue(Persona.script(Look(ua = "windows"), seed, false).contains("Win32"))
         assertTrue(Persona.script(Look(ua = "linux"), seed, false).contains("Linux x86_64"))

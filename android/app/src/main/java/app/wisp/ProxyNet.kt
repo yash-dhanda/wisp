@@ -14,8 +14,9 @@ import javax.net.ssl.SSLSocketFactory
 
 /** What wisp does with proxies besides keeping them: point WebView at the forwarder, and test one. */
 object ProxyNet {
-    private const val TEST_HOST = "example.com"
-    private const val TEST_MS = 10_000
+    // Two plain sites; the test passes when either answers. Rotating residential proxies can take many seconds to connect.
+    private val TEST_HOSTS = listOf("example.com", "www.gstatic.com")
+    private const val TEST_MS = 20_000
 
     /** Whether this WebView can take an app-wide proxy at all. */
     fun supported(): Boolean = runCatching { WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE) }.getOrDefault(false)
@@ -46,17 +47,28 @@ object ProxyNet {
     fun test(spec: ProxySpec): Pair<Boolean, String> {
         proxyProblem(spec)?.let { return false to it }
         if (spec.kind == ProxyKind.None) return false to "Choose HTTP or SOCKS5 first."
+        var last = ""
+        for (host in TEST_HOSTS) {
+            val (ok, why) = testOnce(spec, host)
+            if (ok) return true to why
+            last = why
+            if (why == NEEDS_LOGIN) break // the login is wrong: another site will not change that
+        }
+        return false to last
+    }
+
+    private fun testOnce(spec: ProxySpec, host: String): Pair<Boolean, String> {
         var sock: java.net.Socket? = null
         return try {
             val start = System.nanoTime()
-            val tunnel = Upstream.open(spec, TEST_HOST, 443, TEST_MS)
+            val tunnel = Upstream.open(spec, host, 443, TEST_MS)
             sock = tunnel
             tunnel.soTimeout = TEST_MS
-            val ssl = (SSLSocketFactory.getDefault() as SSLSocketFactory).createSocket(tunnel, TEST_HOST, 443, true) as SSLSocket
+            val ssl = (SSLSocketFactory.getDefault() as SSLSocketFactory).createSocket(tunnel, host, 443, true) as SSLSocket
             sock = ssl
             ssl.sslParameters = ssl.sslParameters.apply { endpointIdentificationAlgorithm = "HTTPS" }
             ssl.startHandshake()
-            ssl.getOutputStream().apply { write("HEAD / HTTP/1.1\r\nHost: $TEST_HOST\r\nConnection: close\r\n\r\n".toByteArray()); flush() }
+            ssl.getOutputStream().apply { write("HEAD / HTTP/1.1\r\nHost: $host\r\nConnection: close\r\n\r\n".toByteArray()); flush() }
             val line = ssl.getInputStream().bufferedReader(Charsets.ISO_8859_1).readLine().orEmpty()
             val ms = (System.nanoTime() - start) / 1_000_000
             if (line.startsWith("HTTP/")) true to "Connected in $ms ms" else false to "Reached the proxy, but the site's answer made no sense."
