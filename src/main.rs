@@ -39,6 +39,8 @@ use mac::{adblock, mem, quiet};
 mod win;
 #[cfg(windows)]
 use win::{adblock, mem, quiet};
+#[cfg(any(windows, test))]
+mod winproxy;
 mod network;
 mod fingerprint;
 mod pool;
@@ -612,8 +614,13 @@ impl App {
         // gets its own WebView2 profile inside it (below), which keeps site data apart.
         #[cfg(not(windows))]
         let mut ctx = WebContext::new(Some(dir.clone()));
+        // Except a profile with a proxy: WebView2 takes proxy flags per folder, so it gets a
+        // folder of its own, shared with the profiles on the same proxy (`win::environment`).
         #[cfg(windows)]
-        let mut ctx = WebContext::new(Some(self.root.join(win::SHARED)));
+        let (env_dir, env_args) =
+            win::environment(&self.root, &net, self.bench).map_err(|e| format!("Proxy: {e}"))?;
+        #[cfg(windows)]
+        let mut ctx = WebContext::new(Some(env_dir));
         let (proxy, owner) = (self.proxy.clone(), name.to_string());
         let (keys, asker) = (self.proxy.clone(), name.to_string());
         let builder = WebViewBuilder::new_with_web_context(&mut ctx)
@@ -673,13 +680,21 @@ impl App {
         let builder = {
             use wry::WebViewBuilderExtWindows;
             let id: String = store_id(&dir)?.iter().map(|b| format!("{b:02x}")).collect();
-            builder.with_profile_name(id)
+            let builder = builder.with_profile_name(id);
+            // These replace wry's own arguments (win::environment repeats them), and must be the
+            // same for every profile in one folder.
+            match env_args {
+                Some(args) => builder.with_additional_browser_args(args),
+                None => builder,
+            }
         };
         let view = self.host.attach(builder)?;
         #[cfg(windows)]
         win::remember_data(&view, &dir).map_err(|e| {
             format!("This WebView2 is too old to keep profiles apart ({e}). Update Microsoft Edge WebView2 Runtime.")
         })?;
+        #[cfg(windows)]
+        win::proxy_login(&view, &net).map_err(|e| format!("The proxy login could not be set up ({e})."))?;
         adblock::apply(&view);
         if self.lite.contains(name) {
             set_lite(&view, true);
