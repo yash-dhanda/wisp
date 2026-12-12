@@ -867,7 +867,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
             message = message,
             snapshots = snapshots,
             supported = Engine.supported(),
-            proxyHealth = health.toMap() + locked.filter { it !in proxies }.associateWith { false }, // lost settings: down
+            proxyHealth = health.toMap() + locked.filter { !proxies.containsKey(it) }.associateWith { false }, // lost settings: down
             dataSession = traffic.all(),
             dataTotal = all.associateWith { dataTotalOf(it) }.filterValues { it > 0 },
             dataSessionAll = traffic.sessionAll(),
@@ -875,7 +875,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
             counting = overrideOn,
             countAll = countAll(),
             zoom = active?.let { lookOf(it).zoom } ?: 100,
-            proxies = proxies.mapNotNull { (n, sp) -> proxyLabel(sp)?.let { n to it } }.toMap() + locked.filter { it !in proxies }.associateWith { "settings lost" },
+            proxies = proxies.mapNotNull { (n, sp) -> proxyLabel(sp)?.let { n to it } }.toMap() + locked.filter { !proxies.containsKey(it) }.associateWith { "settings lost" },
         )
     }
 }
