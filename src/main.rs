@@ -607,7 +607,8 @@ impl App {
         // The profile's proxy, set before its page loads: a proxy changed on a live store only reaches
         // connections opened afterwards, so editing one puts the profile to sleep first.
         #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
-        let net = network::load(&dir);
+        // A profile with a proxy never opens without it (see network::LOCK).
+        let net = network::load_checked(&dir)?;
         // One data folder per profile = separate cookies, storage and cache. Not on Windows: one
         // WebView2 folder per profile would also mean one browser and GPU process per profile.
         // There all profiles share wisp's WebView2 folder, and so those processes, and each

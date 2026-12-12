@@ -14,6 +14,11 @@ use std::time::{Duration, Instant};
 /// in wry's webview2 module). `with_additional_browser_args` replaces that, so it is repeated here:
 /// otherwise a proxied profile would get the "mini menu" and SmartScreen the others have off.
 const WRY_DEFAULTS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection";
+/// Nothing of a proxied profile may go around its proxy. WebRTC may only use connections through
+/// the proxy (no UDP from this PC's own address), and QUIC, which runs over UDP, is off. A proxy
+/// that fails is never replaced by a direct connection: Chromium only does that when the proxy
+/// list says DIRECT, and ours never does.
+const STRICT: &str = "--force-webrtc-ip-handling-policy=disable_non_proxied_udp --disable-quic";
 
 /// The host as it goes into a browser argument: lowercase, with an IPv6 address in brackets. None
 /// unless it is a plain host name (letters, digits, `-`, `_`, dots between labels) or an IPv6
@@ -56,7 +61,7 @@ pub fn browser_args(proxy: &Proxy) -> Option<String> {
         return None;
     }
     let host = clean_host(&proxy.host)?;
-    Some(format!("{WRY_DEFAULTS} --proxy-server={}://{host}:{}", scheme(proxy.kind)?, proxy.port))
+    Some(format!("{WRY_DEFAULTS} --proxy-server={}://{host}:{} {STRICT}", scheme(proxy.kind)?, proxy.port))
 }
 
 /// FNV-1a, 64 bit. Written out, not `DefaultHasher`, whose results may change between Rust
@@ -182,11 +187,11 @@ mod tests {
         let defaults = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection";
         assert_eq!(
             browser_args(&http("Proxy.Example.com", 8080)).as_deref(),
-            Some(format!("{defaults} --proxy-server=http://proxy.example.com:8080").as_str())
+            Some(format!("{defaults} --proxy-server=http://proxy.example.com:8080 {STRICT}").as_str())
         );
         assert_eq!(
             browser_args(&proxy(Kind::Socks5, "::1", 1080)).as_deref(),
-            Some(format!("{defaults} --proxy-server=socks5://[::1]:1080").as_str())
+            Some(format!("{defaults} --proxy-server=socks5://[::1]:1080 {STRICT}").as_str())
         );
         // The login never goes on the command line (any process can read it there).
         let login = Proxy { user: "alice".into(), pass: "s3cret".into(), ..http("p.example.com", 3128) };

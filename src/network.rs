@@ -86,6 +86,24 @@ const FILE: &str = "network";
 
 const INCOMPLETE: &str = "Something is missing from the proxy form.";
 
+/// A file in a profile's folder that says it has a proxy. Written before a proxy is saved, removed
+/// only when the user sets the proxy to None (`save` with a proxy that is off). While it is there,
+/// the profile never opens without its proxy, even if the proxy's own settings are lost.
+pub const LOCK: &str = "proxy_lock";
+
+/// Why a locked profile with no readable proxy does not open.
+pub const LOCK_LOST: &str = "This profile has a proxy, but its settings could not be read, so it does not open. Set its proxy again, or choose None in its Network settings to let it go direct.";
+
+/// `load`, for opening a profile: a profile that has the lock but no readable proxy is refused,
+/// never opened direct.
+pub fn load_checked(dir: &Path) -> Result<Proxy, String> {
+    let proxy = load(dir);
+    if !proxy.is_on() && dir.join(LOCK).exists() {
+        return Err(LOCK_LOST.to_string());
+    }
+    Ok(proxy)
+}
+
 /// The profile's saved proxy, password included. `Proxy::default()` (no proxy) when none is saved,
 /// or the file is damaged.
 pub fn load(dir: &Path) -> Proxy {
@@ -125,14 +143,20 @@ pub fn has_secret(dir: &Path) -> bool {
 /// off removes what was saved. A password of `KEEP` leaves the stored one as it is.
 pub fn save(dir: &Path, proxy: &Proxy) -> io::Result<()> {
     if !proxy.is_on() {
+        // The user chose None: the only way a profile's lock comes off.
         forget(dir);
-        return Ok(());
+        return match fs::remove_file(dir.join(LOCK)) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        };
     }
     // Refuse what `settings` would later read as damaged: that would silently turn the proxy off.
     let fields = format!("{}\t{}\t{}\t{}\t{}", proxy.kind.word(), proxy.host, proxy.port, proxy.user, proxy.pass);
     parse_proxy(&fields).map_err(io::Error::other)?;
+    // The lock first: from here on the profile cannot open without a proxy, whatever fails below.
+    write_atomic(&dir.join(LOCK), b"", false)?;
     if proxy.pass != KEEP {
-        secret::set(dir, &proxy.pass)?; // first: if the store says no, the old settings stay whole
+        secret::set(dir, &proxy.pass)?; // if the store says no, the old settings stay whole
     }
     let text = format!("kind={}\nhost={}\nport={}\nuser={}\n", proxy.kind.word(), proxy.host, proxy.port, proxy.user);
     write_atomic(&dir.join(FILE), text.as_bytes(), false)
@@ -686,6 +710,29 @@ fn base64(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_profile_with_a_proxy_never_opens_without_it() {
+        let dir = std::env::temp_dir().join(format!("wisp-lock-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        assert!(!load_checked(&dir).unwrap().is_on(), "a profile never given a proxy goes direct");
+        let proxy = parse_proxy("http\tproxy.example.com\t8080\t\t").unwrap();
+        save(&dir, &proxy).unwrap();
+        assert!(dir.join(LOCK).exists(), "saving a proxy locks the profile");
+        assert!(load_checked(&dir).unwrap().is_on());
+        // The settings file is lost or damaged: refused, not direct.
+        fs::write(dir.join(FILE), "kind=nonsense\n").unwrap();
+        assert_eq!(load_checked(&dir).unwrap_err(), LOCK_LOST);
+        fs::remove_file(dir.join(FILE)).unwrap();
+        assert_eq!(load_checked(&dir).unwrap_err(), LOCK_LOST);
+        // Only the user's None takes the lock off.
+        save(&dir, &Proxy::default()).unwrap();
+        assert!(!dir.join(LOCK).exists());
+        assert!(!load_checked(&dir).unwrap().is_on());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     use super::*;
     use std::{
         net::TcpListener,
