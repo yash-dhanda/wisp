@@ -67,7 +67,7 @@ object Match {
         }
     }
 
-    /** A Chrome match pattern (`*://*.example.com/*`, `<all_urls>`), or null when it is not valid. */
+    /** A Chrome match pattern (scheme, host and path with wildcards, or `<all_urls>`), or null when it is not valid. */
     fun pattern(p: String): Rx? {
         if (p == "<all_urls>") return Rx("^https?://.*$", "")
         val m = Regex("^(\\*|https?|file|ftp)://([^/]*)(/.*)$").find(p) ?: return null
