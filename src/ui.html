@@ -334,6 +334,33 @@
   .out.bad svg { color: var(--danger); }
   .spin { flex: none; width: 12px; height: 12px; margin-top: 2px; border-radius: 50%; border: 2px solid var(--accent); border-right-color: transparent; animation: spin .9s linear infinite; }
 
+  /* Update notice, the two settings under the gauge, and the Scripts panel. */
+  .upd { display: flex; align-items: center; gap: 6px; margin: 6px 0 0; padding: 6px 6px 6px 12px; font-size: 12px; background: var(--layer); border-radius: var(--r-card); box-shadow: var(--card); }
+  .upd[hidden] { display: none; }
+  .upd span { flex: 1; min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
+  .upd .btn { height: 26px; padding: 0 10px; }
+  .upd .icon { width: 26px; height: 26px; color: var(--muted); }
+  .opts { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; font-size: 12px; color: var(--muted); }
+  .chk { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+  .chk input { margin: 0; width: 16px; height: 16px; accent-color: var(--accent); }
+  .opts .btn { align-self: flex-start; height: 26px; padding: 0 10px; }
+  .sdlg-list { margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; max-height: 46vh; overflow-y: auto; }
+  .sc { padding: 8px 10px; border-radius: var(--r); background: var(--layer-focus); box-shadow: var(--card); display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+  .sc b { font-weight: 600; overflow-wrap: anywhere; }
+  .sc .ver, .sc .here { font-size: 11px; color: var(--muted); font-weight: 400; margin-left: 6px; }
+  .sc .here { color: var(--accent-text); }
+  .sc p { font-size: 12px; color: var(--muted); line-height: 1.4; overflow-wrap: anywhere; }
+  .sc .row { display: flex; flex-wrap: wrap; gap: 2px 4px; }
+  .sc .row label { display: flex; align-items: center; gap: 5px; font-size: 12px; margin-right: 8px; cursor: pointer; }
+  .sc .row input { margin: 0; accent-color: var(--accent); }
+  .kv { font-size: 12px; line-height: 1.45; display: flex; flex-direction: column; gap: 2px; }
+  .kv dt { font-weight: 600; color: var(--muted); margin-top: 6px; }
+  .kv dd { margin: 0; overflow-wrap: anywhere; }
+  .kv ul { margin: 0; padding-left: 16px; max-height: 120px; overflow-y: auto; display: block; list-style: disc; }
+  .kv li { display: list-item; min-height: 0; background: none; }
+  .src { font: 11px/1.4 ui-monospace, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 52vh; overflow-y: auto; padding: 8px; background: var(--layer-focus); border-radius: var(--r); box-shadow: var(--field); user-select: text; }
+  textarea.tx { height: 160px; padding: 8px 10px; resize: vertical; font: 11px/1.4 ui-monospace, Consolas, monospace; }
+
   #err { margin-top: 6px; padding: 0 4px; font-size: 12px; line-height: 1.45; color: var(--danger); overflow-wrap: anywhere; }
   #err:empty { display: none; }
 
@@ -405,6 +432,12 @@
   <span class="kbd" aria-hidden="true"></span>
 </div>
 
+<div id="upd" class="upd" role="status" hidden>
+  <span id="upd-text"></span>
+  <button class="btn primary" id="upd-go" title="Opens the download page in your browser">Update</button>
+  <button class="icon" id="upd-x" aria-label="Dismiss the update notice" title="Dismiss">✕</button>
+</div>
+
 <div id="list" role="region" aria-label="Profiles"></div>
 <div id="say" class="sr" aria-live="polite"></div>
 <div id="err" role="alert"></div>
@@ -425,6 +458,12 @@
       <input id="floor" type="number" min="0" step="0.5" inputmode="decimal" placeholder="off" aria-label="RAM to keep free, in GB, empty for off"> GB</label>
   </div>
   <p id="full" hidden></p>
+  <div class="opts">
+    <label class="chk" title="Scrolling or dragging down at the top of a page reloads it, like Chrome. Changes apply at once."><input type="checkbox" id="o-pull"> Pull to refresh</label>
+    <label class="chk" title="wisp itself asks browser.yashnas.xyz, directly and not through any profile's proxy, whether a newer version exists. Nothing else is sent."><input type="checkbox" id="o-upd"> Check for updates</label>
+    <p class="note" id="o-upd-note">Update checks are wisp's own traffic: they go direct to browser.yashnas.xyz, never through a profile's proxy.</p>
+    <button class="btn" id="o-scripts" title="Userscripts: add, switch on and off, update">Scripts…</button>
+  </div>
 </section>
 
 <div id="dlg" class="scrim" hidden>
@@ -488,6 +527,53 @@
   </form>
 </div>
 
+<div id="sdlg" class="scrim" hidden>
+  <div class="dlg-drag" aria-hidden="true" onmousedown="if (event.button === 0) post('drag')"></div>
+  <div class="panel" role="dialog" aria-modal="true" aria-labelledby="s-title">
+    <h2 class="dlg-title" id="s-title">Scripts</h2>
+    <p class="note" id="s-busy" role="status" hidden></p>
+    <p class="ferr" id="s-err" role="alert" hidden></p>
+
+    <div class="stack" id="s-list-view">
+      <p class="note" id="s-empty" hidden>No scripts yet. Find some on Greasy Fork, or paste one.</p>
+      <div class="sdlg-list" id="s-items" role="list"></div>
+      <p class="note">Scripts run on the pages their @match lines name. Profiles that are awake pick up changes when they next wake, or now with Restart.</p>
+      <div class="btns" style="justify-content:flex-start;flex-wrap:wrap">
+        <button type="button" class="btn" id="s-greasy" title="Opens greasyfork.org in the profile you are on">Find scripts on Greasy Fork</button>
+        <button type="button" class="btn" id="s-paste-open">Paste a script</button>
+        <button type="button" class="btn" id="s-apply" title="Sleeps and wakes the profile you are on, so it starts with the current scripts">Restart this profile</button>
+      </div>
+      <div class="btns"><button type="button" class="btn" id="s-close">Close</button></div>
+    </div>
+
+    <div class="stack" id="s-paste-view" hidden>
+      <label class="lbl" for="s-text">Paste the whole script, metadata block included</label>
+      <textarea id="s-text" class="tx" spellcheck="false" autocomplete="off"></textarea>
+      <div class="btns">
+        <button type="button" class="btn" id="s-paste-cancel">Back</button>
+        <button type="button" class="btn primary" id="s-paste-go">Review</button>
+      </div>
+    </div>
+
+    <div class="stack" id="s-src-view" hidden>
+      <h3 class="lbl" id="s-src-name"></h3>
+      <pre class="src" id="s-src" tabindex="0"></pre>
+      <div class="btns"><button type="button" class="btn" id="s-src-back">Back</button></div>
+    </div>
+
+    <div class="stack" id="s-inst-view" hidden>
+      <p class="note" id="s-replaces" hidden></p>
+      <dl class="kv" id="s-facts"></dl>
+      <p class="ferr" id="s-inst-err" role="alert" hidden></p>
+      <p class="note">Only install scripts you trust: a script runs inside the pages it matches and can read and change them.</p>
+      <div class="btns">
+        <button type="button" class="btn" id="s-inst-cancel">Cancel</button>
+        <button type="button" class="btn primary" id="s-inst-go">Install</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <script>
   const $ = id => document.getElementById(id);
   const post = m => window.ipc && window.ipc.postMessage(m);
@@ -497,6 +583,7 @@
   // answer is shown in the dialog (where the person is looking), not under the list.
   const fail = msg => {
     const mine = !!msg && D.open && D.busy;
+    if (SC.open) scriptErr(msg); // the scripts panel covers the line below the list
     $('err').textContent = mine ? '' : msg;
     if (mine) refuse(msg);
   };
@@ -559,7 +646,7 @@
   }
 
   // Last state pushed by Rust, plus what is being edited locally.
-  let S = { all: [], live: [], active: '', address: '', max: 0, pinned: [], lite: [], loading: [], sites: {}, proxied: {}, wispMB: 0, freeMB: 0, floorMB: 0 };
+  let S = { all: [], live: [], active: '', address: '', max: 0, pinned: [], lite: [], loading: [], sites: {}, proxied: {}, wispMB: 0, freeMB: 0, floorMB: 0, pull: true, updates: true, update: '', busy: '' };
   let P = new Set(), L = new Set(), LD = new Set();
   let renaming = null, draft = '', confirming = null, drawn = null, want = null, building = false;
   let rows = new Map(), visible = [], hiName = null; // the drawn rows, in order, and the switcher's highlight
@@ -651,6 +738,7 @@
   // Cmd on macOS (where the menu bar usually takes these first), Ctrl elsewhere. Never Control on
   // a Mac: there Control+K and Control+F are text editing keys.
   document.addEventListener('keydown', e => {
+    if (SC.open) return scriptKey(e);
     if (D.open) return dialogKey(e); // the dialog traps Tab and closes on Escape; no shortcut reaches the page behind it
     const mod = (MAC() ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) && !e.altKey && !e.shiftKey;
     if (mod && e.key.toLowerCase() === 'k') { e.preventDefault(); focusFind(true); }
@@ -1179,6 +1267,130 @@
   find.onkeydown = findKey;
   find.onblur = () => { if (hiName) { hiName = null; decorate(); } };
 
+  // ---- update notice, settings, userscripts. Everything from scripts is shown as text, never as markup.
+  const SC = { open: false, view: 'list', list: [], profile: '', pend: null, from: null, waiting: false };
+  function hub() {
+    $('o-pull').checked = S.pull;
+    $('o-upd').checked = S.updates;
+    $('upd').hidden = !S.update;
+    $('upd-text').textContent = S.update ? 'Update available: ' + S.update : '';
+    if (SC.open) scriptbusy(S.busy);
+  }
+  $('o-pull').onchange = e => post('pull:' + (e.target.checked ? 1 : 0));
+  $('o-upd').onchange = e => post('checkupd:' + (e.target.checked ? 1 : 0));
+  $('upd-go').onclick = () => post('upd_open');
+  $('upd-x').onclick = () => post('upd_dismiss');
+
+  const VIEWS = ['list', 'paste', 'src', 'inst'];
+  function scriptView(v) {
+    SC.view = v;
+    for (const n of VIEWS) $('s-' + n + '-view').hidden = n !== v;
+    const first = { list: 's-greasy', paste: 's-text', src: 's-src-back', inst: 's-inst-go' }[v];
+    $(first).focus();
+  }
+  function scriptOpen(from) {
+    if (!SC.open) { SC.open = true; SC.from = from || document.activeElement; $('sdlg').hidden = false; scriptErr(''); scriptView('list'); }
+    post('scripts');
+  }
+  function scriptClose() {
+    if (!SC.open) return;
+    SC.open = false; SC.pend = null; $('sdlg').hidden = true; $('s-text').value = '';
+    if (SC.view === 'inst') post('script_cancel');
+    const f = SC.from; SC.from = null;
+    if (f && f.isConnected) f.focus();
+  }
+  const scriptErr = m => { $('s-err').hidden = !m; $('s-err').textContent = m || ''; };
+  function scriptKey(e) {
+    if (e.key === 'Escape') {
+      e.preventDefault(); e.stopPropagation();
+      if (SC.view === 'inst') { post('script_cancel'); scriptView('list'); } else if (SC.view !== 'list') scriptView('list'); else scriptClose();
+      return;
+    }
+    if (e.key !== 'Tab') return;
+    const t = [...$('sdlg').querySelectorAll('input, button, textarea, pre')].filter(n => !n.disabled && n.offsetParent !== null);
+    const i = t.indexOf(document.activeElement);
+    if (!t.length) return e.preventDefault();
+    if (e.shiftKey ? i <= 0 : (i === -1 || i === t.length - 1)) { e.preventDefault(); t[e.shiftKey ? t.length - 1 : 0].focus(); }
+  }
+  $('o-scripts').onclick = e => scriptOpen(e.currentTarget);
+  $('s-close').onclick = scriptClose;
+  $('s-greasy').onclick = () => { post('script_greasy'); scriptClose(); };
+  $('s-apply').onclick = () => post('script_apply');
+  $('s-paste-open').onclick = () => scriptView('paste');
+  $('s-paste-cancel').onclick = () => scriptView('list');
+  $('s-paste-go').onclick = () => { if ($('s-text').value.trim()) { scriptErr(''); post('script_paste:' + $('s-text').value); } };
+  $('s-src-back').onclick = () => scriptView('list');
+  $('s-inst-cancel').onclick = () => { post('script_cancel'); scriptView('list'); };
+  $('s-inst-go').onclick = () => {
+    // A script with a syntax error would stop the other scripts of the profile, so check it first.
+    // new Function only compiles; nothing runs. @require files are checked with it.
+    const p = SC.pend;
+    if (!p) return;
+    for (const code of p.checks) {
+      try { new Function(code); } catch (e) { $('s-inst-err').hidden = false; $('s-inst-err').textContent = 'Not installed: the script has a syntax error (' + e.message + ').'; return; }
+    }
+    post('script_install');
+  };
+
+  function scriptlist(items, profile) {
+    SC.list = Array.isArray(items) ? items : []; SC.profile = profile || '';
+    if (!SC.open) return;
+    const ul = $('s-items');
+    ul.replaceChildren();
+    $('s-empty').hidden = SC.list.length > 0;
+    for (const s of SC.list) {
+      const check = (label, on, send, dis) => {
+        const box = el('input', { type: 'checkbox', checked: on, disabled: !!dis, onchange: e => post(send + (e.target.checked ? 1 : 0)) });
+        return el('label', {}, box, label);
+      };
+      const li = el('div', { className: 'sc', role: 'listitem' },
+        el('div', {}, el('b', { textContent: s.name }),
+          s.version && el('span', { className: 'ver', textContent: s.version }),
+          s.here && el('span', { className: 'here', textContent: 'runs on this page' })),
+        s.description && el('p', { textContent: s.description }),
+        el('p', { textContent: (s.matches.length ? s.matches.join('  ') : 'no @match') + ' · ' + s.runAt }),
+        ...(s.warnings || []).map(w => el('p', { className: 'ferr', textContent: w })),
+        el('div', { className: 'row' },
+          check('On', s.enabled, 'script_on:' + s.id + ':'),
+          check('Off for ' + (SC.profile || 'this profile'), s.off, 'script_prof:' + s.id + ':', !SC.profile),
+          el('button', { className: 'link', textContent: 'Source', onclick: () => post('script_view:' + s.id) }),
+          s.update && el('button', { className: 'link', textContent: 'Update', title: 'Reads the script again from its address through this profile', onclick: () => post('script_upd:' + s.id) }),
+          el('button', { className: 'link', textContent: 'Delete', onclick: e => { if (e.currentTarget.dataset.sure) post('script_del:' + s.id); else { e.currentTarget.dataset.sure = '1'; e.currentTarget.textContent = 'Really delete?'; } } })));
+      ul.append(li);
+    }
+  }
+  function scriptsource(name, text) {
+    if (!SC.open) scriptOpen();
+    $('s-src-name').textContent = name; $('s-src').textContent = text;
+    scriptView('src');
+  }
+  function scriptbusy(text) {
+    $('s-busy').hidden = !text; $('s-busy').textContent = text || '';
+  }
+  function scriptinstalled(name) {
+    SC.pend = null; scriptView('list'); scriptErr('');
+    $('say').textContent = name + ' installed. Awake profiles pick it up when they next wake.';
+  }
+  function scriptpending(info) {
+    SC.pend = info;
+    if (!SC.open) scriptOpen(document.activeElement);
+    const list = (title, items) => items.length ? [el('dt', { textContent: title }), el('dd', {}, el('ul', {}, ...items.map(t => el('li', { textContent: t }))))] : [];
+    const one = (title, v) => v ? [el('dt', { textContent: title }), el('dd', { textContent: v })] : [];
+    $('s-facts').replaceChildren(
+      ...one('Name', info.name + (info.version ? '  ' + info.version : '')), ...one('About', info.description),
+      ...list('Runs on', info.matches.length ? info.matches : ['nothing (no @match or @include)']),
+      ...list('Except on', info.excludes),
+      ...one('Runs', info.runAt + (info.noframes ? ', top page only' : ', also in frames')),
+      ...list('Uses', info.grants.length ? info.grants : ['no special functions (@grant none)']),
+      ...list('Loads these files first', info.requires),
+      ...list('Notes', info.warnings));
+    $('s-replaces').hidden = info.replaces === null;
+    $('s-replaces').textContent = info.replaces === null ? '' : 'Replaces the installed version' + (info.replaces ? ' ' + info.replaces : '') + (info.replaces === info.version ? ' (same version)' : '') + '. Its on and off switches are kept.';
+    $('s-inst-go').textContent = info.replaces === null ? 'Install' : 'Replace';
+    $('s-inst-err').hidden = true;
+    scriptView('inst');
+  }
+
   // Called from Rust after every state change. `extra` is missing from an older wisp: treat it as empty.
   function render(all, live, active, address, max, extra) {
     const x = extra && typeof extra === 'object' ? extra : {};
@@ -1193,8 +1405,10 @@
     S = { all: names(all), live: names(live), active: active || '', address: address || '', max: num(max),
           pinned: names(x.pinned), lite: names(x.lite), loading: names(x.loading), sites, proxied,
           prev: typeof x.prev === 'string' ? x.prev : '',
-          wispMB: num(x.wispMB), freeMB: num(x.freeMB), floorMB: num(x.floorMB) };
+          wispMB: num(x.wispMB), freeMB: num(x.freeMB), floorMB: num(x.floorMB),
+          pull: x.pull !== false, updates: x.updates !== false, update: typeof x.update === 'string' ? x.update : '', busy: typeof x.busy === 'string' ? x.busy : '' };
     P = new Set(S.pinned); L = new Set(S.lite); LD = new Set(S.loading);
+    hub();
     draw();
     followState();
   }
