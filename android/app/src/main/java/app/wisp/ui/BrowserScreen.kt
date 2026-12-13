@@ -1,6 +1,9 @@
 package app.wisp.ui
 
+import android.view.ViewGroup
 import android.widget.FrameLayout
+import androidx.compose.ui.platform.LocalContext
+import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.border
@@ -79,13 +82,36 @@ fun BrowserScreen(hub: Hub, s: HubState, onSwitcher: () -> Unit, onBattery: () -
     val active = s.active
     // Back closes the address box or the find bar before it goes back a page.
     BackHandler(editing || finding) { if (editing) editing = false else { finding = false; hub.findClear() } }
+    val ctx = LocalContext.current
+    val frame = remember { FrameLayout(ctx) } // the page goes in here; the pull-to-refresh layout wraps it
+    val pullSeen = remember { booleanArrayOf(false) } // the reload a pull started has been seen loading
+    s.offer?.let { OfferDialog(hub, it, s.scriptBusy) }
     // Under the profile grid the page and the bar are not on screen: a screen reader must not read them.
     Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding().then(if (covered) Modifier.clearAndSetSemantics {} else Modifier)) {
+        UpdateBar(hub, s)
         if (finding) FindBar(hub) { finding = false; hub.findClear() }
         Box(Modifier.weight(1f).fillMaxWidth()) {
-            AndroidView(factory = { FrameLayout(it) }, update = { frame ->
+            AndroidView(factory = { c ->
+                SwipeRefreshLayout(c).apply {
+                    (frame.parent as? ViewGroup)?.removeView(frame)
+                    addView(frame, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+                    // Only at the top of the page, never in a pinch or zoom, never over a full-screen video: Hub.pullBlocked says so.
+                    setOnChildScrollUpCallback { _, _ -> hub.pullBlocked() }
+                    setOnRefreshListener {
+                        pullSeen[0] = false
+                        hub.pullRefresh()
+                        postDelayed({ isRefreshing = false }, 20_000) // never a spinner that stays
+                    }
+                }
+            }, update = { srl ->
                 hub.mount(frame); s.active // read so this block re-runs when the active profile changes
-                frame.importantForAccessibility = if (covered) View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS else View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+                srl.isEnabled = s.pullRefresh && s.active != null
+                // The spinner stops when the reload the pull started has finished (or failed: WebView finishes after an error too).
+                if (srl.isRefreshing) {
+                    if (active != null && active in s.loading) pullSeen[0] = true
+                    else if (pullSeen[0]) { srl.isRefreshing = false; pullSeen[0] = false }
+                }
+                srl.importantForAccessibility = if (covered) View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS else View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
             }, modifier = Modifier.fillMaxSize())
         }
         s.message?.let { Banner(it) { hub.dismissMessage() } }
@@ -189,6 +215,7 @@ private fun Menu(hub: Hub, s: HubState, onFind: () -> Unit, onBattery: () -> Uni
     var proxyOpen by remember { mutableStateOf(false) }
     var lookOpen by remember { mutableStateOf(false) }
     var dataOpen by remember { mutableStateOf(false) }
+    var scriptsOpen by remember { mutableStateOf(false) }
     val active = s.active
     Box {
         IconButton(onClick = { open = true }) { Icon(Icons.Filled.MoreVert, "Menu") }
@@ -215,6 +242,10 @@ private fun Menu(hub: Hub, s: HubState, onFind: () -> Unit, onBattery: () -> Uni
             item("Downloads", enabled = true) { onDownloads() }()
             item(if (s.google) "Search with DuckDuckGo" else "Search with Google", enabled = true) { hub.setGoogle(!s.google) }()
             item(if (s.countAll) "Count data for every profile: on" else "Count data for every profile: off", enabled = true) { hub.setCountAll(!s.countAll) }()
+            item("Scripts (${s.scripts.size})", enabled = true) { scriptsOpen = true }()
+            item("Find scripts on Greasy Fork") { hub.go("https://greasyfork.org") }()
+            item(if (s.pullRefresh) "Pull down to refresh: on" else "Pull down to refresh: off", enabled = true) { hub.setPull(!s.pullRefresh) }()
+            item(if (s.updateChecks) "Check for updates: on (wisp itself, direct, no profile proxy)" else "Check for updates: off", enabled = true) { hub.setUpdateChecks(!s.updateChecks) }()
             item("Keep running with screen off", enabled = true) { onBattery() }()
             if (active != null) item(s.proxies[active]?.let { "Proxy: $it" + if (s.proxyHealth[active] == false) " (not answering)" else "" } ?: "Proxy for this profile") { proxyOpen = true }()
             item("Keep ${s.floorMb} MB free (tap for more)", enabled = true) {
@@ -222,6 +253,7 @@ private fun Menu(hub: Hub, s: HubState, onFind: () -> Unit, onBattery: () -> Uni
                 hub.setFloorMb(if (s.floorMb + 400 <= 3600) s.floorMb + 400 else null)
             }()
         }
+        if (scriptsOpen) ScriptsScreen(hub, s) { scriptsOpen = false }
         if (dataOpen && active != null) DataDialog(hub, s, active) { dataOpen = false }
         if (lookOpen && active != null) LookDialog(hub, active) { lookOpen = false }
         if (proxyOpen && active != null) ProxyDialog(hub, active, hub.proxyOf(active), { hub.setProxy(active, it) }) { proxyOpen = false }

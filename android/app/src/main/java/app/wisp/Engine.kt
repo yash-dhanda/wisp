@@ -7,6 +7,8 @@ import android.net.http.SslError
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
+import android.view.MotionEvent
 import android.view.View
 import android.webkit.HttpAuthHandler
 import android.webkit.PermissionRequest
@@ -22,6 +24,7 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.webkit.ScriptHandler
 import androidx.webkit.UserAgentMetadata
 import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewCompat
@@ -57,12 +60,26 @@ interface PageEvents {
     fun proxyLogin(profile: String, host: String?, pageHost: String?): Pair<String, String>?
     /** The page's own address failed with a network error (description like net::ERR_TUNNEL_CONNECTION_FAILED). */
     fun onLoadError(profile: String, description: String)
+    /** A page whose address ends in .user.js finished loading; `text` is what it shows. The Hub offers to install it. */
+    fun onScriptText(profile: String, url: String, text: String)
 }
 
 /** One profile's page. `url` and `lite` are read by the request filter on WebView's own thread. */
 class Page(val view: WebView) {
     @Volatile var url: String = ""
     @Volatile var lite: Boolean = false
+    /** The userscripts' saved values and the sources that run at document start (see Engine.installScripts). */
+    var bridge: ScriptBridge? = null
+    var bridgeName: String? = null
+    val scriptHandles = mutableListOf<ScriptHandler>()
+    // Pull to refresh must stay out of a pinch and out of a zoomed-in page. Main thread only.
+    var pinching = false
+    var zoomed = false
+    var scale = 0f
+    var baseScale = 0f
+    var lastTouch = 0L
+    /** The page is not at its top, or the user is zooming: a downward drag belongs to the page, not to pull to refresh. */
+    fun blocksPull(): Boolean = pinching || zoomed || view.canScrollVertically(-1)
 }
 
 object Engine {
@@ -86,6 +103,102 @@ object Engine {
             }
             WebSettingsCompat.setUserAgentMetadata(settings, meta.build())
         }.onFailure { android.util.Log.w("wisp", "user-agent hints", it) }
+    }
+
+    /** Reads a text page (a .user.js or an @require file) as text. "OK" and the text, or "ERR:" and why. */
+    private const val READER_JS = "(function(){try{var c=document.contentType||'';if(/html/i.test(c))return 'ERR:the address is a web page, not a script';" +
+        "var p=document.querySelector('pre');var t=p?p.textContent:(document.body?document.body.textContent:'');" +
+        "if(t.length>4200000)return 'ERR:it is over the size limit';return 'OK'+t;}catch(e){return 'ERR:'+e;}})()"
+
+    /** What evaluateJavascript returned (JSON text) as the page text, or null for an error. */
+    private fun unwrapReader(raw: String?): String? {
+        if (raw == null || raw == "null") return null
+        val v = runCatching { org.json.JSONTokener(raw).nextValue() as? String }.getOrNull() ?: return null
+        return if (v.startsWith("OK")) v.substring(2) else null
+    }
+
+    /**
+     * (Re)install the userscripts of `profile` in the page: each script is its own document-start source, with a JavaScript
+     * interface (named at random, only while the profile has scripts) for its saved values. Applies from the next page that loads.
+     */
+    @SuppressLint("RequiresFeature", "JavascriptInterface")
+    fun installScripts(page: Page, profile: String, store: ScriptStore, valuesDir: java.io.File) {
+        guarded("userscripts") {
+            for (h in page.scriptHandles) runCatching { h.remove() }
+            page.scriptHandles.clear()
+            page.bridgeName?.let { runCatching { page.view.removeJavascriptInterface(it) } }
+            page.bridgeName = null; page.bridge?.flush(); page.bridge = null
+            val list = store.activeFor(profile)
+            if (list.isNotEmpty() && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                val name = "w" + java.util.UUID.randomUUID().toString().replace("-", "").take(14)
+                val bridge = ScriptBridge(store, profile, valuesDir) { u -> Handler(Looper.getMainLooper()).post { guarded("GM_openInTab") { page.view.loadUrl(u) } } }
+                page.view.addJavascriptInterface(bridge, name)
+                page.bridge = bridge; page.bridgeName = name
+                for (s in list) page.scriptHandles.add(
+                    WebViewCompat.addDocumentStartJavaScript(page.view, UserscriptJs.script(s, store.tokenFor(s.id), name), setOf("*")),
+                )
+            }
+        }
+    }
+
+    /**
+     * Load `url` in a hidden page of the profile `engineId` and hand back the text it shows, or why not. It goes through the
+     * profile's own WebView, so it takes the profile's network path (its proxy, the wisp helper) and never the app's own connection.
+     * Main thread only. The caller makes sure the profile may load pages at all (see Hub.requireNetwork).
+     */
+    @SuppressLint("SetJavaScriptEnabled", "RequiresFeature")
+    fun fetchText(context: Context, engineId: String, look: Look, url: String, done: (text: String?, error: String?) -> Unit) {
+        if (!url.startsWith("https://") && !url.startsWith("http://")) return done(null, "not a web address")
+        val handler = Handler(Looper.getMainLooper())
+        val view = WebView(context)
+        try { WebViewCompat.setProfile(view, engineId) } catch (e: Throwable) { view.destroy(); return done(null, "the profile could not be opened") }
+        var finished = false
+        fun end(text: String?, error: String?) {
+            if (finished) return
+            finished = true
+            handler.removeCallbacksAndMessages(null)
+            guarded("fetchText") { view.stopLoading(); view.destroy() }
+            done(text, error)
+        }
+        view.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = false
+            blockNetworkImage = true
+            val phoneUa = userAgentString
+            UserAgents.build(look.ua, phoneUa)?.let { userAgentString = it; hints(this, look.ua, UserAgents.chromeMajor(phoneUa)) }
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
+                runCatching { WebSettingsCompat.setRequestedWithHeaderOriginAllowList(this, emptySet()) }
+            }
+        }
+        view.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(v: WebView, request: WebResourceRequest): Boolean {
+                val scheme = request.url.scheme
+                if (scheme == "http" || scheme == "https") return false
+                end(null, "it redirected to something that is not a web address"); return true
+            }
+            override fun onPageFinished(v: WebView, u: String) {
+                if (finished) return
+                v.evaluateJavascript(READER_JS) { r ->
+                    val raw = if (r == null || r == "null") null else runCatching { org.json.JSONTokener(r).nextValue() as? String }.getOrNull()
+                    when {
+                        raw == null -> end(null, "the page could not be read")
+                        raw.startsWith("OK") -> end(raw.substring(2), null)
+                        else -> end(null, raw.removePrefix("ERR:"))
+                    }
+                }
+            }
+            override fun onReceivedError(v: WebView, request: WebResourceRequest, error: WebResourceError) {
+                if (request.isForMainFrame) end(null, error.description?.toString().orEmpty().ifEmpty { "the page did not load" })
+            }
+            override fun onReceivedHttpError(v: WebView, request: WebResourceRequest, response: WebResourceResponse) {
+                if (request.isForMainFrame && response.statusCode >= 400) end(null, "the server answered ${response.statusCode}")
+            }
+            override fun onReceivedSslError(v: WebView, handler: SslErrorHandler, error: SslError) { handler.cancel(); end(null, "its security certificate is not trusted") }
+            override fun onRenderProcessGone(v: WebView, detail: RenderProcessGoneDetail): Boolean { end(null, "the page engine stopped"); return true }
+        }
+        view.setDownloadListener { _, _, _, _, _ -> end(null, "the server sent it as a download") }
+        handler.postDelayed({ end(null, "it took longer than 30 seconds") }, 30_000)
+        view.loadUrl(url)
     }
 
     private fun blockedReply() =
@@ -140,6 +253,7 @@ object Engine {
 
             override fun onPageStarted(v: WebView, url: String, favicon: Bitmap?) {
                 page.url = url
+                page.zoomed = false; page.baseScale = 0f
                 if (!atStart) guarded("fingerprint") { v.evaluateJavascript(fpScript, null) }
                 guarded("onPageStarted") { events.onUrl(profile, url); events.onLoading(profile, true) }
             }
@@ -147,6 +261,19 @@ object Engine {
             override fun onPageFinished(v: WebView, url: String) {
                 page.url = url
                 guarded("onPageFinished") { events.onUrl(profile, url); events.onLoading(profile, false) }
+                // A .user.js page: read what it shows (through this profile's own page) so the Hub can offer to install it.
+                if (isUserscriptUrl(url)) guarded("userscript page") {
+                    v.evaluateJavascript(READER_JS) { r -> guarded("userscript text") { unwrapReader(r)?.let { events.onScriptText(profile, url, it) } } }
+                }
+            }
+
+            override fun onScaleChanged(v: WebView, oldScale: Float, newScale: Float) {
+                page.scale = newScale
+                // A pinch, or a double tap shortly after a touch. Layout changes with no touch do not count as the user zooming.
+                if (page.pinching || SystemClock.uptimeMillis() - page.lastTouch < 800) {
+                    if (page.baseScale == 0f) page.baseScale = oldScale
+                    page.zoomed = Math.abs(newScale - page.baseScale) > page.baseScale * 0.05f
+                }
             }
 
             override fun doUpdateVisitedHistory(v: WebView, url: String, isReload: Boolean) {
@@ -215,6 +342,14 @@ object Engine {
                 else -> return@setOnLongClickListener false
             }
             true
+        }
+        view.setOnTouchListener { _, e ->
+            page.lastTouch = SystemClock.uptimeMillis()
+            when (e.actionMasked) {
+                MotionEvent.ACTION_POINTER_DOWN -> { if (page.baseScale == 0f) page.baseScale = page.scale; page.pinching = true }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> page.pinching = false
+            }
+            false
         }
         view.setDownloadListener { url, ua, cd, mime, _ -> guarded("download") { events.onDownload(profile, url, ua, cd, mime) } }
         return page

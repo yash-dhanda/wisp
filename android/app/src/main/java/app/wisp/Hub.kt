@@ -3,6 +3,11 @@ package app.wisp
 import android.app.Activity
 import android.app.ActivityManager
 import android.app.Application
+import android.app.DownloadManager
+import android.content.BroadcastReceiver
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.Environment
 import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.MutableContextWrapper
@@ -31,6 +36,7 @@ private const val HEALTH_MS = 300_000L
 private const val TEST_GAP_MS = 1_500L // between the tests of two profiles
 private const val RETEST_MS = 20_000L // a failed test is tried again this much later
 private const val DATA_MS = 5_000L
+private const val UPDATE_MS = 12 * 60 * 60 * 1000L
 
 /** The activity's side of things the Hub cannot do alone. */
 interface HubHost {
@@ -40,6 +46,25 @@ interface HubHost {
     fun download(profile: String, engineId: String, url: String, userAgent: String, contentDisposition: String, mimeType: String)
     fun openExternal(uri: Uri)
     fun linkMenu(profile: String, link: String?, image: String?)
+    /** Whether Android lets wisp install apps (the update), and the screen where the user allows it. */
+    fun canInstallApps(): Boolean
+    fun askInstallPermission()
+    /** Open Android's installer for a downloaded, checked update. The user confirms there. */
+    fun installApk(file: File)
+}
+
+/** A script in the Scripts screen. `off` are the profiles it is switched off in. */
+data class ScriptInfo(val id: String, val name: String, val version: String, val description: String, val enabled: Boolean, val off: Set<String>, val canUpdate: Boolean)
+
+/** A script waiting for the user's yes: what the install sheet shows. `text` is the script as read from the page or pasted. */
+data class ScriptOffer(
+    val name: String, val version: String, val description: String,
+    val matches: List<String>, val excludes: List<String>, val grants: List<String>, val requires: List<String>,
+    val runAt: String, val noFrames: Boolean, val runsNowhere: Boolean,
+    val installedVersion: String?, val text: String, val sourceUrl: String, val profile: String?,
+) {
+    /** The script asks for GM_xmlhttpRequest, which here is the page's own fetch: CORS applies, unlike in Violentmonkey. */
+    val usesXhr: Boolean get() = grants.any { it == "GM_xmlhttpRequest" || it == "GM.xmlHttpRequest" }
 }
 
 data class HubState(
@@ -85,6 +110,16 @@ data class HubState(
     /** Whether traffic goes through the helper now, so it is counted: some profile has a proxy, or counting is on for all. */
     val counting: Boolean = false,
     val countAll: Boolean = false,
+    /** Pull down at the top of a page to reload it. */
+    val pullRefresh: Boolean = true,
+    val scripts: List<ScriptInfo> = emptyList(),
+    val offer: ScriptOffer? = null,
+    /** What the script screen is waiting for (fetching @require files, an update), or null. */
+    val scriptBusy: String? = null,
+    /** The newer version of wisp that is out, if the user has not dismissed it. */
+    val update: String? = null,
+    val updating: Boolean = false,
+    val updateChecks: Boolean = true,
 )
 
 /**
@@ -154,6 +189,23 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
         message = "WebView did not confirm the proxy, so wisp is not loading pages. Save a profile's proxy again, or set it to None."
         publish()
     }
+    // ---- userscripts, pull to refresh and updates (state) ----
+    val scripts = ScriptStore(File(app.filesDir, "scripts"))
+    private var offer: ScriptOffer? = null
+    private var scriptBusy: String? = null
+    private var offerGen = 0
+    private var fullscreenOn = false
+    private var release: Release? = null
+    private var dismissedUpdate: String? = null
+    private var downloadId = -1L
+    private var updating = false
+    private var receiverOn = false
+    private val updateTick: Runnable = Runnable { checkUpdate(); main.postDelayed(updateTick, UPDATE_MS) }
+    private val downloadDone = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) {
+            if (i.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L) == downloadId) finishDownload()
+        }
+    }
     private val _state = MutableStateFlow(HubState())
     val state: StateFlow<HubState> = _state
     var host: HubHost? = null
@@ -161,7 +213,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
     /** Awake right now. The state is published a moment later, so the keeper asks here. */
     fun awake(): Int = live.size
 
-    init { measure(); if (wantOverride()) applyOverride(); if (proxies.isNotEmpty()) main.postDelayed(healthTick, 5000); main.postDelayed(dataTick, DATA_MS); publish() }
+    init { measure(); if (keeper && updatesOn()) main.postDelayed(updateTick, 4000); if (wantOverride()) applyOverride(); if (proxies.isNotEmpty()) main.postDelayed(healthTick, 5000); main.postDelayed(dataTick, DATA_MS); publish() }
 
     /** Pages show popups (selects, alerts) through their context: point it at the activity while there is one. */
     fun attachActivity(a: Activity) { context.baseContext = a }
@@ -195,21 +247,27 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
 
     private fun wake(name: String, first: String? = null) {
         if (live.containsKey(name)) return
-        check(!proxyFailed && !proxyWait) { "the proxy is not ready, so no page loads. See the profile's Network settings." }
-        if (overrideOn && forwarder?.isUp() != true) { // fail closed: with the override on, no forwarder means no page, never a direct one
-            applyOverride()
-            throw IllegalStateException("wisp's proxy helper stopped, so no page loads. It is restarting: try again in a moment.")
-        }
-        if (isProxied(name) && !overrideOn) throw IllegalStateException("the proxy is not in place, so this profile loads nothing.")
+        requireNetwork(name)
         profiles.create(name)
         val page = Engine.create(context, name, profiles.engineId(name), profiles.fpSeed(name), rules, name in lite, lookOf(name), isProxied(name), this)
         live[name] = Live(page, 0, profiles.history(name).toMutableList())
+        guarded("userscripts") { installScriptsIn(name, page) }
         if (proxies.containsKey(name)) checkProxies(name)
         try { page.view.loadUrl(first ?: profiles.lastUrl(name) ?: profiles.home() ?: if (google()) GOOGLE else HOME) } catch (e: Throwable) {
             live.remove(name); runCatching { page.view.destroy() }; throw e
         }
         guarded("saveAwake") { saveAwake() }
         keeperUpdate()
+    }
+
+    /** Throws unless pages of `name` can load without going direct when they must not. Every load for a profile asks first. */
+    private fun requireNetwork(name: String) {
+        check(!proxyFailed && !proxyWait) { "the proxy is not ready, so no page loads. See the profile's Network settings." }
+        if (overrideOn && forwarder?.isUp() != true) { // fail closed: with the override on, no forwarder means no page, never a direct one
+            applyOverride()
+            throw IllegalStateException("wisp's proxy helper stopped, so no page loads. It is restarting: try again in a moment.")
+        }
+        if (isProxied(name) && !overrideOn) throw IllegalStateException("the proxy is not in place, so this profile loads nothing.")
     }
 
     private fun show(name: String) {
@@ -235,9 +293,10 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
 
     private fun drop(name: String) {
         val l = live.remove(name) ?: return
+        guarded("flushValues") { l.page.bridge?.flush() }
         guarded("removeView") { (l.page.view.parent as? ViewGroup)?.removeView(l.page.view) }
         l.page.view.destroy() // first: a dead WebView must never be left alive by a later failure
-        if (active == name) { active = null; host?.showFullscreen(null, null) }
+        if (active == name) { active = null; fullscreenOn = false; host?.showFullscreen(null, null) }
         guarded("saveAwake") { saveAwake() }
         guarded("keeperUpdate") { keeperUpdate() }
     }
@@ -258,6 +317,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
         dataBaseAll += traffic.session(name); traffic.forget(name) // the profile goes, its bytes stay in the grand total
         guarded("saveData") { saveData() }
         profiles.delete(name)
+        scripts.forgetProfile(name)
         forgetProxy(name)
         // WebView may still hold the profile for a moment after its last page is destroyed: retry once later.
         if (runCatching { ProfileStore.getInstance().deleteProfile(id) }.isFailure) {
@@ -283,6 +343,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
             message = "Could not rename $old." // set after open(), which clears the message
             publish(); return false
         }
+        scripts.renameProfile(old, new)
         proxies.remove(old)?.let { proxies[new] = it; proxyStore.rename(old, new) }
         if (locked.remove(old)) locked.add(new) // the lock file moved with the folder
         health.remove(old); looks.remove(old)?.let { looks[new] = it }
@@ -629,6 +690,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
         if (h == null || profile != active) request.deny() else h.askPermission(profile, request)
     }
     override fun onFullscreen(profile: String, view: View?, callback: WebChromeClient.CustomViewCallback?) {
+        fullscreenOn = view != null && profile == active
         if (view == null) host?.showFullscreen(null, null)
         else if (profile == active) host?.showFullscreen(view, callback) ?: callback?.onCustomViewHidden()
         else callback?.onCustomViewHidden()
@@ -660,6 +722,10 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
         if (!overrideOn || !f.isUp() || !isForwarderHost(host, f.port) || isLoopbackHost(pageHost)) return null
         loginAnswered = true
         return profile to f.token
+    }
+
+    override fun onScriptText(profile: String, url: String, text: String) {
+        if (profile == active) offerScript(text, url, quiet = true, profile = profile)
     }
 
     override fun onLoadError(profile: String, description: String) {
@@ -841,6 +907,229 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
 
     fun setFloorMb(mb: Long?) { profiles.setSetting("floor_mb", mb); evict(); publish() }
 
+    // ---- pull to refresh ----
+
+    private fun pullOn() = profiles.setting("no_pull") != 1L
+    fun setPull(on: Boolean) { profiles.setSetting("no_pull", if (on) null else 1); publish() }
+
+    /** True while a downward drag must not start a refresh: the page is not at its top, a pinch or zoom is on, or a video is full screen. */
+    fun pullBlocked(): Boolean {
+        val page = active?.let { live[it]?.page } ?: return true
+        return fullscreenOn || page.blocksPull()
+    }
+
+    /** The pull gesture finished: the same reload as the menu's. */
+    fun pullRefresh() { reload() }
+
+    // ---- userscripts ----
+
+    private fun installScriptsIn(name: String, page: Page) = Engine.installScripts(page, name, scripts, profiles.fileOf(name, "scriptvalues"))
+
+    /** Scripts changed: awake pages get the new set for their next load. */
+    private fun refreshScripts() { for ((n, l) in live) guarded("userscripts") { installScriptsIn(n, l.page) } }
+
+    fun scriptSource(id: String): String? = scripts.get(id)?.source
+
+    fun setScriptEnabled(id: String, on: Boolean) { scripts.setEnabled(id, on); refreshScripts(); publish() }
+
+    fun setScriptOff(id: String, profile: String, off: Boolean) { scripts.setOff(id, profile, off); refreshScripts(); publish() }
+
+    fun deleteScript(id: String) {
+        val name = scripts.get(id)?.meta?.name ?: return
+        scripts.remove(id)
+        refreshScripts() // writes what awake pages still held, before the files go
+        for (n in profiles.names()) runCatching { File(profiles.fileOf(n, "scriptvalues"), "$id.v").delete() }
+        message = "Deleted $name."
+        publish()
+    }
+
+    /** The address a script is fetched from for an update, or null. */
+    private fun scriptUrl(s: UserScript) = listOf(s.meta.downloadUrl, s.sourceUrl, s.meta.updateUrl).firstOrNull { it.startsWith("http://") || it.startsWith("https://") }
+
+    /** Show the install sheet for `text` (read from a .user.js page, or pasted). `quiet`: say nothing when it is not a script. */
+    fun offerScript(text: String, url: String?, quiet: Boolean = false, profile: String? = active) {
+        if (scriptBusy != null) return
+        val meta = parseMetadata(text)
+        if (meta == null) {
+            if (!quiet) { message = "That is not a userscript: it has no // ==UserScript== block."; publish() }
+            return
+        }
+        if (text.toByteArray().size > SCRIPT_MAX_BYTES) { message = "That script is over 2 MB, so wisp will not install it."; return publish() }
+        val old = scripts.list().firstOrNull { it.meta.name == meta.name && it.meta.namespace == meta.namespace }
+        offer = ScriptOffer(
+            meta.name, meta.version, meta.description, meta.matches + meta.includes, meta.excludes + meta.excludeMatches, meta.grants, meta.requires,
+            meta.runAt, meta.noFrames, meta.includeRx().isEmpty(), old?.meta?.version?.ifEmpty { "(no version)" }, text, url.orEmpty(), profile,
+        )
+        publish()
+    }
+
+    fun cancelOffer() { offerGen++; offer = null; scriptBusy = null; publish() }
+
+    private fun finishInstall(o: ScriptOffer, required: String) {
+        message = try { val s = scripts.install(o.text, required, o.sourceUrl); "Installed ${s.meta.name}." }
+        catch (e: Exception) { "Not installed: ${e.message}" }
+        offer = null; scriptBusy = null
+        refreshScripts()
+        publish()
+    }
+
+    /** The user said yes. @require files are fetched first, through the profile the script came from; one that fails stops the install. */
+    fun acceptOffer() {
+        val o = offer ?: return
+        if (scriptBusy != null) return
+        val meta = parseMetadata(o.text) ?: return cancelOffer()
+        if (meta.requires.isEmpty()) return finishInstall(o, "")
+        val profile = o.profile?.takeIf { profiles.exists(it) } ?: active
+        if (profile == null) { offer = null; message = "Not installed: open a profile first, its page fetches the @require files."; return publish() }
+        try { requireNetwork(profile) } catch (e: Exception) { offer = null; message = "Not installed: ${e.message}"; return publish() }
+        val gen = ++offerGen
+        scriptBusy = "Fetching the @require files through $profile..."
+        publish()
+        val parts = ArrayList<String>()
+        fun fail(why: String) { offer = null; scriptBusy = null; message = "Not installed: $why"; publish() }
+        fun next(i: Int) {
+            if (gen != offerGen) return
+            if (i >= meta.requires.size) return finishInstall(o, parts.joinToString("\n;\n"))
+            val u = resolveUrl(o.sourceUrl, meta.requires[i])
+            if (u == null) return fail("@require ${meta.requires[i]} is not a web address.")
+            Engine.fetchText(context, profiles.engineId(profile), lookOf(profile), u) { text, err ->
+                if (gen != offerGen) return@fetchText
+                when {
+                    text == null -> fail("@require $u failed: $err.")
+                    text.toByteArray().size > SCRIPT_MAX_BYTES -> fail("@require $u is over 2 MB.")
+                    else -> { parts.add(text); next(i + 1) }
+                }
+            }
+        }
+        next(0)
+    }
+
+    private fun resolveUrl(base: String, ref: String): String? {
+        if (ref.startsWith("https://") || ref.startsWith("http://")) return ref
+        if (ref.startsWith("//") && base.startsWith("http")) return base.substringBefore("//") + ref
+        if (base.startsWith("http") && !ref.contains("://")) return runCatching { java.net.URI(base).resolve(ref).toString() }.getOrNull()?.takeIf { it.startsWith("http") }
+        return null
+    }
+
+    /** Fetch a script's newer text through the profile on screen and show the install sheet for it. */
+    fun updateScript(id: String) {
+        val s = scripts.get(id) ?: return
+        val url = scriptUrl(s) ?: run { message = "${s.meta.name} has no address to update from."; return publish() }
+        val profile = active ?: run { message = "Open a profile first: the update is fetched through it."; return publish() }
+        try { requireNetwork(profile) } catch (e: Exception) { message = "Could not update: ${e.message}"; return publish() }
+        if (scriptBusy != null) return
+        scriptBusy = "Fetching ${s.meta.name} through $profile..."
+        val gen = ++offerGen
+        publish()
+        Engine.fetchText(context, profiles.engineId(profile), lookOf(profile), url) { text, err ->
+            if (gen != offerGen) return@fetchText
+            scriptBusy = null
+            val meta = text?.let { parseMetadata(it) }
+            when {
+                text == null -> { message = "Could not update ${s.meta.name}: $err."; publish() }
+                meta == null -> { message = "Could not update ${s.meta.name}: $url is not a userscript."; publish() }
+                text.substringAfter("==/UserScript==").isBlank() -> { message = "Could not update ${s.meta.name}: $url holds only the header, not the script."; publish() }
+                text == s.source -> { message = "${s.meta.name} is already the newest (${s.meta.version.ifEmpty { "no version" }})."; publish() }
+                else -> offerScript(text, url, quiet = false, profile = profile)
+            }
+        }
+    }
+
+    // ---- wisp's own updates ----
+
+    private fun updatesOn() = profiles.setting("no_update_check") != 1L
+
+    /** wisp's own request, not a profile's: it goes direct on purpose, and the setting turns it off. */
+    fun setUpdateChecks(on: Boolean) {
+        profiles.setSetting("no_update_check", if (on) null else 1)
+        main.removeCallbacks(updateTick)
+        if (on) { checkUpdate(); main.postDelayed(updateTick, UPDATE_MS) } else release = null
+        publish()
+    }
+
+    private fun checkUpdate() {
+        if (!updatesOn()) return
+        Thread {
+            val r = runCatching { fetchRelease() }.getOrNull()
+            main.post { if (r != null && updatesOn()) { release = r.takeIf { isNewer(it.version, BuildConfig.VERSION_NAME) }; publish() } }
+        }.apply { isDaemon = true }.start()
+    }
+
+    private fun fetchRelease(): Release? {
+        val c = java.net.URL(RELEASES_URL).openConnection(java.net.Proxy.NO_PROXY) as java.net.HttpURLConnection
+        try {
+            c.connectTimeout = 15_000; c.readTimeout = 15_000
+            if (c.responseCode != 200) return null
+            val buf = ByteArray(65_536)
+            var n = 0
+            c.inputStream.use { s -> while (n < buf.size) { val r = s.read(buf, n, buf.size - n); if (r < 0) break; n += r } }
+            return parseRelease(String(buf, 0, n, Charsets.UTF_8))
+        } finally { c.disconnect() }
+    }
+
+    fun dismissUpdate() { dismissedUpdate = release?.version; publish() }
+
+    private fun updateFile(): File? = app.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)?.let { it.mkdirs(); File(it, "wisp-update.apk") }
+
+    /** The user tapped Update: allow installs first, then download, check the hash, and open the installer. Never otherwise. */
+    fun installUpdate() {
+        val r = release ?: return
+        val h = host ?: return
+        if (updating) return
+        if (!h.canInstallApps()) {
+            message = "Allow wisp to install apps in the screen that opens, then tap Update again."
+            publish(); h.askInstallPermission(); return
+        }
+        val file = updateFile() ?: run { message = "Could not make room for the update."; return publish() }
+        file.delete()
+        try {
+            val req = DownloadManager.Request(Uri.parse(DOWNLOADS_URL + r.file))
+                .setDestinationUri(Uri.fromFile(file))
+                .setTitle("wisp ${r.version}")
+                .setMimeType("application/vnd.android.package-archive")
+                .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+            if (!receiverOn) { ContextCompat.registerReceiver(app, downloadDone, IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE), ContextCompat.RECEIVER_NOT_EXPORTED); receiverOn = true }
+            downloadId = app.getSystemService(DownloadManager::class.java).enqueue(req)
+            updating = true
+            message = "Downloading wisp ${r.version}..."
+        } catch (e: Exception) { message = "Could not download the update: ${e.message}" }
+        publish()
+    }
+
+    private fun finishDownload() {
+        val id = downloadId
+        downloadId = -1L
+        if (receiverOn) { runCatching { app.unregisterReceiver(downloadDone) }; receiverOn = false }
+        val r = release
+        val file = updateFile()
+        val done = runCatching {
+            app.getSystemService(DownloadManager::class.java).query(DownloadManager.Query().setFilterById(id))?.use { c ->
+                c.moveToFirst() && c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)) == DownloadManager.STATUS_SUCCESSFUL
+            }
+        }.getOrNull() == true
+        if (r == null || file == null || !done) { updating = false; message = "The update did not download."; return publish() }
+        Thread {
+            val actual = runCatching { sha256Hex(file) }.getOrNull()
+            main.post {
+                updating = false
+                if (actual == r.sha256) {
+                    val h = host
+                    if (h != null) h.installApk(file) else message = "wisp ${r.version} is downloaded and checked. Open wisp and tap Update to install it."
+                } else {
+                    file.delete()
+                    message = "The downloaded update did not match its checksum, so it was deleted and not installed."
+                }
+                publish()
+            }
+        }.apply { isDaemon = true }.start()
+    }
+
+    private fun sha256Hex(f: File): String {
+        val md = java.security.MessageDigest.getInstance("SHA-256")
+        f.inputStream().use { s -> val b = ByteArray(65_536); while (true) { val n = s.read(b); if (n < 0) break; md.update(b, 0, n) } }
+        return md.digest().joinToString("") { "%02x".format(it) }
+    }
+
     // ---- state for the UI ----
 
     fun publish() {
@@ -874,6 +1163,13 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
             dataAll = dataBaseAll + traffic.sessionAll(),
             counting = overrideOn,
             countAll = countAll(),
+            pullRefresh = pullOn(),
+            scripts = scripts.list().map { ScriptInfo(it.id, it.meta.name, it.meta.version, it.meta.description, it.enabled, it.off, scriptUrl(it) != null) },
+            offer = offer,
+            scriptBusy = scriptBusy,
+            update = release?.version?.takeIf { it != dismissedUpdate && updatesOn() },
+            updating = updating,
+            updateChecks = updatesOn(),
             zoom = active?.let { lookOf(it).zoom } ?: 100,
             proxies = proxies.mapNotNull { (n, sp) -> proxyLabel(sp)?.let { n to it } }.toMap() + locked.filter { !proxies.containsKey(it) }.associateWith { "settings lost" },
         )

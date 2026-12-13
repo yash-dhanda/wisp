@@ -41,6 +41,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import java.io.File
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -273,6 +275,20 @@ class MainActivity : ComponentActivity(), HubHost {
         } catch (_: Exception) {
             Toast.makeText(this, "Could not download $name.", Toast.LENGTH_LONG).show()
         }
+    }
+
+    override fun canInstallApps(): Boolean = packageManager.canRequestPackageInstalls()
+
+    override fun askInstallPermission() {
+        try { startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName"))) }
+        catch (_: ActivityNotFoundException) { Toast.makeText(this, "Open Android settings and allow wisp to install apps.", Toast.LENGTH_LONG).show() }
+    }
+
+    override fun installApk(file: File) {
+        try {
+            val uri = FileProvider.getUriForFile(this, "$packageName.files", file)
+            startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+        } catch (e: Exception) { Toast.makeText(this, "Could not open the installer: ${e.message}", Toast.LENGTH_LONG).show() }
     }
 
     override fun openExternal(uri: Uri) {

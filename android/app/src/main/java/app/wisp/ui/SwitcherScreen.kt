@@ -118,6 +118,7 @@ fun SwitcherScreen(hub: Hub, s: HubState, onOpen: (String) -> Unit, onClose: (()
             if (onClose != null) IconButton(onClick = onClose) { Icon(Icons.Filled.Close, "Back to the page") }
         }
         if (!s.supported) Banner("This phone's Android System WebView cannot keep profiles apart. Update it from the Play Store, then reopen wisp.", null)
+        UpdateBar(hub, s)
         s.message?.let { Banner(it) { hub.dismissMessage() } }
         s.pending?.let { Banner("Tap a profile to open ${hostOf(it)?.removePrefix("www.") ?: "the link"} in it.") { hub.setPending(null) } }
         OutlinedTextField(
