@@ -151,4 +151,22 @@ console.log(new Date(Date.UTC(2026,0,15,12)).getTimezoneOffset()+','+new Date(Da
         val text = p.inputStream.bufferedReader().readText().trim(); p.waitFor()
         assertEquals("300,240", text.lines().last())
     }
+
+    /** The inner-scroller probe, run in Node against a stub DOM: a scrolled pane blocks the pull, the page itself and an unscrolled pane do not. */
+    @Test fun innerScrollProbeFindsOnlyScrolledInnerScrollers() {
+        val node = node(); assumeTrue("node not installed", node != null)
+        val js = """
+const root={scrollTop:500,parentElement:null}, body={scrollTop:500,parentElement:root};
+const mk=(top,ov,par)=>({scrollTop:top,parentElement:par,_ov:ov});
+const pane=mk(300,'auto',body), leaf=mk(0,'visible',pane), top=mk(0,'auto',body), hidden=mk(80,'hidden',body), leaf2=mk(0,'visible',top), hid2=mk(0,'visible',hidden);
+globalThis.document={documentElement:root,body,scrollingElement:root,elementFromPoint:(x,y)=>({1:leaf,2:body,3:leaf2,4:hid2,5:null})[x]};
+globalThis.getComputedStyle=e=>({overflowY:e._ov});
+"""
+        // x picks which element the stub finds: 1 leaf inside a scrolled pane, 2 body, 3 leaf in an unscrolled pane, 4 leaf in overflow:hidden, 5 nothing
+        val calls = (1..5).joinToString(",") { innerScrollProbe(it.toFloat(), 0f) }
+        val f = File.createTempFile("wisp-probe", ".js").also { it.writeText(js + "console.log(JSON.stringify([$calls]));"); it.deleteOnExit() }
+        val p = ProcessBuilder(node, f.path).redirectErrorStream(true).start()
+        val text = p.inputStream.bufferedReader().readText().trim(); p.waitFor()
+        assertEquals("[1,0,0,0,0]", text.lines().last())
+    }
 }

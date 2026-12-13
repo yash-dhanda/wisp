@@ -78,9 +78,17 @@ class Page(val view: WebView) {
     var scale = 0f
     var baseScale = 0f
     var lastTouch = 0L
-    /** The page is not at its top, or the user is zooming: a downward drag belongs to the page, not to pull to refresh. */
-    fun blocksPull(): Boolean = pinching || zoomed || view.canScrollVertically(-1)
+    /** The finger went down on a scroller inside the page that is scrolled down (many sites scroll a pane, not the page). */
+    @Volatile var innerScrolled = false
+    /** The page is not at its top, or the user is zooming, or the drag is in an inner scroller: a downward drag belongs to the page, not to pull to refresh. */
+    fun blocksPull(): Boolean = pinching || zoomed || innerScrolled || view.canScrollVertically(-1)
 }
+
+/** 1 when the element at (x, y), in CSS pixels, sits in a scroller (not the page itself) that is scrolled down. Checked when a finger goes down. */
+internal fun innerScrollProbe(x: Float, y: Float): String =
+    "(function(x,y){try{var r=document.scrollingElement,e=document.elementFromPoint(x,y);while(e&&e!==document.documentElement&&e!==document.body&&e!==r){" +
+    "if(e.scrollTop>0){var o=getComputedStyle(e).overflowY;if(o==='auto'||o==='scroll'||o==='overlay')return 1}" +
+    "e=e.parentElement||(e.getRootNode&&e.getRootNode().host)}}catch(_){}return 0})($x,$y)"
 
 object Engine {
     fun supported(): Boolean = runCatching { WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE) }.getOrDefault(false)
@@ -346,6 +354,11 @@ object Engine {
         view.setOnTouchListener { _, e ->
             page.lastTouch = SystemClock.uptimeMillis()
             when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    page.innerScrolled = false
+                    val k = if (page.scale > 0f) page.scale else view.resources.displayMetrics.density // device pixels per CSS pixel
+                    view.evaluateJavascript(innerScrollProbe(e.x / k, e.y / k)) { v -> page.innerScrolled = v == "1" }
+                }
                 MotionEvent.ACTION_POINTER_DOWN -> { if (page.baseScale == 0f) page.baseScale = page.scale; page.pinching = true }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> page.pinching = false
             }
