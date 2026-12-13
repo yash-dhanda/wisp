@@ -97,6 +97,7 @@ fun BrowserScreen(hub: Hub, s: HubState, onSwitcher: () -> Unit, onBattery: () -
                     addView(frame, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
                     // Only at the top of the page, never in a pinch or zoom, never over a full-screen video: Hub.pullBlocked says so.
                     setOnChildScrollUpCallback { _, _ -> hub.pullBlocked() }
+                    setDistanceToTriggerSync((110 * c.resources.displayMetrics.density).toInt()) // a deliberate long pull, not a scroll that overshoots
                     setOnRefreshListener {
                         pullSeen[0] = false
                         hub.pullRefresh()

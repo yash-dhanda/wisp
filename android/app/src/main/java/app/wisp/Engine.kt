@@ -80,9 +80,16 @@ class Page(val view: WebView) {
     var lastTouch = 0L
     /** The finger went down on a scroller inside the page that is scrolled down (many sites scroll a pane, not the page). */
     @Volatile var innerScrolled = false
+    /** When the last drag that scrolled the page up (finger moving down) ended, and where the current finger went down. */
+    @Volatile var lastUpDrag = 0L
+    var downY = 0f
     /** The page is not at its top, or the user is zooming, or the drag is in an inner scroller: a downward drag belongs to the page, not to pull to refresh. */
-    fun blocksPull(): Boolean = pinching || zoomed || innerScrolled || view.canScrollVertically(-1)
+    fun blocksPull(): Boolean = pinching || zoomed || innerScrolled || view.canScrollVertically(-1) ||
+        SystemClock.uptimeMillis() - lastUpDrag < UP_DRAG_QUIET_MS
 }
+
+/** A drag that scrolls up is probably the user getting to the top of the page: the next drag within this time is more scrolling, not a refresh. */
+const val UP_DRAG_QUIET_MS = 2000L
 
 /** 1 when the element at (x, y), in CSS pixels, sits in a scroller (not the page itself) that is scrolled down. Checked when a finger goes down. */
 internal fun innerScrollProbe(x: Float, y: Float): String =
@@ -355,12 +362,16 @@ object Engine {
             page.lastTouch = SystemClock.uptimeMillis()
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    page.downY = e.y
                     page.innerScrolled = false
                     val k = if (page.scale > 0f) page.scale else view.resources.displayMetrics.density // device pixels per CSS pixel
                     view.evaluateJavascript(innerScrollProbe(e.x / k, e.y / k)) { v -> page.innerScrolled = v == "1" }
                 }
                 MotionEvent.ACTION_POINTER_DOWN -> { if (page.baseScale == 0f) page.baseScale = page.scale; page.pinching = true }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> page.pinching = false
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    page.pinching = false
+                    if (e.y - page.downY > 48 * view.resources.displayMetrics.density) page.lastUpDrag = SystemClock.uptimeMillis()
+                }
             }
             false
         }
