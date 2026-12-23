@@ -27,8 +27,10 @@ class Stage {
 
     companion object {
         /** Hears UDP on this phone's own address. Made once, before the first proxy: from then on this process gets no more UDP sockets. */
-        val ear: DatagramSocket? by lazy { runCatching { DatagramSocket(0, InetAddress.getByName(ownAddress())) }.getOrNull()?.also { s -> thread(isDaemon = true) { val p = DatagramPacket(ByteArray(2048), 2048); while (true) { s.receive(p); heard.incrementAndGet() } } } }
+        val ear: DatagramSocket? by lazy { runCatching { DatagramSocket(0, InetAddress.getByName(own)) }.getOrNull()?.also { s -> thread(isDaemon = true) { val p = DatagramPacket(ByteArray(2048), 2048); while (true) { s.receive(p); heard.incrementAndGet() } } } }
         val heard = AtomicInteger()
+        /** Read once, for the same reason: without UDP sockets Android cannot list the phone's networks any more. */
+        private val own: String by lazy { ownAddress() }
         private fun ownAddress(): String = NetworkInterface.getNetworkInterfaces().toList().flatMap { it.inetAddresses.toList() }
             .firstOrNull { it is Inet4Address && !it.isLoopbackAddress && !it.isLinkLocalAddress }?.hostAddress ?: error("this device is on no network")
 
@@ -62,7 +64,7 @@ new Image().src='/tried?'+encodeURIComponent(said);
     private val tokens = ConcurrentHashMap<String, String>()
 
     /** The phone's own address on its network. Not 127.0.0.1: WebView and wisp treat that one differently. */
-    val address: String = ownAddress()
+    val address: String = own
     init { ear }
     private val site = listen { serve(it, "direct", null) }
     private val http = listen(::httpProxy)
