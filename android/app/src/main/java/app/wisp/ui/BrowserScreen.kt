@@ -32,9 +32,6 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -69,7 +66,6 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import app.wisp.Bookmark
 import app.wisp.Hub
 import app.wisp.HubState
-import app.wisp.formatBytes
 import app.wisp.hostOf
 import kotlin.math.abs
 
@@ -207,61 +203,6 @@ private fun Suggestions(marks: List<Bookmark>, past: List<Bookmark>, onOpen: (St
                 IconButton(onClick = { if (mark) onRemoveMark(b.url) else onRemovePast(b.url) }) { Icon(Icons.Filled.Close, if (mark) "Remove bookmark" else "Remove from history") }
             }
         }
-    }
-}
-
-@Composable
-private fun Menu(hub: Hub, s: HubState, onFind: () -> Unit, onBattery: () -> Unit, onShare: () -> Unit, onElsewhere: () -> Unit, onDownloads: () -> Unit) {
-    var open by remember { mutableStateOf(false) }
-    var proxyOpen by remember { mutableStateOf(false) }
-    var lookOpen by remember { mutableStateOf(false) }
-    var dataOpen by remember { mutableStateOf(false) }
-    var cookiesOpen by remember { mutableStateOf(false) }
-    var scriptsOpen by remember { mutableStateOf(false) }
-    val active = s.active
-    Box {
-        IconButton(onClick = { open = true }) { Icon(Icons.Filled.MoreVert, "Menu") }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            fun item(label: String, enabled: Boolean = active != null, action: () -> Unit) =
-                @Composable { DropdownMenuItem(text = { Text(label) }, enabled = enabled, onClick = { open = false; action() }) }
-            item("Forward") { hub.forward() }()
-            item("Reload") { hub.reload() }()
-            item("Share page") { onShare() }()
-            item("Find in page") { onFind() }()
-            if (active != null) {
-                val here = s.sites[active]?.takeIf { it.startsWith("http") }
-                item(if (s.bookmarks.any { it.url == here }) "Remove bookmark" else "Add bookmark", enabled = here != null) { hub.toggleBookmark() }()
-                item("Open in another profile", enabled = here != null) { onElsewhere() }()
-                if (here != null && here == s.home) item("New profiles start on search") { hub.setHome(null) }()
-                else item("New profiles start on this page", enabled = here != null) { hub.setHome(here) }()
-                item(if (active in s.pinned) "Unpin (may sleep when RAM is low)" else "Pin (never sleeps on its own)") { hub.setPinned(active, active !in s.pinned) }()
-                item(if (active in s.lite) "Lite mode: off" else "Lite mode: on (no images, video, fonts)") { hub.setLite(active, active !in s.lite) }()
-                item("Text size: ${s.zoom}% (tap to change)") { hub.cycleZoom() }()
-                item("Identity (browser, language)") { lookOpen = true }()
-                item("Data: ${formatBytes(s.dataSession[active] ?: 0)} this run (tap for sites)") { dataOpen = true }()
-                item("Share this profile") { hub.sharing.start(active) }()
-                item("Import cookies") { cookiesOpen = true }()
-                item("Put to sleep") { hub.sleep(active) }()
-            }
-            item("Downloads", enabled = true) { onDownloads() }()
-            item(if (s.google) "Search with DuckDuckGo" else "Search with Google", enabled = true) { hub.setGoogle(!s.google) }()
-            item(if (s.countAll) "Count data for every profile: on" else "Count data for every profile: off", enabled = true) { hub.setCountAll(!s.countAll) }()
-            item("Scripts (${s.scripts.size})", enabled = true) { scriptsOpen = true }()
-            item("Find scripts on Greasy Fork") { hub.go("https://greasyfork.org") }()
-            item(if (s.pullRefresh) "Pull down to refresh: on" else "Pull down to refresh: off", enabled = true) { hub.setPull(!s.pullRefresh) }()
-            item(if (s.updateChecks) "Check for updates: on (wisp itself, direct, no profile proxy)" else "Check for updates: off", enabled = true) { hub.setUpdateChecks(!s.updateChecks) }()
-            item("Keep running with screen off", enabled = true) { onBattery() }()
-            if (active != null) item(s.proxies[active]?.let { "Proxy: $it" + if (s.proxyHealth[active] == false) " (not answering)" else "" } ?: "Proxy for this profile") { proxyOpen = true }()
-            item("Keep ${s.floorMb} MB free (tap for more)", enabled = true) {
-                // Steps 400 MB up to 3600 MB, then back to the default: more free RAM means fewer profiles awake.
-                hub.setFloorMb(if (s.floorMb + 400 <= 3600) s.floorMb + 400 else null)
-            }()
-        }
-        if (scriptsOpen) ScriptsScreen(hub, s) { scriptsOpen = false }
-        if (dataOpen && active != null) DataDialog(hub, s, active) { dataOpen = false }
-        if (cookiesOpen && active != null) CookiesDialog(hub, active, s.sites[active].orEmpty()) { cookiesOpen = false }
-        if (lookOpen && active != null) LookDialog(hub, active) { lookOpen = false }
-        if (proxyOpen && active != null) ProxyDialog(hub, active, hub.proxyOf(active), { hub.setProxy(active, it) }) { proxyOpen = false }
     }
 }
 

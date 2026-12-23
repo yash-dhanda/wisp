@@ -101,7 +101,7 @@ class AppTest {
     }
     private fun tap(label: String, starts: Boolean = false) = act(label, starts, AccessibilityNodeInfo.ACTION_CLICK) { it.isClickable }
     private fun hold(label: String) = act(label, false, AccessibilityNodeInfo.ACTION_LONG_CLICK) { it.isLongClickable }
-    private fun menu(item: String, starts: Boolean = false) { tap("Menu"); tap(item, starts) }
+    private fun menu(item: String) { tap("Menu"); tap(item) }
 
     /** Put `text` in the `index`th text box of the window on top. */
     private fun type(index: Int, text: String) {
@@ -174,7 +174,11 @@ class AppTest {
         visit(stage.near("/in"))
         waitFor("the site to sign it in") { stage.saw("/saw?ck=tmp%3D2&ls=t0k3n").isNotEmpty() }
         shot("03-page")
-        tap("Menu"); shot("04-menu"); tap("Add bookmark")
+        tap("Menu"); shot("04-menu"); tap("Settings"); shot("04-settings")
+        val google = state.google
+        tap("Search with Google"); waitFor("the switch to change it") { state.google != google }
+        tap("Search with Google"); waitFor("the switch to change it back") { state.google == google }
+        tap("Back to the menu"); tap("Add bookmark"); waitFor("the bookmark") { state.bookmarks.isNotEmpty() }
         assertEquals(listOf(stage.near("/in")), state.bookmarks.map { it.url })
 
         // A second profile sees nothing of the first; each keeps its login through sleep and a closed activity.
@@ -444,7 +448,7 @@ class AppTest {
         waitFor("a broken link to be refused") { shows("not a whole wisp share link") }
         shot("66-import"); ins.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
         tap("Back to the page")
-        menu("Data:", starts = true); shot("67-data"); ins.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+        menu("Data"); shot("67-data"); ins.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
         menu("Find in page"); type(0, "page"); shot("68-find"); tap("Close find")
         main { activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE }
         SystemClock.sleep(1_800); shot("69-landscape")

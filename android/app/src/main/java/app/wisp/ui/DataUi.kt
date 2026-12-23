@@ -33,7 +33,7 @@ fun DataDialog(hub: Hub, s: HubState, name: String, onDone: () -> Unit) {
                 Text("Every run: ${formatBytes(s.dataTotal[name] ?: 0)}")
                 Text("All profiles, every run: ${formatBytes(s.dataAll)}", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (!s.counting) Text(
-                    "Not counting now. Counting needs pages to go through wisp's local helper: give a profile a proxy, or turn on \"Count data for every profile\" in the menu.",
+                    "Not counting now. Counting needs pages to go through wisp's local helper: give a profile a proxy, or turn on \"Count data for every profile\" in the menu, under Settings.",
                     style = MaterialTheme.typography.bodySmall,
                 )
                 if (sites.isNotEmpty()) {
