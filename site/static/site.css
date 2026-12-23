@@ -64,7 +64,9 @@ code { font: .88em var(--mono); overflow-wrap: anywhere; }
 .cap.mid p { margin-inline: auto; }
 .last .hold { align-items: start; padding-top: 15vh; color: var(--ink); }
 .last .cap::before { background: radial-gradient(closest-side, rgb(243 231 218 / .72), transparent); }
-.js .cap[data-at] { opacity: 0; will-change: opacity, transform; }
+.js .cap[data-at] { will-change: opacity, transform; }
+/* The first words are there before the script has run; the others wait for their place in the film. */
+.js .shot:not(.hero) .cap[data-at] { opacity: 0; }
 .warn { border-left: 3px solid var(--amber); padding-left: 16px; }
 .mid .cta { justify-content: center; }
 .cta { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 28px; }
@@ -179,7 +181,11 @@ footer p { max-width: 46em; }
   .cap::before { inset: -100px -60vw -60px; background: linear-gradient(rgb(6 20 22 / .74), rgb(6 20 22 / .5) 65%, transparent); }
   .last .cap::before { background: none; }
   .last .hold { padding-top: 84px; }
-  .hero .cap { max-width: none; }
+  /* The robot looks out between the headline and the buttons. */
+  .hero .hold { padding-bottom: 28px; }
+  .hero .cap { max-width: none; align-self: stretch; display: flex; flex-direction: column; }
+  .hero .cap p { margin-top: auto; }
+  .hero .cap::before { inset: -84px -60vw -28px; background: linear-gradient(rgb(6 20 22 / .7), transparent 34%, transparent 56%, rgb(6 20 22 / .82) 74%); }
   .cta { margin-top: 20px; }
 }
 /* Short windows (a phone on its side). */
