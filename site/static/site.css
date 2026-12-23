@@ -176,6 +176,7 @@ footer p { max-width: 46em; }
 /* Tall screens: the subject is in the middle, so the words sit above it. */
 @media (max-aspect-ratio: 4/5) {
   .hold { align-items: start; padding: 84px 0 0; }
+  .shot:not(.hero, .last) .hold { height: auto; } /* only as tall as its words: they then stay below the bar until they have faded */
   .cap, .cap.right, .cap.mid { justify-self: start; align-self: start; text-align: left; max-width: 34rem; }
   .cap.mid p { margin-inline: 0; }
   .cap.mid .cta { justify-content: flex-start; }
