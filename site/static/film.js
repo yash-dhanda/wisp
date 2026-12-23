@@ -20,13 +20,13 @@ const ease = x => { x = clamp(x); return x * x * (3 - 2 * x); };
 class Scene {
   constructor(set, name) {
     this.set = set; this.name = name;
-    this.blobs = []; this.count = 0; this.still = null; this.started = false;
+    this.blobs = []; this.count = 0; this.still = null; this.started = false; this.again = 0;
   }
   async loadStill() {
     try { this.still = await createImageBitmap(await (await fetch(`/film/${this.set}-${this.name}.webp`)).blob()); } catch { /* the film may still load */ }
   }
   async load() {
-    if (this.started) return;
+    if (this.started || performance.now() < this.again) return;
     this.started = true;
     try {
       const answer = await fetch(`/film/${this.set}-${this.name}.film`);
@@ -49,7 +49,10 @@ class Scene {
           at += size;
         }
       }
-    } catch { this.started = this.blobs.length > 0; }
+    } catch {
+      // Shown with its still until then. A scene that came in part stays as it is.
+      if (!this.blobs.length) { this.started = false; this.again = performance.now() + 8000; }
+    }
   }
   /** The frame nearest to t (0 to 1) that has arrived; -1 for none. */
   frame(t) {

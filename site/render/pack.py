@@ -27,7 +27,7 @@ STILL = {"idle": 0, "1": 60, "2": 8, "3": 36, "4": 70, "5": 30, "6": 80}
 
 def shrink(src, dst, width, quality):
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(src), "-vf", f"scale={width}:-2:flags=lanczos",
-                    "-c:v", "libwebp", "-quality", str(quality), "-compression_level", "4", str(dst)], check=True)
+                    "-c:v", "libwebp", "-quality", str(quality), "-compression_level", "2", str(dst)], check=True)
     return dst.read_bytes()
 
 
