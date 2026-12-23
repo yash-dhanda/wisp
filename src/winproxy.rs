@@ -13,11 +13,13 @@ use std::time::{Duration, Instant};
 /// otherwise a proxied profile would get the "mini menu" and SmartScreen the others have off.
 const WRY_DEFAULTS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection";
 /// Nothing of a proxied profile may go around its proxy. WebRTC may only use connections through
-/// the proxy (no UDP from this PC's own address), and QUIC, which runs over UDP, is off. A proxy
+/// the proxy (no UDP from this PC's own address), and QUIC, which runs over UDP, is off. That WebRTC
+/// switch stands here twice: Chromium renamed it, and one with a name it does not know does nothing and
+/// says nothing (WebView2 159 only knows the first). `--apptest` counts the packets. A proxy
 /// that fails is never replaced by a direct connection: Chromium only does that when the proxy
 /// list says DIRECT, and ours never does. `<-loopback>` takes away Chromium's own exceptions: it
 /// would reach this PC (127.0.0.1) and its link-local neighbours (169.254.x.x, fe80::) directly.
-const STRICT: &str = "--proxy-bypass-list=<-loopback> --force-webrtc-ip-handling-policy=disable_non_proxied_udp --disable-quic";
+const STRICT: &str = "--proxy-bypass-list=<-loopback> --webrtc-ip-handling-policy=disable_non_proxied_udp --force-webrtc-ip-handling-policy=disable_non_proxied_udp --disable-quic";
 
 /// The host as it goes into a browser argument: lowercase, with an IPv6 address in brackets. None
 /// unless it is a plain host name (letters, digits, `-`, `_`, dots between labels) or an IPv6
