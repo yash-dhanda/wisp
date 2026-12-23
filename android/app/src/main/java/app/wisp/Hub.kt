@@ -45,7 +45,8 @@ interface HubHost {
     fun askPermission(profile: String, request: PermissionRequest)
     fun showFullscreen(view: View?, callback: WebChromeClient.CustomViewCallback?)
     fun download(profile: String, engineId: String, url: String, userAgent: String, contentDisposition: String, mimeType: String)
-    fun openExternal(uri: Uri)
+    /** Open a link in another app. `from`: the profile with a proxy it comes from, whose user is asked first, since the other app does not use that proxy. */
+    fun openExternal(uri: Uri, from: String?)
     fun linkMenu(profile: String, link: String?, image: String?)
     /** Whether Android lets wisp install apps (the update), and the screen where the user allows it. */
     fun canInstallApps(): Boolean
@@ -277,6 +278,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
             throw IllegalStateException("wisp's proxy helper stopped, so no page loads. It is restarting: try again in a moment.")
         }
         if (isProxied(name) && !overrideOn) throw IllegalStateException("the proxy is not in place, so this profile loads nothing.")
+        if (isProxied(name)) Wall.raise()?.let { throw IllegalStateException(it) }
     }
 
     private fun show(name: String) {
@@ -431,7 +433,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
 
     /** A profile's folder was filled in from a file or a share: pick up its flags. The proxy lock first of all. */
     private fun noticeNew(n: String) {
-        if (profiles.flag(n, PROXY_LOCK)) { locked.add(n); if (!overrideOn) applyOverride() }
+        if (profiles.flag(n, PROXY_LOCK)) { locked.add(n); applyOverride() } // also when it is on: only the strict one keeps a locked profile off this phone's own addresses
         if (profiles.flag(n, Profiles.PINNED)) pinned.add(n)
         if (profiles.flag(n, Profiles.LITE)) lite.add(n)
         profiles.lastUrl(n)?.let { lastUrls[n] = it }
@@ -489,7 +491,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
 
     private fun google() = profiles.setting("google") == 1L
     fun setGoogle(on: Boolean) { profiles.setSetting("google", if (on) 1 else null); publish() }
-    fun go(input: String) { if (!sharing.offer(input)) addressOf(input, google())?.let { current()?.loadUrl(it) } }
+    fun go(input: String) { if (!sharing.offer(input, active)) addressOf(input, google())?.let { current()?.loadUrl(it) } }
     fun reload() { current()?.reload() }
     fun forward() { current()?.takeIf { it.canGoForward() }?.goForward() }
     fun currentUrl(): String? = current()?.url?.takeIf { it.startsWith("http") }
@@ -741,8 +743,8 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
 
     private val resetDied = Runnable { died = 0 }
 
-    override fun onExternal(profile: String, uri: Uri) { host?.openExternal(uri) }
-    override fun onShareLink(profile: String, url: String) { if (profile == active) sharing.offer(url) }
+    override fun onExternal(profile: String, uri: Uri) { host?.openExternal(uri, profile.takeIf(::isProxied)) }
+    override fun onShareLink(profile: String, url: String) { if (profile == active) sharing.offer(url, profile) }
     override fun onFileChooser(profile: String, callback: ValueCallback<Array<Uri>>, params: WebChromeClient.FileChooserParams) =
         host?.chooseFiles(callback, params) ?: false
     override fun onPermission(profile: String, request: PermissionRequest) {

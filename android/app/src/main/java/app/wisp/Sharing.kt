@@ -35,6 +35,7 @@ class Sharing(private val app: Application, private val context: Context, privat
     private var gen = 0 // a closed sheet must not be filled in by work that was still running
     private var revoke: Pair<String, String>? = null // the last share's id and the token that cancels it
     private var link: Pair<String, ByteArray>? = null // the link being taken in
+    private var via: String? = null // the profile the link was found in
     var out: ShareOut? = null; private set
     var incoming: ShareIn? = null; private set
 
@@ -158,9 +159,13 @@ class Sharing(private val app: Application, private val context: Context, privat
 
     // ---- taking one in ----
 
-    /** A share link was opened or pasted. Nothing is fetched yet: opening it uses it up, so the user is asked first. */
-    fun offer(text: String): Boolean {
+    /**
+     * A share link was opened or pasted, in the page or address box of profile `from` if there is one. Nothing is fetched yet:
+     * opening it uses it up, so the user is asked first.
+     */
+    fun offer(text: String, from: String? = null): Boolean {
         link = SharedProfile.parseLink(text) ?: return false
+        via = from
         gen++
         incoming = ShareIn()
         hub.publish()
@@ -172,20 +177,21 @@ class Sharing(private val app: Application, private val context: Context, privat
     /** The user said open: fetch the sealed profile (which deletes it from the server) and show what is in it. */
     fun fetch() {
         val (id, key) = link ?: return
+        val from = via
         if (incoming?.busy != null || incoming?.got != null) return
         val me = ++gen
         incoming = ShareIn(busy = "Opening..."); hub.publish()
         background {
             val got = runCatching {
-                // wisp's own request, like the update check: no profile is involved yet, so it goes straight out.
-                Http.send(Route.Direct, "POST", "$api/$id/take", listOf("User-Agent" to "wisp")).use { r ->
+                // The way of the profile it was found in, so one with a proxy does not show the phone's own address here either.
+                Http.send(from?.let(hub::routeOf) ?: Route.Direct, "POST", "$api/$id/take", listOf("User-Agent" to "wisp")).use { r ->
                     if (r.status != 200) answer(r)
                     SharedProfile.open(r.bytes(SharedProfile.MAX_BYTES + 1024), key)
                 }
             }
             main.post {
                 if (me != gen) return@post
-                incoming = got.fold({ link = null; ShareIn(got = it) }, { ShareIn(error = explain(it, null)) })
+                incoming = got.fold({ link = null; ShareIn(got = it) }, { ShareIn(error = explain(it, from)) })
                 hub.publish()
             }
         }

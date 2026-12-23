@@ -2,7 +2,10 @@ package app.wisp
 
 import java.io.InputStream
 import java.io.OutputStream
+import java.net.DatagramPacket
+import java.net.DatagramSocket
 import java.net.Inet4Address
+import java.net.InetAddress
 import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
@@ -10,6 +13,7 @@ import java.security.SecureRandom
 import java.util.Base64
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 
 /**
@@ -22,6 +26,26 @@ class Stage {
     }
 
     companion object {
+        /** Hears UDP on this phone's own address. Made once, before the first proxy: from then on this process gets no more UDP sockets. */
+        val ear: DatagramSocket? by lazy { runCatching { DatagramSocket(0, InetAddress.getByName(ownAddress())) }.getOrNull()?.also { s -> thread(isDaemon = true) { val p = DatagramPacket(ByteArray(2048), 2048); while (true) { s.receive(p); heard.incrementAndGet() } } } }
+        val heard = AtomicInteger()
+        private fun ownAddress(): String = NetworkInterface.getNetworkInterfaces().toList().flatMap { it.inetAddresses.toList() }
+            .firstOrNull { it is Inet4Address && !it.isLoopbackAddress && !it.isLinkLocalAddress }?.hostAddress ?: error("this device is on no network")
+
+        /** Every way a page has to send UDP to `at`: a STUN server, a TURN server and another caller, by WebRTC in the page and in an empty frame. */
+        private fun udpPage(at: String) = """<!doctype html><title>UDP</title><script>(async()=>{
+const at='$at',[ip,port]=at.split(':'),f=document.createElement('iframe');document.documentElement.append(f);
+const tries=[window,f.contentWindow].map(async w=>{
+  const ice={iceServers:[{urls:'stun:'+at},{urls:'turn:'+at+'?transport=udp',username:'u',credential:'p'}]};
+  const a=new w.RTCPeerConnection(ice),b=new w.RTCPeerConnection();a.createDataChannel('x');
+  await a.setLocalDescription(await a.createOffer());await b.setRemoteDescription(a.localDescription);
+  await b.setLocalDescription(await b.createAnswer());await a.setRemoteDescription(b.localDescription);
+  await a.addIceCandidate({candidate:'candidate:1 1 udp 2122260223 '+ip+' '+port+' typ host',sdpMid:'0',sdpMLineIndex:0});
+});
+const said=(await Promise.all(tries.map(t=>t.then(()=>'sent',e=>String(e))))).join('+');
+new Image().src='/tried?'+encodeURIComponent(said);
+})()</script>"""
+
         /** No name server knows it: a page there can only load if the proxy, not the phone, looks it up. */
         const val FAR = "wisp-app-test.invalid"
         const val USER = "alice"
@@ -38,8 +62,8 @@ class Stage {
     private val tokens = ConcurrentHashMap<String, String>()
 
     /** The phone's own address on its network. Not 127.0.0.1: WebView and wisp treat that one differently. */
-    val address: String = NetworkInterface.getNetworkInterfaces().toList().flatMap { it.inetAddresses.toList() }
-        .firstOrNull { it is Inet4Address && !it.isLoopbackAddress && !it.isLinkLocalAddress }?.hostAddress ?: error("this device is on no network")
+    val address: String = ownAddress()
+    init { ear }
     private val site = listen { serve(it, "direct", null) }
     private val http = listen(::httpProxy)
     private val socks = listen(::socksProxy)
@@ -86,8 +110,10 @@ class Stage {
             path.startsWith("/page") -> reply(out, "200 OK", "text/html", page("Page ${path.removePrefix("/page")}"))
             path.startsWith("/long") -> reply(out, "200 OK", "text/html", page("Long", (1..120).joinToString("") { "<p>Line $it of a long page</p>" }))
             path.startsWith("/probe") -> reply(out, "200 OK", "text/html", Probe.page(if (path.startsWith("/probe-rtc")) Probe.RTC else Probe.LOOK, "/never", "new Image().src='/said?'+encodeURIComponent(t)+'&'+location.pathname").toByteArray())
+            path.startsWith("/udp") -> reply(out, "200 OK", "text/html", udpPage("$address:${ear?.localPort ?: 9}").toByteArray())
+            path.startsWith("/leak.m3u8") -> reply(out, "200 OK", "application/x-mpegURL", "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\nleak-part.ts\n#EXT-X-ENDLIST\n".toByteArray())
             path.startsWith("/never") -> Thread.sleep(3_000)
-            path.startsWith("/local") -> reply(out, "200 OK", "text/html", page("Local", "<script>for(const h of ['127.0.0.1','localhost'])new Image().src='http://'+h+':$port/leak?'+h</script>"))
+            path.startsWith("/local") -> reply(out, "200 OK", "text/html", page("Local", "<video muted autoplay preload=auto src='http://$address:$port/leak.m3u8'></video><script>for(const h of ['127.0.0.1','localhost'])new Image().src='http://'+h+':$port/leak?'+h</script>"))
             path.startsWith("/file") -> reply(out, "200 OK", "application/octet-stream", "the file".toByteArray(), "Content-Disposition: attachment; filename=\"wisp-test.bin\"\r\n")
             path.startsWith("/t.user.js") -> reply(
                 out, "200 OK", "text/plain",

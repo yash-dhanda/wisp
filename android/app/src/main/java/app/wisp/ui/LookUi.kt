@@ -73,7 +73,7 @@ fun LookDialog(hub: Hub, name: String, onDone: () -> Unit) {
                 Text("WebRTC", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 8.dp))
                 if (proxied) {
                     Text(
-                        "Off while this profile has a proxy. A page could otherwise reach a relay server from the phone's own address, around the proxy. Video calls do not work here.",
+                        "Off while this profile has a proxy. A page could otherwise reach a relay server from the phone's own address, around the proxy. Video calls do not work here, and once a profile with a proxy was open, they can fail in the others too until wisp starts again.",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 } else {

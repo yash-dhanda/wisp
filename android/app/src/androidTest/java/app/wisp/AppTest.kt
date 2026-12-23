@@ -13,6 +13,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.provider.MediaStore
+import android.system.OsConstants
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -157,6 +158,16 @@ class AppTest {
         return Uri.decode(stage.saw("/said?").first { it.path.endsWith("&$path") }.path.removePrefix("/said?").removeSuffix("&$path")).split(" | ").filter { it.isNotEmpty() }
     }
 
+    /** Show the page that sends UDP every way it can in the profile on screen: how many packets came. */
+    private fun udp(): Int {
+        val (tried, heard) = stage.saw("/tried?").size to Stage.heard.get()
+        main { hub.go(stage.near("/udp")) }
+        waitFor("the page to have tried UDP", 30) { stage.saw("/tried?").size > tried }
+        assertEquals("both tries were made", "/tried?sent%2Bsent", stage.saw("/tried?").last().path)
+        SystemClock.sleep(5_000)
+        return Stage.heard.get() - heard
+    }
+
     private fun js(name: String, code: String): String {
         var got: String? = null
         main { hub.pageOf(name)!!.evaluateJavascript(code) { got = it } }
@@ -240,6 +251,9 @@ class AppTest {
         assertEquals("the look stays after sleep", one, js("work", look))
         assertEquals("a frame looks like the same device", emptyList<String>(), probe("look", stage::near).filter { "loading" !in it && it !in setOf("frames of a frame", "javascript:", "shadow javascript:") })
         assertFalse("a page is not told it is in an app", js("work", "navigator.userAgent").contains("wv"))
+
+        // Before any profile had a proxy, UDP goes out and is heard. Test d relies on this ear.
+        assertTrue("a page without a proxy is heard sending UDP", udp() > 0)
     }
 
     @Test fun b_aWholeProfileIsSharedOnceAndOnlyOnce() {
@@ -358,6 +372,9 @@ class AppTest {
         fresh("plain")
         waitFor("plain's page, direct", 30) { stage.saw("/page-plain", "direct").isNotEmpty() }
         probe("rtc", stage::near).let { assertTrue("the probe finds WebRTC where it is: $it", "top" in it && "contentWindow" in it) }
+        // The wall behind the scripts: with a profile with a proxy open, not even a page that has WebRTC gets a packet out.
+        assertFalse("no UDP socket for anyone in this process", Wall.canSend(OsConstants.AF_INET) || Wall.canSend(OsConstants.AF_INET6))
+        assertEquals("no UDP packet leaves", 0, udp())
         main { hub.go(stage.near("/page-plain")) }
         waitFor("plain's page again") { stage.saw("/page-plain", "direct").size == 2 }
         var asked = -1
@@ -373,8 +390,8 @@ class AppTest {
         // This phone's own addresses are no way out either.
         main { hub.go(stage.far("/local")) }
         waitFor("the page that tries") { stage.saw("/local").isNotEmpty() }
-        SystemClock.sleep(2_000)
-        assertEquals("nothing slips past the proxy to 127.0.0.1", emptyList<Stage.Ask>(), stage.saw("/leak", "direct"))
+        SystemClock.sleep(4_000)
+        assertEquals("nothing slips past the proxy to 127.0.0.1, nor a video to Android's own player", emptyList<Stage.Ask>(), stage.saw("/leak", "direct"))
 
         // Renamed, it keeps its proxy; a new profile that takes the old name has nothing to do with it.
         main { assertTrue(hub.rename("plain", "moved")) }

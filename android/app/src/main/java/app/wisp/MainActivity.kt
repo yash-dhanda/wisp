@@ -305,7 +305,16 @@ class MainActivity : ComponentActivity(), HubHost {
         } catch (e: Exception) { Toast.makeText(this, "Could not open the installer: ${e.message}", Toast.LENGTH_LONG).show() }
     }
 
-    override fun openExternal(uri: Uri) {
+    override fun openExternal(uri: Uri, from: String?) {
+        if (from != null) {
+            AlertDialog.Builder(this)
+                .setTitle("Open another app?")
+                .setMessage("This link leaves wisp. The other app uses the phone's own connection, not $from's proxy, and sees the whole link.")
+                .setPositiveButton("Open") { _, _ -> openExternal(uri, null) }
+                .setNegativeButton("Cancel", null)
+                .show()
+            return
+        }
         try { startActivity(Intent(Intent.ACTION_VIEW, uri)) } catch (_: ActivityNotFoundException) {
             Toast.makeText(this, "No app can open this link.", Toast.LENGTH_SHORT).show()
         }
