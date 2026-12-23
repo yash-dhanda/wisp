@@ -52,35 +52,55 @@ pub fn run() -> Check {
         eprintln!("sidebar: {:?}", lab.js("return $('xdlg').innerText+' | '+$('err').textContent"));
     }
     for name in lab.app.names() {
-        let _ = lab.app.on_ui(&format!("del:{name}"));
+        let _ = lab.say(&format!("del:{name}"));
     }
     lab.idle(500);
     drop(lab);
-    let _ = fs::remove_dir_all(&root);
+    // On Windows the browser holds its files a little longer than its last view.
+    for _ in 0..40 {
+        if fs::remove_dir_all(&root).is_ok() || !root.exists() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(250));
+    }
     result
 }
 
 impl Lab {
-    /// Run the app until `done` gives something.
-    fn until<T>(&mut self, what: &str, mut done: impl FnMut(&App, &Site) -> Option<T>) -> Result<T, String> {
+    /// Run the app until `done` gives something. Everything that opens a web view or waits for one
+    /// happens in here, as in the real app: outside its event loop tao has nobody to give events to.
+    fn until<T>(&mut self, what: &str, mut done: impl FnMut(&mut App, &Site) -> Option<T>) -> Result<T, String> {
         let (app, site, end) = (&mut self.app, &self.site, Instant::now() + LIMIT);
         let mut out = None;
         // macOS can return early, from the stop that ended the run before.
         while out.is_none() && Instant::now() < end {
             self.el.run_return(|event, _, flow| {
+                let working = crate::may_work(&event);
                 if let Event::UserEvent(msg) = event {
                     app.handle(msg);
                 }
-                *flow = ControlFlow::WaitUntil(app.tick().min(Instant::now() + Duration::from_millis(20)));
-                if out.is_none() {
+                if working && out.is_none() {
+                    app.tick();
                     out = done(app, site);
                 }
+                *flow = ControlFlow::WaitUntil(app.next_tick().min(Instant::now() + Duration::from_millis(20)));
                 if out.is_some() || Instant::now() >= end {
                     *flow = ControlFlow::Exit;
                 }
             });
         }
         out.ok_or_else(|| format!("timed out waiting for {what}"))
+    }
+
+    /// Do something with the app, inside its loop.
+    fn act<T>(&mut self, act: impl FnOnce(&mut App) -> T) -> Result<T, String> {
+        let mut act = Some(act);
+        self.until("the app's turn", |app, _| act.take().map(|act| act(app)))
+    }
+
+    /// What a click in the sidebar would send.
+    fn say(&mut self, word: &str) -> Check {
+        self.act(|app| app.on_ui(word).map(drop).map_err(|e| e.to_string()))?
     }
 
     fn idle(&mut self, ms: u64) {
@@ -138,8 +158,8 @@ impl Lab {
         self.until(&format!("{path} with {cookies:?}"), |_, site| site.seen()[from..].iter().any(|(p, c)| p.starts_with(path) && cookies.iter().all(|x| c.contains(x))).then_some(()))
     }
 
-    fn cookies(&self, name: &str) -> Vec<String> {
-        let list = self.app.live.get(name).and_then(|p| crate::sharing::cookies(&p.view).ok()).unwrap_or_default();
+    fn cookies(&mut self, name: &str) -> Vec<String> {
+        let list = self.act(|app| app.live.get(name).and_then(|p| crate::sharing::cookies(&p.view).ok())).ok().flatten().unwrap_or_default();
         list.iter().map(|c| format!("{}={}@{}{}", c.name, c.value, c.domain, if c.host_only { "" } else { " and below" })).collect()
     }
 
@@ -168,7 +188,7 @@ impl Lab {
         self.shows("typeof shareOpen", "function")?;
 
         self.check("a page signs a profile in", |lab| {
-            lab.app.open("giver", Some(&page)).map_err(|e| e.to_string())?;
+            lab.act(|app| app.open("giver", Some(&page)).map(drop).map_err(|e| e.to_string()))??;
             lab.asked("/saw?store=none", &["sid=secret1", "seen=1"], 0)
         })?;
         let link = self.make_link("giver")?;
@@ -218,7 +238,7 @@ impl Lab {
             lab.click(&import(r#"[{"domain":".example.com","name":"wide","value":"1","path":"/","secure":true,"expirationDate":1999999999},{"domain":"www.example.com","hostOnly":true,"name":"narrow","value":"2","path":"/","session":true}]"#))?;
             lab.shows("X.view + $('x-done').textContent", "doneAdded 2 cookies to giver-2.")?;
             lab.click("shareClose()")?;
-            lab.app.on_ui("close:giver-2").map_err(|e| e.to_string())?;
+            lab.say("close:giver-2")?;
             lab.click(&import("a=1; b=2"))?;
             lab.shows("X.view + $('x-done').textContent", "doneAdded 2 cookies to giver-2.")?;
             lab.click("shareClose(); post('open:giver-2')")?;
@@ -242,28 +262,28 @@ impl Lab {
             let (name, port) = (kind.word(), mock.port);
             self.check(&format!("a {name} proxy with a login loads pages"), |lab| {
                 let from = lab.site.seen().len();
-                lab.app.on_ui(&format!("newprofile:{name}\t{name}\t127.0.0.1\t{port}\talice\ts3cret")).map_err(|e| e.to_string())?;
-                lab.app.on_ui(&format!("go:{far}")).map_err(|e| e.to_string())?;
+                lab.say(&format!("newprofile:{name}\t{name}\t127.0.0.1\t{port}\talice\ts3cret"))?;
+                lab.say(&format!("go:{far}"))?;
                 lab.asked("/saw?store=none", &["sid=secret1"], from)?;
                 ensure(mock.asked().iter().any(|a| a.contains(FAR)), "the page did not come through the proxy")
             })?;
             self.check(&format!("a {name} profile's logins stay when its proxy goes and comes back"), |lab| {
                 for (proxy, on) in [("none\t\t\t\t".to_string(), false), (format!("{name}\t127.0.0.1\t{port}\talice\ts3cret"), true)] {
-                    lab.app.on_ui(&format!("netset:{name}\t{proxy}")).map_err(|e| e.to_string())?;
+                    lab.say(&format!("netset:{name}\t{proxy}"))?;
                     lab.until("the profile to be back", |app, _| app.live.contains_key(name).then_some(()))?;
                     let got = lab.cookies(name);
                     ensure(got.iter().any(|c| c.starts_with(&format!("sid=secret1@{FAR}"))), &format!("proxy {on}: {got:?}"))?;
                 }
                 let from = lab.site.seen().len();
-                lab.app.on_ui(&format!("go:{far}?again")).map_err(|e| e.to_string())?;
+                lab.say(&format!("go:{far}?again"))?;
                 lab.asked("/in?again", &["sid=secret1"], from)?;
                 lab.asked("/saw?store=kept", &["sid=secret1"], from)
             })?;
             self.check(&format!("a {name} proxy that says no loads nothing, and says why"), |lab| {
-                lab.app.on_ui(&format!("netset:{name}\t{name}\t127.0.0.1\t{port}\talice\twrong")).map_err(|e| e.to_string())?;
+                lab.say(&format!("netset:{name}\t{name}\t127.0.0.1\t{port}\talice\twrong"))?;
                 let from = lab.site.seen().len();
-                lab.app.on_ui(&format!("go:{far}?refused")).map_err(|e| e.to_string())?;
-                lab.app.on_ui(&format!("go:{}/in?direct", lab.site.base().replace("127.0.0.1", FAR))).map_err(|e| e.to_string())?;
+                lab.say(&format!("go:{far}?refused"))?;
+                lab.say(&format!("go:{}/in?direct", lab.site.base().replace("127.0.0.1", FAR)))?;
                 if cfg!(windows) {
                     lab.shows("$('err').textContent.includes('rejected the login') ? 'yes' : $('err').textContent", "yes")?;
                 }
@@ -277,7 +297,7 @@ impl Lab {
             lab.holds("!$('x-proxy-note').hidden")?;
             // Through its own proxy, which must take the login again for the upload to work.
             let from = lab.site.seen().len();
-            lab.app.on_ui(&format!("netset:http\thttp\t127.0.0.1\t{}\talice\ts3cret", mocks[1].1.port)).map_err(|e| e.to_string())?;
+            lab.say(&format!("netset:http\thttp\t127.0.0.1\t{}\talice\ts3cret", mocks[1].1.port))?;
             lab.asked("/saw", &["sid=secret1"], from)?; // its page is back
             let before = mocks[1].1.asked().len();
             lab.click("$('x-make').click()")?;
@@ -297,8 +317,8 @@ impl Lab {
             ensure(since.is_empty() && !lab.app.live.contains_key("http-2"), &format!("it opened: {since:?}"))?;
             lab.click("shareClose()")?;
             // Its proxy set, it is signed in.
-            lab.app.on_ui(&format!("netset:http-2\thttp\t127.0.0.1\t{}\talice\ts3cret", mocks[1].1.port)).map_err(|e| e.to_string())?;
-            lab.app.on_ui("open:http-2").map_err(|e| e.to_string())?;
+            lab.say(&format!("netset:http-2\thttp\t127.0.0.1\t{}\talice\ts3cret", mocks[1].1.port))?;
+            lab.say("open:http-2")?;
             lab.asked("/in", &["sid=secret1"], from)
         })
     }

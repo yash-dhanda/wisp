@@ -1464,8 +1464,8 @@ impl App {
 
     /// What is due by the clock. Every 10 s, and when a background load times out: measure RAM, let
     /// the pool put profiles to sleep or wake queued ones, and update the sidebar's gauge. Then the
-    /// deadlines of scripts being read and profiles being shared. Returns when to run next.
-    fn tick(&mut self) -> Instant {
+    /// deadlines of scripts being read and profiles being shared. Only from an event that `may_work`.
+    fn tick(&mut self) {
         let now = Instant::now();
         let mut done = Vec::new();
         if now >= self.due() {
@@ -1480,6 +1480,10 @@ impl App {
         for done in done {
             self.sync(&done.err().map(|e| e.to_string()).unwrap_or_default());
         }
+    }
+
+    /// When `tick` must run next.
+    fn next_tick(&self) -> Instant {
         [self.hub.fetch_due(), self.sharing.due()].into_iter().flatten().fold(self.due(), Instant::min)
     }
 
@@ -1916,6 +1920,7 @@ fn main() -> Res {
     }
     event_loop.run(move |event, _, flow| {
         let mut done = false;
+        let working = may_work(&event);
         match event {
             Event::UserEvent(msg) => match (bench.as_mut(), msg) {
                 (Some(b), Msg::Died(name, reason)) => b.died.push(format!("{name}: {reason}")),
@@ -1945,9 +1950,12 @@ fn main() -> Res {
         if *flow == ControlFlow::Exit {
             return;
         }
-        let mut until = app.tick();
+        if working {
+            app.tick();
+        }
+        let mut until = app.next_tick();
         if let Some(b) = bench.as_mut() {
-            if b.deadline.is_some_and(|d| Instant::now() >= d) {
+            if working && b.deadline.is_some_and(|d| Instant::now() >= d) {
                 done = b.step(&mut app); // page never reported "finished": move on anyway
             }
             if done {
@@ -1962,6 +1970,13 @@ fn main() -> Res {
         }
         *flow = ControlFlow::WaitUntil(until);
     });
+}
+
+/// Whether the app may do its work on this event. Opening a web view, and reading its cookies, runs
+/// Windows' message loop until WebView2 answers. While tao closes a round of events (these three) its
+/// own next round can start inside that loop, and it panics: "event handler is re-entrant".
+fn may_work(event: &Event<Msg>) -> bool {
+    !matches!(event, Event::MainEventsCleared | Event::RedrawRequested(_) | Event::RedrawEventsCleared)
 }
 
 #[cfg(test)]

@@ -240,6 +240,9 @@ impl App {
         let builder = WebViewBuilder::new_with_web_context(&mut ctx)
             .with_url("about:blank")
             .with_visible(false)
+            // As the profile's own view has it: on Windows it is one of the browser's arguments, and
+            // WebView2 refuses to open a folder it has open with others.
+            .with_autoplay(self.bench)
             .with_javascript_disabled()
             .with_on_page_load_handler(move |event, url| {
                 if matches!(event, PageLoadEvent::Finished) && url.starts_with("http") {
