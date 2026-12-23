@@ -73,7 +73,7 @@ fun LookDialog(hub: Hub, name: String, onDone: () -> Unit) {
                 Text("WebRTC", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 8.dp))
                 if (proxied) {
                     Text(
-                        "Off while this profile has a proxy. A page could otherwise reach a relay server from the phone's own address, around the proxy. Video calls do not work here, and once a profile with a proxy was open, they can fail in the others too until wisp starts again.",
+                        "Off while this profile has a proxy. A page could otherwise reach a relay server from the phone's own address, around the proxy. So video calls do not work here. Once this profile has been open they do not work in the other profiles either, until wisp starts again without opening a profile with a proxy.",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 } else {
@@ -82,7 +82,7 @@ fun LookDialog(hub: Hub, name: String, onDone: () -> Unit) {
                         FilterChip(selected = rtc == "off", onClick = { rtc = "off" }, label = { Text("Off") })
                     }
                     Text(
-                        "WebRTC can show a page the phone's own address. Off removes it, and video calls stop working. With a proxy it is always off.",
+                        "WebRTC can show a page the phone's own address. Off removes it, and video calls stop working. With a proxy it is always off, and calls then stop in every profile.",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }

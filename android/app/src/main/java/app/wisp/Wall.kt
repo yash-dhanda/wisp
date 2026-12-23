@@ -15,7 +15,8 @@ import java.net.URI
 /**
  * What stands behind [Frames] and [Persona]: even a page that gets round their scripts has nothing to send with. WebView's network
  * code runs in wisp's own process, so wisp takes away from its whole process what could go around a proxy:
- *  - UDP sockets (see cpp/wall.c). WebRTC is then left with TCP, which WebView sends through the proxy.
+ *  - UDP sockets (see cpp/wall.c). WebRTC then makes no connection at all, not over TCP either: it cannot even list the phone's
+ *    networks without one. That holds for every profile, so none can make video calls.
  *  - The web requests Android itself makes for an app. Its video player, which some WebViews hand an .m3u8 to, asks the default
  *    ProxySelector and not WebView's proxy setting. wisp's own requests all name their way and do not ask it.
  * It goes up before the first profile with a proxy loads anything, and cannot come down until wisp starts again.

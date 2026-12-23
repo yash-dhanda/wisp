@@ -8,7 +8,9 @@
 **Better**
 - Downloads go through the profile's proxy too, or not at all.
 - When you change a profile's proxy, connections through the old one end at once.
-- **Leak closed:** in a profile with a proxy, a page could still use WebRTC through an empty frame inside it, and see your real address. Every earlier version has this.
+- **Leak closed:** in a profile with a proxy, a page could still use WebRTC through an empty frame inside it, and see your real address. Every earlier version has this. Now wisp takes that kind of connection (UDP) away from the whole app before a profile with a proxy opens.
+- **What that costs:** once a profile with a proxy has been open, video calls work in no profile, until wisp starts again without opening one.
+- A link that opens another app asks first when it comes from a profile with a proxy, since the other app does not use that proxy.
 - A page in a profile with a proxy cannot reach your phone's own local addresses around it.
 - Inner frames of a page now see the same device look as the page itself.
 - Websites follow your phone's light or dark setting. Before, they were always told dark.

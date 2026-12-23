@@ -32,7 +32,7 @@ Paste the whole proxy | a | Any common form, such as user:pass@host:port, fills 
 Finds the proxy's type | a | Leave it on Auto and wisp asks the proxy whether it is HTTP or SOCKS5.
 Watches your proxies | a | It checks the proxy of every awake profile every few minutes and marks the ones that are down.
 Change proxy, stay signed in | wa | A new proxy, or none, leaves the profile's logins where they are.
-No address leak through WebRTC | wa | Video-call code can reveal your own address to a page. With a proxy, Windows allows it only through the proxy and Android removes it.
+No address leak through WebRTC | wa | Video-call code can reveal your own address to a page. With a proxy, Windows allows it only through the proxy and Android blocks it completely.
 Counts the data | wa | See how much a profile has sent through its proxy. Android adds a list of the sites that used most.
 
 # Device look

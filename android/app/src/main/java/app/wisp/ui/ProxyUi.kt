@@ -136,7 +136,7 @@ fun ProxyDialog(hub: Hub, name: String?, initial: ProxySpec, onSave: (ProxySpec)
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    "Only this profile uses it. Pages and downloads go through the proxy or do not load at all, never through your own connection. Saving loads the profile again.",
+                    "Only this profile uses it. Pages and downloads go through the proxy or do not load at all, never through your own connection. While a profile with a proxy is in use, video calls work in no profile. Saving loads the profile again.",
                     style = MaterialTheme.typography.bodySmall,
                 )
                 if (!supported) {
