@@ -1,5 +1,8 @@
 //! Windows-only parts (WebView2). main.rs calls them by the same names as the macOS ones.
 
+use crate::network::{Kind, Proxy};
+use std::path::{Path, PathBuf};
+
 /// Ad and tracker blocking, and lite mode. WebView2 has no rule lists, so every request of a page
 /// is checked as it is made, and blocked ones get an empty 403 instead.
 pub mod adblock {
@@ -86,10 +89,15 @@ pub mod adblock {
     }
 }
 
-/// The WebView2 folder all profiles share, inside wisp's profiles folder. Its dot keeps it out
-/// of the profile list.
+/// The WebView2 folder all profiles without a proxy share, inside wisp's profiles folder. Its dot
+/// keeps it out of the profile list.
 pub const SHARED: &str = ".webview2";
-/// File in a profile's folder holding where WebView2 keeps that profile's site data.
+/// Holds one WebView2 folder per proxy, named by `winproxy::env_folder` and shared by the profiles
+/// that use that proxy (see `environment`).
+const PROXIED: &str = ".webview2-proxy";
+/// File in a profile's folder holding where WebView2 keeps that profile's site data, one folder
+/// per line: a profile has one in each WebView2 folder it has run in, and changing its proxy moves
+/// it to another (which starts empty, since a login lives in the folder it was made in).
 pub const DATA_FILE: &str = "webview2_data";
 /// Deleted profiles' site-data folders that WebView2 still held, one per line, for next start.
 const PENDING: &str = ".webview2_forget";
@@ -108,19 +116,90 @@ pub fn remember_data(view: &wry::WebView, dir: &std::path::Path) -> windows_core
             profile.ProfilePath(&mut path).map(|()| take_pwstr(path))
         })
     };
-    let _ = std::fs::write(dir.join(DATA_FILE), path?);
+    // Added to the file, not written over it: the profile may have run in another WebView2 folder
+    // before its proxy changed, and that site data must still go when the profile is deleted.
+    let path = path?;
+    let file = dir.join(DATA_FILE);
+    let known = std::fs::read_to_string(&file).unwrap_or_default();
+    if !known.lines().any(|line| line.trim() == path) {
+        let all: Vec<&str> = known.lines().map(str::trim).filter(|line| !line.is_empty()).chain([path.as_str()]).collect();
+        let _ = std::fs::write(file, all.join("\n"));
+    }
     Ok(())
+}
+
+/// Where a profile's WebView2 browser lives, and the arguments to start it with (None keeps wry's
+/// own). Without a proxy: the folder all such profiles share. With one: a folder of its own that
+/// the profiles on the same proxy share, and the arguments that carry `--proxy-server`. WebView2
+/// reads those once per folder and fails a webview that opens it with others (HRESULT
+/// 0x8007139F), so a proxy cannot be set on the shared folder.
+/// An error, to show the user, means the proxy cannot be used: the profile must then not open at
+/// all, never without its proxy. `autoplay` is the builder's, which wry adds to its own arguments
+/// only, so it is added here to ours.
+pub fn environment(root: &Path, proxy: &Proxy, autoplay: bool) -> Result<(PathBuf, Option<String>), String> {
+    if !proxy.is_on() {
+        return Ok((root.join(SHARED), None));
+    }
+    crate::winproxy::login_supported(proxy)?;
+    let mut args = crate::winproxy::browser_args(proxy)
+        .ok_or("The proxy host may only use letters, digits, dots and dashes, or be an IP address.")?;
+    if autoplay {
+        args.push_str(" --autoplay-policy=no-user-gesture-required");
+    }
+    let dir = root.join(PROXIED).join(crate::winproxy::env_folder(proxy));
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Could not make the browser folder for this proxy: {e}"))?;
+    Ok((dir, Some(args)))
+}
+
+/// Answer an HTTP proxy's login for this webview, with the profile's saved login. Nothing is done
+/// for a proxy without a login, and a SOCKS5 login cannot be used at all (`login_supported`). A
+/// login request is answered only if it names the proxy (for a proxy WebView2 gives the proxy's
+/// address, for a site the site's), and at most a few times in a few seconds, so a wrong password
+/// is not sent over and over. Any other login request is left alone, so WebView2 asks the user.
+/// An error means this WebView2 runtime cannot raise the event (older than 1.0.1150.38).
+pub fn proxy_login(view: &wry::WebView, proxy: &Proxy) -> windows_core::Result<()> {
+    use crate::winproxy::{Throttle, uri_is_proxy};
+    use std::{cell::RefCell, time::Instant};
+    use webview2_com::{BasicAuthenticationRequestedEventHandler, Microsoft::Web::WebView2::Win32::ICoreWebView2_10, take_pwstr};
+    use windows_core::{HSTRING, Interface, PWSTR};
+    use wry::WebViewExtWindows;
+    if proxy.kind != Kind::Http || !proxy.is_on() || (proxy.user.is_empty() && proxy.pass.is_empty()) {
+        return Ok(());
+    }
+    let (proxy, limit) = (proxy.clone(), RefCell::new(Throttle::default()));
+    let handler = BasicAuthenticationRequestedEventHandler::create(Box::new(move |_, args| {
+        let Some(args) = args else { return Ok(()) };
+        // SAFETY: COM calls on the thread that made the webview, with valid out-pointers; the
+        // string is taken (and freed) once. Not answering leaves the default login box.
+        unsafe {
+            let mut uri = PWSTR::null();
+            args.Uri(&mut uri)?;
+            if uri_is_proxy(&take_pwstr(uri), &proxy) && limit.borrow_mut().allow(Instant::now()) {
+                let reply = args.Response()?;
+                reply.SetUserName(&HSTRING::from(proxy.user.as_str()))?;
+                reply.SetPassword(&HSTRING::from(proxy.pass.as_str()))?;
+            }
+        }
+        Ok(())
+    }));
+    let mut token = 0;
+    // SAFETY: COM call on the thread that made the webview, as wry makes them.
+    unsafe { view.webview().cast::<ICoreWebView2_10>()?.add_BasicAuthenticationRequested(&handler, &mut token) }
 }
 
 /// Remove a deleted profile's site data now, and again at the next start: the shared browser
 /// process may still hold the profile and write files back after a removal that looked done.
-/// Only a profile folder inside wisp's shared WebView2 folder is ever removed (see `ours`).
-pub fn forget(root: &std::path::Path, data: &std::path::Path) {
-    if ours(root, data) {
-        let _ = std::fs::remove_dir_all(data);
-        use std::io::Write;
-        if let Ok(mut list) = std::fs::OpenOptions::new().create(true).append(true).open(root.join(PENDING)) {
-            let _ = writeln!(list, "{}", data.display());
+/// `data` is the profile's `DATA_FILE` as read, one folder per line. Only a profile folder inside
+/// one of wisp's own WebView2 folders is ever removed (see `ours`).
+pub fn forget(root: &Path, data: &Path) {
+    for data in data.to_string_lossy().lines().map(str::trim).filter(|line| !line.is_empty()) {
+        let data = Path::new(data);
+        if ours(root, data) {
+            let _ = std::fs::remove_dir_all(data);
+            use std::io::Write;
+            if let Ok(mut list) = std::fs::OpenOptions::new().create(true).append(true).open(root.join(PENDING)) {
+                let _ = writeln!(list, "{}", data.display());
+            }
         }
     }
 }
@@ -139,10 +218,12 @@ pub fn forget_pending(root: &std::path::Path) {
     let _ = if left.is_empty() { std::fs::remove_file(&file) } else { std::fs::write(&file, left.join("\n")) };
 }
 
-/// WebView2 keeps a profile at `.webview2\EBWebView\<name>`: at least two levels down, so a
-/// damaged `webview2_data` naming `.webview2\EBWebView` (every profile) is refused.
-fn ours(root: &std::path::Path, data: &std::path::Path) -> bool {
-    crate::inside_at_depth(&root.join(SHARED), data, 2)
+/// WebView2 keeps a profile at `.webview2\EBWebView\<name>`, or at
+/// `.webview2-proxy\<proxy>\EBWebView\<name>` for a proxy's folder: at least two (three) levels
+/// down, so a damaged `webview2_data` naming `.webview2\EBWebView` or the proxy's `EBWebView`
+/// (every profile there) is refused.
+fn ours(root: &Path, data: &Path) -> bool {
+    crate::inside_at_depth(&root.join(SHARED), data, 2) || crate::inside_at_depth(&root.join(PROXIED), data, 3)
 }
 
 /// The folder the sidebar's webview keeps its (empty) data in: wisp's own, so wisp runs from a

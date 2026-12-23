@@ -39,7 +39,13 @@ use mac::{adblock, mem, quiet};
 mod win;
 #[cfg(windows)]
 use win::{adblock, mem, quiet};
+#[cfg(any(windows, test))]
+mod winproxy;
 mod network;
+mod json;
+mod update;
+mod userscripts;
+mod scripthub;
 mod fingerprint;
 mod pool;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -116,6 +122,10 @@ window.addEventListener('keydown', e => {
 });
 "#;
 
+/// Pull to refresh (see pull.js). Windows and Linux: macOS has its own scroll feel and menu.
+#[cfg(not(target_os = "macos"))]
+const PAGE_PULL: &str = include_str!("pull.js");
+
 /// Runs in the page with `true` when the profile is hidden and `false` when it is shown again,
 /// so a hidden profile spends no CPU decoding media nobody sees or hears.
 ///
@@ -183,6 +193,12 @@ enum Msg {
     Died(String, String),
     /// A proxy test finished in the background: (the sidebar's id for it, milliseconds or why not).
     NetTest(String, Result<u32, String>),
+    /// A profile met a link to a `.user.js`: (profile, address). See `scripthub`.
+    Install(String, String),
+    /// A profile's page answered a question about a script being read: (profile, which, answer).
+    Read(String, scripthub::Read, String),
+    /// The background check found a newer wisp: its version.
+    Update(String),
 }
 
 /// The app icon at 64 px, raw RGBA (assets/icon-64.rgba, rendered from assets/wisp.svg). The exe
@@ -331,6 +347,8 @@ struct App {
     /// The profile whose network the sidebar asked about last (`netget`): what a test whose
     /// password is `network::KEEP` means.
     net_edit: Option<String>,
+    /// Userscripts, pull to refresh and the update notice (see scripthub.rs).
+    hub: scripthub::Hub,
     /// Asleep profiles waiting to wake in the background, next first (see `pump`).
     queue: VecDeque<String>,
     /// Free RAM, wisp's own RAM and RAM per awake profile, in KiB; 0 means unknown. Measuring
@@ -416,6 +434,7 @@ impl App {
             let ids = fs::read(root.join(".forget")).unwrap_or_default();
             Arc::new(Mutex::new(ids.as_chunks::<16>().0.iter().map(|&id| (id, (0, None))).collect()))
         };
+        let hub = scripthub::Hub::new(&root);
         let mut app = Self {
             host,
             proxy,
@@ -429,6 +448,7 @@ impl App {
             lite: BTreeSet::new(),
             net: BTreeMap::new(),
             net_edit: None,
+            hub,
             queue: VecDeque::new(),
             free_kb: 0,
             wisp_kb: 0,
@@ -605,23 +625,42 @@ impl App {
         // The profile's proxy, set before its page loads: a proxy changed on a live store only reaches
         // connections opened afterwards, so editing one puts the profile to sleep first.
         #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
-        let net = network::load(&dir);
+        // A profile with a proxy never opens without it (see network::LOCK).
+        let net = network::load_checked(&dir)?;
         // One data folder per profile = separate cookies, storage and cache. Not on Windows: one
         // WebView2 folder per profile would also mean one browser and GPU process per profile.
         // There all profiles share wisp's WebView2 folder, and so those processes, and each
         // gets its own WebView2 profile inside it (below), which keeps site data apart.
         #[cfg(not(windows))]
         let mut ctx = WebContext::new(Some(dir.clone()));
+        // Except a profile with a proxy: WebView2 takes proxy flags per folder, so it gets a
+        // folder of its own, shared with the profiles on the same proxy (`win::environment`).
         #[cfg(windows)]
-        let mut ctx = WebContext::new(Some(self.root.join(win::SHARED)));
+        let (env_dir, env_args) =
+            win::environment(&self.root, &net, self.bench).map_err(|e| format!("Proxy: {e}"))?;
+        #[cfg(windows)]
+        let mut ctx = WebContext::new(Some(env_dir));
         let (proxy, owner) = (self.proxy.clone(), name.to_string());
         let (keys, asker) = (self.proxy.clone(), name.to_string());
+        let (links, reading, who) = (self.proxy.clone(), self.hub.reading.clone(), name.to_string());
         let builder = WebViewBuilder::new_with_web_context(&mut ctx)
             .with_url(url)
             .with_visible(false)
             .with_autoplay(self.bench)
             .with_bounds(self.host.rects(false).1)
             .with_initialization_script(PAGE_WINDOWS)
+            // This profile's userscripts, in every frame. Fixed for the life of the webview: a script
+            // changed meanwhile reaches the profile when it next wakes (see `scripthub`).
+            .with_initialization_script_for_main_only(self.page_scripts_for(name), false)
+            // A link to a `.user.js` is an install, not a page: the profile stays where it is and
+            // the sidebar asks. While one is being read, navigation is free again.
+            .with_navigation_handler(move |url| {
+                if userscripts::is_install_url(&url) && !*reading.lock().unwrap() {
+                    let _ = links.send_event(Msg::Install(who.clone(), url));
+                    return false;
+                }
+                true
+            })
             // Its own device and browser look, kept for the life of the profile (see fingerprint.rs).
             .with_initialization_script(fingerprint::script(&fingerprint::seed(&dir), true))
             // Pages are untrusted: this one fixed word is all they can say to wisp.
@@ -653,7 +692,7 @@ impl App {
             if self.bench { builder.with_initialization_script(mac::MUTE_MEDIA) } else { builder }
         };
         #[cfg(not(target_os = "macos"))]
-        let builder = builder.with_initialization_script(PAGE_KEYS);
+        let builder = builder.with_initialization_script(PAGE_KEYS).with_initialization_script(PAGE_PULL);
         // Linux: this profile's own WebKit network settings. wry has no login field there, so a
         // proxy that wants one may refuse (`net_note` tells the user).
         #[cfg(target_os = "linux")]
@@ -673,13 +712,21 @@ impl App {
         let builder = {
             use wry::WebViewBuilderExtWindows;
             let id: String = store_id(&dir)?.iter().map(|b| format!("{b:02x}")).collect();
-            builder.with_profile_name(id)
+            let builder = builder.with_profile_name(id);
+            // These replace wry's own arguments (win::environment repeats them), and must be the
+            // same for every profile in one folder.
+            match env_args {
+                Some(args) => builder.with_additional_browser_args(args),
+                None => builder,
+            }
         };
         let view = self.host.attach(builder)?;
         #[cfg(windows)]
         win::remember_data(&view, &dir).map_err(|e| {
             format!("This WebView2 is too old to keep profiles apart ({e}). Update Microsoft Edge WebView2 Runtime.")
         })?;
+        #[cfg(windows)]
+        win::proxy_login(&view, &net).map_err(|e| format!("The proxy login could not be set up ({e})."))?;
         adblock::apply(&view);
         if self.lite.contains(name) {
             set_lite(&view, true);
@@ -898,6 +945,7 @@ impl App {
                 quiet::hidden(&p.view);
             }
         }
+        self.hub_loaded(name);
         self.refresh()
     }
 
@@ -1076,6 +1124,7 @@ impl App {
                 self.pinned.remove(arg);
                 self.lite.remove(arg);
                 self.net.remove(arg);
+                self.hub.library.profile_changed(arg, None);
             }
             "ren" => {
                 let (old, new) = arg.split_once(':').ok_or("bad rename")?;
@@ -1092,6 +1141,7 @@ impl App {
                 if self.previous.as_deref() == Some(old) {
                     self.previous = Some(new.to_string());
                 }
+                self.hub.library.profile_changed(old, Some(new));
                 // The marker files moved with the folder.
                 for set in [&mut self.pinned, &mut self.lite] {
                     if set.remove(old) {
@@ -1211,7 +1261,10 @@ impl App {
             "reload" => drop(self.active_view().map(|v| v.reload()).transpose()?),
             // The sidebar's top strip on macOS, under the traffic lights, moves the window.
             "drag" => self.host.window.drag_window()?,
-            _ => {} // "ready" and anything unknown: just re-render
+            _ => {
+                // "ready" and anything unknown: just re-render; the hub knows its own commands.
+                self.hub_cmd(cmd, arg)?;
+            }
         }
         Ok(())
     }
@@ -1233,13 +1286,14 @@ impl App {
         // Profiles with a proxy and where it points, for the row's "proxy" mark and its tooltip.
         let proxied: Vec<String> = self.net.iter().map(|(name, net)| format!("{name:?}:{:?}", net.label())).collect();
         let extra = format!(
-            "{{pinned:{pinned:?},lite:{lite:?},loading:{loading:?},sites:{{{}}},prev:{:?},wispMB:{},freeMB:{},floorMB:{},proxied:{{{}}}}}",
+            "{{pinned:{pinned:?},lite:{lite:?},loading:{loading:?},sites:{{{}}},prev:{:?},wispMB:{},freeMB:{},floorMB:{},proxied:{{{}}},{}}}",
             sites.join(","),
             self.previous.as_deref().unwrap_or(""),
             self.wisp_kb / 1024,
             self.free_kb / 1024,
             self.floor_mb,
-            proxied.join(",")
+            proxied.join(","),
+            self.hub_extra()
         );
         let error = if error.is_empty() { self.net_note() } else { error };
         let js = format!(
@@ -1681,6 +1735,9 @@ fn main() -> Res {
         eprintln!("wisp: could not wake every profile from last time: {e}");
     }
 
+    if bench.is_none() {
+        scripthub::spawn_update_checks(event_loop.create_proxy(), app.hub.check_updates.clone());
+    }
     event_loop.run(move |event, _, flow| {
         let mut done = false;
         match event {
@@ -1717,6 +1774,18 @@ fn main() -> Res {
                 }
             },
             Event::UserEvent(Msg::NetTest(id, result)) => app.net_result(&id, &result),
+            Event::UserEvent(Msg::Install(profile, url)) => {
+                let error = app.hub_install_link(&profile, &url).err().map(|e| e.to_string()).unwrap_or_default();
+                app.sync(&error);
+            }
+            Event::UserEvent(Msg::Read(profile, kind, raw)) => {
+                let error = app.hub_read(&profile, kind, &raw).err().map(|e| e.to_string()).unwrap_or_default();
+                app.sync(&error);
+            }
+            Event::UserEvent(Msg::Update(version)) => {
+                app.hub_update_found(version);
+                app.sync("");
+            }
             Event::WindowEvent { event: WindowEvent::Resized(_), .. } => app.layout(),
             #[cfg(not(target_os = "macos"))]
             Event::WindowEvent { event: WindowEvent::ThemeChanged(theme), .. } => paint_ground(&app.host.window, theme),
@@ -1738,7 +1807,14 @@ fn main() -> Res {
             let error = app.refresh().err().map(|e| e.to_string()).unwrap_or_default();
             app.sync(&error);
         }
+        if app.hub.fetch_due().is_some_and(|t| Instant::now() >= t) {
+            let error = app.hub_tick().err().map(|e| e.to_string()).unwrap_or_default();
+            app.sync(&error);
+        }
         let mut until = app.due();
+        if let Some(t) = app.hub.fetch_due() {
+            until = until.min(t);
+        }
         if let Some(b) = bench.as_mut() {
             if b.deadline.is_some_and(|d| Instant::now() >= d) {
                 done = b.step(&mut app); // page never reported "finished": move on anyway
