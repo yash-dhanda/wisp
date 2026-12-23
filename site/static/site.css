@@ -157,6 +157,9 @@ footer p { max-width: 46em; }
 .gift .panel > :first-child { margin-top: 0; }
 .gift ol { padding-left: 1.25em; margin-top: 14px; }
 .gift li { margin-top: 8px; }
+@media (max-aspect-ratio: 4/5) { /* the parcel lies at the bottom, so the words go above it */
+  .gift { background-image: linear-gradient(rgb(6 20 22 / .74) 30%, transparent 66%), url(../film/tall-gift.webp); background-size: 100% 100%, max(100vw, 56.25svh) auto; background-position: 46% 100%; background-repeat: no-repeat; align-content: start; padding: 92px var(--gut) 40svh; }
+}
 
 @media (max-width: 900px) {
   .group, .rel { grid-template-columns: 1fr; }
