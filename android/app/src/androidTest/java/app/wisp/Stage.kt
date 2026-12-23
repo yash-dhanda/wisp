@@ -85,6 +85,8 @@ class Stage {
             )
             path.startsWith("/page") -> reply(out, "200 OK", "text/html", page("Page ${path.removePrefix("/page")}"))
             path.startsWith("/long") -> reply(out, "200 OK", "text/html", page("Long", (1..120).joinToString("") { "<p>Line $it of a long page</p>" }))
+            path.startsWith("/probe") -> reply(out, "200 OK", "text/html", Probe.page(if (path.startsWith("/probe-rtc")) Probe.RTC else Probe.LOOK, "/never", "new Image().src='/said?'+encodeURIComponent(t)+'&'+location.pathname").toByteArray())
+            path.startsWith("/never") -> Thread.sleep(3_000)
             path.startsWith("/local") -> reply(out, "200 OK", "text/html", page("Local", "<script>for(const h of ['127.0.0.1','localhost'])new Image().src='http://'+h+':$port/leak?'+h</script>"))
             path.startsWith("/file") -> reply(out, "200 OK", "application/octet-stream", "the file".toByteArray(), "Content-Disposition: attachment; filename=\"wisp-test.bin\"\r\n")
             path.startsWith("/t.user.js") -> reply(

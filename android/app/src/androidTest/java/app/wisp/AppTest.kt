@@ -72,14 +72,16 @@ class AppTest {
     }
 
     /** What is on the screen, the top window first. UiAutomation answers from a copy that misses changes, so that is thrown away first. */
-    private fun nodes(topOnly: Boolean = false): List<AccessibilityNodeInfo> {
+    private fun nodes(topOnly: Boolean = false, web: Boolean = true): List<AccessibilityNodeInfo> {
         if (Build.VERSION.SDK_INT >= 34) ui.clearCache() else ui.serviceInfo = ui.serviceInfo
         val windows = ui.windows.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }.sortedByDescending { it.layer }
-        return (if (topOnly) windows.take(1) else windows).flatMap { inside(it.root) }
+        return (if (topOnly) windows.take(1) else windows).flatMap { inside(it.root, web) }
     }
-    private fun inside(root: AccessibilityNodeInfo?): List<AccessibilityNodeInfo> {
+    /** wisp's own text boxes in the window on top. A page may have some too. */
+    private fun boxes() = nodes(true, web = false).filter { it.isEditable }
+    private fun inside(root: AccessibilityNodeInfo?, web: Boolean = true): List<AccessibilityNodeInfo> {
         val out = ArrayList<AccessibilityNodeInfo>()
-        fun walk(n: AccessibilityNodeInfo?) { n ?: return; out.add(n); for (i in 0 until n.childCount) walk(n.getChild(i)) }
+        fun walk(n: AccessibilityNodeInfo?) { n ?: return; out.add(n); if (web || n.className != "android.webkit.WebView") for (i in 0 until n.childCount) walk(n.getChild(i)) }
         walk(root)
         return out
     }
@@ -125,7 +127,7 @@ class AppTest {
     /** Put `text` in the `index`th text box of the window on top. */
     private fun type(index: Int, text: String) {
         waitFor("text box $index") {
-            nodes(true).filter { it.isEditable }.getOrNull(index)?.performAction(
+            boxes().getOrNull(index)?.performAction(
                 AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text) },
             ) == true
         }
@@ -136,10 +138,18 @@ class AppTest {
     private fun visit(url: String) {
         val active = state.active ?: error("no profile is on screen")
         tap(hostOf(state.sites[active].orEmpty())?.removePrefix("www.") ?: active)
-        waitFor("the address box") { nodes(true).any { it.isEditable && it.isFocused } }
+        waitFor("the address box") { boxes().any { it.isFocused } }
         type(0, url)
         ins.sendKeyDownUpSync(KeyEvent.KEYCODE_ENTER)
-        waitFor("Enter to close the address box") { nodes(true).none { it.isEditable } }
+        waitFor("Enter to close the address box") { boxes().isEmpty() }
+    }
+
+    /** Show the probe page in the profile on screen: the ways in which it found what it should not (see Probe). */
+    private fun probe(kind: String, at: (String) -> String): List<String> {
+        val path = "/probe-$kind-${stage.asks.size}"
+        main { hub.go(at(path)) }
+        waitFor("the probe page to answer", 30) { stage.saw("/said?").any { it.path.endsWith("&$path") } }
+        return Uri.decode(stage.saw("/said?").first { it.path.endsWith("&$path") }.path.removePrefix("/said?").removeSuffix("&$path")).split(" | ").filter { it.isNotEmpty() }
     }
 
     private fun js(name: String, code: String): String {
@@ -223,6 +233,7 @@ class AppTest {
         main { hub.sleep("work"); hub.open("work") }
         waitFor("work again") { stage.saw("/in").size == 3 && "work" !in state.loading }
         assertEquals("the look stays after sleep", one, js("work", look))
+        assertEquals("a frame looks like the same device", emptyList<String>(), probe("look", stage::near).filter { "loading" !in it && it !in setOf("frames of a frame", "javascript:", "shadow javascript:") })
         assertFalse("a page is not told it is in an app", js("work", "navigator.userAgent").contains("wv"))
     }
 
@@ -336,11 +347,14 @@ class AppTest {
 
         fresh("web", stage.far("/page-web"), stage.proxy(ProxyKind.Http))
         waitFor("web's page through its proxy", 30) { stage.saw("/page-web", "http").isNotEmpty() }
-        assertEquals("no page can ask for the phone's own address by WebRTC", "\"undefined\"", js("web", "typeof RTCPeerConnection"))
+        assertEquals("no page can ask for the phone's own address by WebRTC, in any frame", emptyList<String>(), probe("rtc", stage::far))
 
         // A profile without a proxy still goes out by itself meanwhile.
         fresh("plain")
         waitFor("plain's page, direct", 30) { stage.saw("/page-plain", "direct").isNotEmpty() }
+        probe("rtc", stage::near).let { assertTrue("the probe finds WebRTC where it is: $it", "top" in it && "contentWindow" in it) }
+        main { hub.go(stage.near("/page-plain")) }
+        waitFor("plain's page again") { stage.saw("/page-plain", "direct").size == 2 }
 
         // Given a proxy while awake, with connections open: from then on only through it.
         val at = stage.asks.size

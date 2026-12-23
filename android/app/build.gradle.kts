@@ -54,6 +54,7 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     sourceSets["main"].assets.srcDir(sharedAssets)
+    for (t in listOf("test", "androidTest")) sourceSets[t].java.srcDir("src/sharedTest/java") // the page both kinds of test show
     testOptions { unitTests.isReturnDefaultValues = true }
 }
 

@@ -136,10 +136,7 @@ fun ProxyDialog(hub: Hub, name: String?, initial: ProxySpec, onSave: (ProxySpec)
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    "Only this profile uses this proxy. wisp routes its pages through a small helper inside the app that dials the proxy. " +
-                        "Saving puts an awake profile to sleep and wakes it again. " +
-                        "Its downloads go through it too. " +
-                        "Secure sites need WebView to answer the helper's login; if pages fail with a proxy error, this WebView may not do that.",
+                    "Only this profile uses it. Pages and downloads go through the proxy or do not load at all, never through your own connection. Saving loads the profile again.",
                     style = MaterialTheme.typography.bodySmall,
                 )
                 if (!supported) {
@@ -184,7 +181,7 @@ fun ProxyDialog(hub: Hub, name: String?, initial: ProxySpec, onSave: (ProxySpec)
                         Text(text, style = MaterialTheme.typography.bodyMedium, color = if (ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error)
                     }
                     Text(
-                        "Auto asks the proxy whether it speaks SOCKS5 or HTTP. Test makes one request to example.com through it. It checks the proxy, not WebView.",
+                        "Auto finds out whether it is HTTP or SOCKS5. Test loads example.com through it once. If Test works but pages do not, update Android System WebView in the Play Store.",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }

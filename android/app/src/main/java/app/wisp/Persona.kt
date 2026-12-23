@@ -20,6 +20,9 @@ object Persona {
         "Google Inc. (AMD)" to "ANGLE (AMD, AMD Radeon RX 580 Series (polaris10, LLVM 15.0.7, DRM 3.49, 6.1.0), OpenGL 4.6)",
     )
 
+    /** The page may have no WebRTC at all. */
+    fun noRtc(look: Look, proxied: Boolean) = look.rtc == "off" || proxied
+
     fun isDesktop(ua: String) = ua == "windows" || ua == "linux"
 
     /**
@@ -32,7 +35,7 @@ object Persona {
             if (isDesktop(look.ua)) { add(desktop(look.ua, seed)); add(PLUGINS) }
             look.zone?.let { add(timezone(it)) }
             if (look.tz == "auto" && validGeo(look.geo)) add(geolocation(look.geo, seed))
-            if (look.rtc == "off" || proxied) add(RTC_OFF)
+            if (noRtc(look, proxied)) add(RTC_OFF)
         }
         return if (pieces.isEmpty()) "" else "(()=>{$HELPERS${pieces.joinToString("")}})();"
     }
@@ -155,6 +158,6 @@ def(Navigator.prototype,'plugins',pa);def(Navigator.prototype,'mimeTypes',ma);de
 """)
 
     private val RTC_OFF = piece("""
-for(const n of ['RTCPeerConnection','webkitRTCPeerConnection','RTCSessionDescription','RTCIceCandidate','RTCDataChannel','RTCDtlsTransport','RTCIceTransport'])try{delete window[n]}catch(e){}
+for(const n of Object.getOwnPropertyNames(window))if(/^(webkit)?RTC/.test(n))try{delete window[n]}catch(e){}
 """)
 }

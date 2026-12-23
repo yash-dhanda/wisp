@@ -95,8 +95,8 @@ fun ShareDialog(hub: Hub, o: ShareOut, onCopy: (String) -> Unit, onSend: (String
                     Toggle("Logins", "Cookies and what sites saved in this profile", choice.logins, !busy) { choice = choice.copy(logins = it) }
                     Toggle("History", "The last pages this profile visited", choice.history, !busy) { choice = choice.copy(history = it) }
                     if (o.hasProxy) Toggle("Proxy", if (choice.proxy) "Its address, user name and password" else "Without it, their copy loads nothing until they set a proxy", choice.proxy, !busy) { choice = choice.copy(proxy = it) }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("Works for")
+                    Text("The link works for", fontWeight = FontWeight.Medium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         for ((h, t) in listOf(1 to "1 hour", 24 to "1 day", 168 to "7 days")) FilterChip(selected = choice.hours == h, onClick = { choice = choice.copy(hours = h) }, enabled = !busy, label = { Text(t) })
                     }
                     Small(
@@ -139,7 +139,7 @@ fun SharedDialog(hub: Hub, i: ShareIn) {
                         Warning("You will be signed in as the person who sent this. They can see what you do in these accounts, so do not enter your own passwords or cards there.")
                         Text("${plural(got.cookies.size, "cookie")} for ${plural(sites.size, "site")}: " + sites.take(8).joinToString() + if (sites.size > 8) " and ${sites.size - 8} more" else "")
                     } else Text("It has no logins in it.")
-                    if (got.history.isNotEmpty()) Text("${got.history.size} pages of history")
+                    if (got.history.isNotEmpty()) Text("${plural(got.history.size, "page")} of history")
                     if (got.proxy.kind != ProxyKind.None) Text("Its pages go through the sender's proxy, ${got.proxy.host}. Whoever runs it sees which sites you open.")
                     else if (got.locked) Text("It used a proxy that is not included. It loads nothing until you set one, or choose None, in its Network settings.")
                     Small("It becomes a profile of its own and cannot reach your other profiles.")

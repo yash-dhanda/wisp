@@ -178,6 +178,8 @@ object Engine {
             guarded("fetchText") { view.stopLoading(); view.destroy() }
             done(text, error)
         }
+        // Whatever answers there is only read. It gets no WebRTC, which would go round the profile's proxy.
+        guarded("reader script") { if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) WebViewCompat.addDocumentStartJavaScript(view, Frames.script(Persona.script(Look(), ByteArray(16), true), strict = true), setOf("*")) }
         view.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = false
@@ -240,8 +242,9 @@ object Engine {
         }
         // This profile's own device look (see Fingerprint). At document start in every frame where WebView can do it;
         // otherwise it runs when a page starts loading (top page only, and after the page's first scripts may have begun).
-        val fpScript = Fingerprint.script(fpSeed, desktop = Persona.isDesktop(look.ua)) +
-            Persona.script(look, fpSeed, proxied)
+        val fpScript = Frames.script(
+            Fingerprint.script(fpSeed, desktop = Persona.isDesktop(look.ua)) + Persona.script(look, fpSeed, proxied), strict = Persona.noRtc(look, proxied),
+        )
         val atStart = runCatching {
             WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT) &&
                 WebViewCompat.addDocumentStartJavaScript(view, fpScript, setOf("*")).let { true }
