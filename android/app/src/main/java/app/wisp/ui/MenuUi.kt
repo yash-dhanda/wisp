@@ -108,7 +108,7 @@ fun Menu(hub: Hub, s: HubState, onFind: () -> Unit, onBattery: () -> Unit, onSha
                     Head("This profile")
                     Line("Proxy", s.proxies[active]?.let { it + if (s.proxyHealth[active] == false) ", not answering" else "" } ?: "None, connects directly", warn = s.proxyHealth[active] == false, onClick = then { proxyOpen = true })
                     Line("Identity", "Browser, language and device look", onClick = then { lookOpen = true })
-                    Line("Data", "${formatBytes(s.dataSession[active] ?: 0)} since wisp started", onClick = then { dataOpen = true })
+                    Line("Data", if (s.counting || (s.dataSession[active] ?: 0) > 0) "${formatBytes(s.dataSession[active] ?: 0)} since wisp started" else "Not counting now", onClick = then { dataOpen = true })
                     Toggle("Keep awake", "Never put to sleep on its own", active in s.pinned) { hub.setPinned(active, it) }
                     Toggle("Lite mode", "No images, video or fonts", active in s.lite) { hub.setLite(active, it) }
                     Line("Text size", "${s.zoom}%, tap to change", more = false) { hub.cycleZoom() }
