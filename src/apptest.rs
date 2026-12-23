@@ -34,7 +34,9 @@ struct Lab {
 
 type Check = Result<(), String>;
 
-pub fn run() -> Check {
+/// `second`: only count UDP, with the WebRTC switches left out, so that the second lock stands alone.
+pub fn run(second: bool) -> Check {
+    crate::winproxy::NO_WEBRTC_SWITCH.store(second, std::sync::atomic::Ordering::Relaxed);
     let site = Site::start().map_err(|e| format!("setup: {e}"))?;
     let root = std::env::temp_dir().join(format!("wisp-apptest-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
@@ -43,7 +45,7 @@ pub fn run() -> Check {
     let mut app = App::new(Host::new(window), el.create_proxy(), root.clone()).map_err(|e| e.to_string())?;
     app.sharing.server = Some(format!("{}/api/share", site.base()));
     let mut lab = Lab { el, app, site, asked: 1 };
-    let result = lab.checks();
+    let result = if second { lab.second_lock() } else { lab.checks() };
     if result.is_err() {
         eprintln!("site: {:#?}", lab.site.seen());
         for (name, p) in &lab.app.live {
@@ -69,8 +71,12 @@ pub fn run() -> Check {
 impl Lab {
     /// Run the app until `done` gives something. Everything that opens a web view or waits for one
     /// happens in here, as in the real app: outside its event loop tao has nobody to give events to.
-    fn until<T>(&mut self, what: &str, mut done: impl FnMut(&mut App, &Site) -> Option<T>) -> Result<T, String> {
-        let (app, site, end) = (&mut self.app, &self.site, Instant::now() + LIMIT);
+    fn until<T>(&mut self, what: &str, done: impl FnMut(&mut App, &Site) -> Option<T>) -> Result<T, String> {
+        self.within(LIMIT, what, done)
+    }
+
+    fn within<T>(&mut self, limit: Duration, what: &str, mut done: impl FnMut(&mut App, &Site) -> Option<T>) -> Result<T, String> {
+        let (app, site, end) = (&mut self.app, &self.site, Instant::now() + limit);
         let mut out = None;
         // macOS can return early, from the stop that ended the run before.
         while out.is_none() && Instant::now() < end {
@@ -292,28 +298,58 @@ impl Lab {
         self.proxies()
     }
 
+    /// Without a proxy: a count of zero means nothing unless this page's packets are seen.
+    fn heard(&mut self, ear: &Ear) -> Check {
+        self.check("a page without a proxy is heard sending UDP", |lab| {
+            lab.say("newprofile:bare\tnone\t\t\t\t")?;
+            lab.udp(ear, "bare")?;
+            lab.until("a UDP packet", |_, _| (ear.count() > 0).then_some(()))?;
+            // It keeps trying while it is open, and must not be heard in the counts that follow.
+            lab.say("close:bare")?;
+            let (closed, mut last) = (Instant::now(), (ear.count(), Instant::now()));
+            lab.until("the closed profile to fall silent", |_, _| {
+                if ear.count() != last.0 {
+                    last = (ear.count(), Instant::now());
+                }
+                (last.1.elapsed() > Duration::from_secs(3)).then_some(())
+            })?;
+            println!("    silent {:.1} s after its profile was closed", (last.1 - closed).as_secs_f32());
+            Ok(())
+        })
+    }
+
+    fn silent(&mut self, ear: &Ear, name: &str) -> Check {
+        self.check(&format!("a page behind a {name} proxy sends no UDP past it"), |lab| {
+            let sent = ear.count();
+            lab.udp(ear, name)?;
+            lab.idle(6000);
+            ensure(ear.count() == sent, &format!("{} UDP packets went around the proxy", ear.count() - sent))
+        })
+    }
+
+    /// Each profile twice: new, and opened again with the settings its browser wrote when it closed.
+    fn second_lock(&mut self) -> Check {
+        self.app.floor_mb = 0;
+        self.shows("typeof shareOpen", "function")?;
+        let ear = Ear::start().ok_or("this PC has no network address")?;
+        self.heard(&ear)?;
+        for kind in [Kind::Socks5, Kind::Http] {
+            let (name, mock) = (kind.word(), relay::upstream(kind, self.site.port, "alice", "s3cret"));
+            self.say(&format!("newprofile:{name}\t{name}\t127.0.0.1\t{}\talice\ts3cret", mock.port))?;
+            self.silent(&ear, name)?;
+            self.say(&format!("close:{name}"))?;
+            self.idle(8000);
+            self.silent(&ear, name)?;
+        }
+        Ok(())
+    }
+
     /// A profile with a proxy that needs a login: loading, sharing, a proxy that says no, and none.
     fn proxies(&mut self) -> Check {
         let far = format!("http://{FAR}/in");
-        // First without a proxy: a count of zero means nothing unless this page's packets are seen.
         let ear = Ear::start();
         match &ear {
-            Some(ear) => self.check("a page without a proxy is heard sending UDP", |lab| {
-                lab.say("newprofile:bare\tnone\t\t\t\t")?;
-                lab.udp(ear, "bare")?;
-                lab.until("a UDP packet", |_, _| (ear.count() > 0).then_some(()))?;
-                // It keeps trying while it is open, and must not be heard in the counts that follow.
-                lab.say("close:bare")?;
-                let (closed, mut last) = (Instant::now(), (ear.count(), Instant::now()));
-                lab.until("the closed profile to fall silent", |_, _| {
-                    if ear.count() != last.0 {
-                        last = (ear.count(), Instant::now());
-                    }
-                    (last.1.elapsed() > Duration::from_secs(3)).then_some(())
-                })?;
-                println!("    silent {:.1} s after its profile was closed", (last.1 - closed).as_secs_f32());
-                Ok(())
-            })?,
+            Some(ear) => self.heard(ear)?,
             None => println!("--  not checked: UDP around a proxy (this PC has no network address)"),
         }
         let mocks = [Kind::Socks5, Kind::Http].map(|kind| (kind, relay::upstream(kind, self.site.port, "alice", "s3cret")));
@@ -330,7 +366,8 @@ impl Lab {
             self.check(&format!("a {name} profile's logins stay when its proxy goes and comes back"), |lab| {
                 for (proxy, on) in [("none\t\t\t\t".to_string(), false), (format!("{name}\t127.0.0.1\t{port}\talice\ts3cret"), true)] {
                     lab.say(&format!("netset:{name}\t{proxy}"))?;
-                    lab.until("the profile to be back", |app, _| app.live.contains_key(name).then_some(()))?;
+                    // Its logins move first. wisp gives that much longer than LIMIT on a busy PC, and then goes on without.
+                    lab.within(Duration::from_secs(60), "the profile to be back", |app, _| app.live.contains_key(name).then_some(()))?;
                     let got = lab.cookies(name);
                     ensure(got.iter().any(|c| c.starts_with(&format!("sid=secret1@{FAR}"))), &format!("proxy {on}: {got:?}"))?;
                 }
@@ -340,12 +377,7 @@ impl Lab {
                 lab.asked("/saw?store=kept", &["sid=secret1"], from)
             })?;
             if cfg!(windows) && let Some(ear) = &ear {
-                self.check(&format!("a page behind a {name} proxy sends no UDP past it"), |lab| {
-                    let sent = ear.count();
-                    lab.udp(ear, name)?;
-                    lab.idle(6000);
-                    ensure(ear.count() == sent, &format!("{} UDP packets went around the proxy", ear.count() - sent))
-                })?;
+                self.silent(ear, name)?;
             }
             if cfg!(windows) {
                 self.check(&format!("a page behind a {name} proxy reaches this PC only through it"), |lab| {

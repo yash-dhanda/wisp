@@ -5,7 +5,9 @@
 //! same one: wisp's own relay on this PC (`relay.rs`), which passes each on to its real proxy. They
 //! share one data folder and one browser process; a profile with no proxy stays in the other one.
 
+use crate::json::{self, Json};
 use crate::network::{Kind, Proxy};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 /// What wry starts the browser with when it is given no arguments of its own (`create_environment`
@@ -15,11 +17,69 @@ const WRY_DEFAULTS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreen
 /// Nothing of a proxied profile may go around its proxy. WebRTC may only use connections through
 /// the proxy (no UDP from this PC's own address), and QUIC, which runs over UDP, is off. That WebRTC
 /// switch stands here twice: Chromium renamed it, and one with a name it does not know does nothing and
-/// says nothing (WebView2 159 only knows the first). `--apptest` counts the packets. A proxy
+/// says nothing (WebView2 159 only knows the first). `--apptest` counts the packets, and as WebView2
+/// updates itself on people's PCs there is a second lock, `with_rule`. A proxy
 /// that fails is never replaced by a direct connection: Chromium only does that when the proxy
 /// list says DIRECT, and ours never does. `<-loopback>` takes away Chromium's own exceptions: it
 /// would reach this PC (127.0.0.1) and its link-local neighbours (169.254.x.x, fe80::) directly.
 const STRICT: &str = "--proxy-bypass-list=<-loopback> --webrtc-ip-handling-policy=disable_non_proxied_udp --force-webrtc-ip-handling-policy=disable_non_proxied_udp --disable-quic";
+/// Set by `--apptest second-lock` only: leaves the WebRTC switches out, to see what the second lock does alone.
+pub static NO_WEBRTC_SWITCH: AtomicBool = AtomicBool::new(false);
+
+/// The second lock on WebRTC: what the switch says, as a setting in the browser's own `Preferences`
+/// file of one profile. These two are that setting's name and value there, inside `webrtc`.
+const RULE: (&str, &str) = ("ip_handling_policy", "disable_non_proxied_udp");
+
+/// `text`, a `Preferences` file or nothing, with the rule in it. None when there is nothing to change,
+/// or when this is no file we can read: it is the browser's, so then it stays as it is.
+pub fn with_rule(text: &str) -> Option<String> {
+    let rule = format!("\"{}\":\"{}\"", RULE.0, RULE.1);
+    if text.trim().is_empty() {
+        return Some(format!("{{\"webrtc\":{{{rule}}}}}"));
+    }
+    let old = json::parse(text)?;
+    let put = |at: usize, what: &str, empty: bool| format!("{}{what}{}{}", &text[..at], if empty { "" } else { "," }, &text[at..]);
+    let new = match (&old, old.get("webrtc")) {
+        (_, Some(Json::Obj(webrtc))) if webrtc.iter().all(|(key, _)| key != RULE.0) => put(inside(text, "webrtc")?, &rule, webrtc.is_empty()),
+        (Json::Obj(all), None) => put(text.find('{')? + 1, &format!("\"webrtc\":{{{rule}}}"), all.is_empty()),
+        _ => return None,
+    };
+    let kept = json::parse(&new)?.get("webrtc")?.get(RULE.0)?.str() == Some(RULE.1);
+    kept.then_some(new)
+}
+
+/// Where the object under `key` of the outermost object begins in `text` (valid JSON), after its `{`.
+fn inside(text: &str, key: &str) -> Option<usize> {
+    let s = text.as_bytes();
+    let blank = |mut i: usize| {
+        while s.get(i).is_some_and(u8::is_ascii_whitespace) {
+            i += 1;
+        }
+        i
+    };
+    let (mut depth, mut i) = (0, 0);
+    while i < s.len() {
+        match s[i] {
+            b'{' | b'[' => depth += 1,
+            b'}' | b']' => depth -= 1,
+            b'"' => {
+                let from = i + 1;
+                i = from;
+                while *s.get(i)? != b'"' {
+                    i += if s[i] == b'\\' { 2 } else { 1 };
+                }
+                let colon = blank(i + 1);
+                if depth == 1 && text.get(from..i) == Some(key) && s.get(colon) == Some(&b':') {
+                    let at = blank(colon + 1);
+                    return (s.get(at) == Some(&b'{')).then_some(at + 1);
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
 
 /// The host as it goes into a browser argument: lowercase, with an IPv6 address in brackets. None
 /// unless it is a plain host name (letters, digits, `-`, `_`, dots between labels) or an IPv6
@@ -62,7 +122,11 @@ pub fn browser_args(proxy: &Proxy) -> Option<String> {
         return None;
     }
     let host = clean_host(&proxy.host)?;
-    Some(format!("{WRY_DEFAULTS} --proxy-server={}://{host}:{} {STRICT}", scheme(proxy.kind)?, proxy.port))
+    let args = format!("{WRY_DEFAULTS} --proxy-server={}://{host}:{} {STRICT}", scheme(proxy.kind)?, proxy.port);
+    if NO_WEBRTC_SWITCH.load(Ordering::Relaxed) {
+        return Some(args.split(' ').filter(|arg| !arg.contains("webrtc")).collect::<Vec<_>>().join(" "));
+    }
+    Some(args)
 }
 
 /// Whether `uri`, from a login request, names this proxy and so not a site. For a proxy's login
@@ -121,6 +185,29 @@ impl Throttle {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_rule_goes_into_the_browsers_settings_and_nothing_else_changes() {
+        let rule = r#""ip_handling_policy":"disable_non_proxied_udp""#;
+        for (old, new) in [
+            ("", format!(r#"{{"webrtc":{{{rule}}}}}"#)),
+            ("{}", format!(r#"{{"webrtc":{{{rule}}}}}"#)),
+            (r#"{"a":[1,2]}"#, format!(r#"{{"webrtc":{{{rule}}},"a":[1,2]}}"#)),
+            (r#"{"a":1,"webrtc":{}}"#, format!(r#"{{"a":1,"webrtc":{{{rule}}}}}"#)),
+            // As WebView2 writes it, with things that only look like the right place before it.
+            (
+                r#"{"x":{"webrtc":{"no":1}},"y":"\"webrtc\":{","z":["webrtc",{"webrtc":{}}], "webrtc" : {"udp_port_range":"0-0"}}"#,
+                format!(r#"{{"x":{{"webrtc":{{"no":1}}}},"y":"\"webrtc\":{{","z":["webrtc",{{"webrtc":{{}}}}], "webrtc" : {{{rule},"udp_port_range":"0-0"}}}}"#),
+            ),
+        ] {
+            let got = with_rule(old).unwrap_or_else(|| panic!("nothing for {old}"));
+            assert_eq!(got, new);
+            assert_eq!(with_rule(&got), None, "a second time there is nothing to do");
+        }
+        for left_alone in ["{", "[]", "7", r#"{"webrtc":7}"#, r#"{"webrtc":{"ip_handling_policy":"default"}}"#, "\u{0}"] {
+            assert_eq!(with_rule(left_alone), None, "{left_alone}");
+        }
+    }
 
     fn proxy(kind: Kind, host: &str, port: u16) -> Proxy {
         Proxy { kind, host: host.to_string(), port, ..Proxy::default() }

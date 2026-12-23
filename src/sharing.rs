@@ -293,6 +293,9 @@ impl App {
         let (mut ctx, args) = {
             let (env, args) = self.environment(name, proxied)?;
             self.settle(name, &env);
+            if proxied {
+                crate::win::second_lock(&env, &dir, &super::webview2_name(&dir)?);
+            }
             (WebContext::new(Some(env)), args)
         };
         let tx = self.proxy.clone();
