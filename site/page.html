@@ -129,6 +129,7 @@
         <li><b>A shared link cannot be taken back once opened.</b> To end it, sign out of all devices on the sites themselves.</li>
         <li><b>Some sites ask you to sign in again after sharing.</b> Those that tie a login to one device, or keep it in a kind of storage wisp does not copy (IndexedDB).</li>
         <li><b>On Android, a proxy ends video calls.</b> Once a profile with a proxy has been open, calls work in no profile until wisp starts again without opening one. Otherwise a page could go around the proxy.</li>
+        <li><b>On Android, a page can still get a name looked up around the proxy.</b> Pages, files and videos go through the proxy. But a page can ask the engine to look up another site's name in advance, and then your phone does that itself. The page does not learn your address from it, but whoever answers the lookup sees the name. A fix is being worked on.</li>
         <li><b>No browser extensions yet.</b> Userscripts cover part of what they do.</li>
         <li><b>No DNS setting yet.</b> Names are looked up by your system, or by the proxy.</li>
         <li><b>One page per profile.</b> There are no tabs inside a profile: a link that wants a new window opens in the same one.</li>

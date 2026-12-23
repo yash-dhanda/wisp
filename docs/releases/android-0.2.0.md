@@ -15,4 +15,6 @@
 - Inner frames of a page now see the same device look as the page itself.
 - Websites follow your phone's light or dark setting. Before, they were always told dark.
 
+**Known limit:** with a proxy, a page can still make the phone look up a site's name outside the proxy. The page does not learn your address from that, but whoever answers the lookup sees the name. Earlier versions do this too. A fix is being worked on.
+
 **To update**, open the new file over the old app. Your profiles and logins stay.
