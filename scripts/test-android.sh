@@ -71,10 +71,13 @@ if [ $release = 1 ]; then
   a exec-out screencap -p > "$out/release-1-first.png"
   a shell input tap 540 420; sleep 1; a shell input text first; a shell input keyevent 66; sleep 12
   a exec-out screencap -p > "$out/release-2-profile.png"
+  # The Menu button is only there once a profile is open.
+  opened=0; for _ in 1 2 3; do a exec-out uiautomator dump /dev/tty 2>/dev/null | grep -q 'content-desc="Menu"' && { opened=1; break; }; sleep 2; done
   a shell am start -W -a android.intent.action.VIEW -d "https://example.com" app.wisp > /dev/null; sleep 3
   a exec-out screencap -p > "$out/release-3-link.png"
   a logcat -d -v time > "$out/release-logcat.txt" || true
-  if [ -z "$(a shell pidof app.wisp)" ] || grep -q "FATAL EXCEPTION" "$out/release-logcat.txt"; then echo "RELEASE APK CRASHED" | tee -a "$out/tests.txt"; ok=0; else echo "release APK: runs" | tee -a "$out/tests.txt"; fi
+  if [ -z "$(a shell pidof app.wisp)" ] || grep -q "FATAL EXCEPTION" "$out/release-logcat.txt"; then echo "RELEASE APK CRASHED" | tee -a "$out/tests.txt"; ok=0; elif [ $opened = 0 ]; then echo "RELEASE APK OPENED NO PROFILE, see release-2-profile.png" | tee -a "$out/tests.txt"; ok=0
+  else echo "release APK: runs and opens a profile" | tee -a "$out/tests.txt"; fi
   a uninstall app.wisp > /dev/null
   (cd "$out" && sha256sum wisp-android.apk | tee wisp-android.apk.sha256)
 fi
