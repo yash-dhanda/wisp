@@ -380,9 +380,9 @@ class Robot:
         ball("joint", (.046,) * 3, kit.orange, elbow)
         lathe("fore", [(0, 0), (.032, -.01), (.045, -.12), (.050, -.185), (.03, -.20), (0, -.20)], kit.enamel, elbow, seg=24)
         hand = empty("hand", (0, 0, -.225), elbow)
-        ball("palm", (.048, .040, .045), kit.iron, hand)
+        ball("palm", (.048, .040, .045), kit.orange, hand)
         for a in (-.5, .5, math.pi):
-            tube("finger", [(.03 * math.sin(a), .03 * math.cos(a), -.02), (.05 * math.sin(a), .05 * math.cos(a), -.055), (.03 * math.sin(a), .03 * math.cos(a), -.09)], .012, kit.iron, hand)
+            tube("finger", [(.03 * math.sin(a), .03 * math.cos(a), -.02), (.05 * math.sin(a), .05 * math.cos(a), -.055), (.03 * math.sin(a), .03 * math.cos(a), -.09)], .012, kit.orange, hand)
         return shoulder, elbow, hand
 
     def pose(self, now, look=(0, 0), left=(0, 0, 0), right=(0, 0, 0), blink=0.0, eyes=AMBER):
