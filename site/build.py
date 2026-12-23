@@ -175,12 +175,18 @@ def main():
 
     shutil.copy(SITE / "mac" / MAC["file"], DOWN)
     releases = {"macos": dict(MAC)}
-    for pid, prefix, asset in (("windows", "v", "wisp-windows-x64.zip"), ("android", "android-", "wisp-android.apk")):
+
+    def fetch(pid, prefix, asset):
         found = latest_release(prefix)
         if not found:
             sys.exit(f"build.py: no {pid} release found")
         fetch_asset(found[0], asset, asset)
-        releases[pid] = dict(file=asset, version=found[0].removeprefix(prefix), date=found[1])
+        return pid, dict(file=asset, version=found[0].removeprefix(prefix), date=found[1])
+
+    pool = concurrent.futures.ThreadPoolExecutor(8)
+    changes = pool.submit(changelog)
+    fetching = [pool.submit(fetch, *what) for what in (("windows", "v", "wisp-windows-x64.zip"), ("android", "android-", "wisp-android.apk"))]
+    releases |= dict(f.result() for f in fetching)
     for entry in releases.values():
         path = DOWN / entry["file"]
         entry["size"] = size_label(path.stat().st_size)
@@ -194,7 +200,7 @@ def main():
         "WINDOWS_META": f'Version {win["version"]}, {win["size"]}',
         "ANDROID_META": f'Version {droid["version"]}, {droid["size"]}',
         "FUNCTIONS": functions(),
-        "CHANGELOG": changelog(),
+        "CHANGELOG": changes.result(),
         "BUILT": f"Last changed {nice(datetime.date.today().isoformat())}.",
     }
     page = (SITE / "page.html").read_text()

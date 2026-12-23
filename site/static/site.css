@@ -57,12 +57,13 @@ code { font: .88em var(--mono); overflow-wrap: anywhere; }
 .cap p { margin-top: 18px; font-size: clamp(17px, 1.35vw, 20.5px); line-height: 1.55; max-width: 31em; }
 .cap p.small { font-size: 15.5px; opacity: .84; }
 .hero .cap { max-width: 44rem; }
-.cap.right { justify-self: end; margin-right: 3vw; }
+.cap.right { justify-self: end; align-self: start; margin: 5vh 3vw 0 0; } /* above the parcel */
 .cap.right::before { inset: -20vh -22rem -24vh -4rem; }
 .cap.mid::before { inset: -20vh -12rem; }
 .cap.mid { justify-self: center; align-self: center; text-align: center; max-width: 42rem; }
 .cap.mid p { margin-inline: auto; }
-.last .hold { align-items: start; padding-top: 15vh; color: var(--ink); }
+.last .hold { padding-top: 15vh; color: var(--ink); }
+.last .cap.mid { align-self: start; } /* the sky, above the robot */
 .last .cap::before { background: radial-gradient(closest-side, rgb(243 231 218 / .72), transparent); }
 .js .cap[data-at] { will-change: opacity, transform; }
 /* The first words are there before the script has run; the others wait for their place in the film. */
