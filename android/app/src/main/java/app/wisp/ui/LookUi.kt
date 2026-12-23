@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
@@ -47,8 +48,8 @@ fun LookDialog(hub: Hub, name: String, onDone: () -> Unit) {
                     for (k in UserAgents.keys) FilterChip(selected = ua == k, onClick = { ua = k }, label = { Text(UserAgents.label(k)) })
                 }
                 OutlinedTextField(
-                    value = lang, onValueChange = { lang = it }, singleLine = true, isError = lang.trim().isNotEmpty() && !validLang(lang.trim()),
-                    label = { Text("Language, like en-US (empty: phone's)") },
+                    value = lang, onValueChange = { lang = it }, keyboardOptions = KeyboardOptions(autoCorrectEnabled = false), singleLine = true, isError = lang.trim().isNotEmpty() && !validLang(lang.trim()),
+                    label = { Text("Language, like en-US") }, placeholder = { Text("Empty: the phone's") },
                     modifier = Modifier.padding(top = 4.dp),
                 )
                 Text(
@@ -61,7 +62,7 @@ fun LookDialog(hub: Hub, name: String, onDone: () -> Unit) {
                     if (proxied) FilterChip(selected = tz == "auto", onClick = { tz = "auto" }, label = { Text("Follow proxy") })
                 }
                 OutlinedTextField(
-                    value = if (tz == "" || tz == "auto") "" else tz, onValueChange = { tz = it.trim() }, singleLine = true, isError = !validTz(tz.trim()),
+                    value = if (tz == "" || tz == "auto") "" else tz, onValueChange = { tz = it.trim() }, keyboardOptions = KeyboardOptions(autoCorrectEnabled = false), singleLine = true, isError = !validTz(tz.trim()),
                     label = { Text("Other, like Europe/Paris") },
                 )
                 if (tz == "auto") Text(

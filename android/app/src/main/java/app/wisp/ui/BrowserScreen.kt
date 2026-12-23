@@ -185,7 +185,7 @@ private fun Address(start: String, onType: (String) -> Unit, onGo: (String) -> U
     TextField(
         value = text, onValueChange = { if (it.text != text.text) onType(it.text); text = it }, singleLine = true,
         placeholder = { Text("Search or type address") },
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
+        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
         keyboardActions = KeyboardActions(onGo = { onGo(text.text) }),
         trailingIcon = { IconButton(onClick = onCancel) { Icon(Icons.Filled.Close, "Cancel") } },
         shape = RoundedCornerShape(20.dp),

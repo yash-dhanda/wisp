@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
@@ -174,10 +175,10 @@ fun CookiesDialog(hub: Hub, name: String, here: String, onDone: () -> Unit) {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("Paste cookies from an extension like Cookie-Editor (JSON), a cookies.txt file, or a plain name=value; list.")
                 OutlinedTextField(
-                    value = text, onValueChange = { text = it; error = null }, minLines = 5, maxLines = 9,
+                    value = text, onValueChange = { text = it; error = null }, keyboardOptions = KeyboardOptions(autoCorrectEnabled = false), minLines = 5, maxLines = 9,
                     textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace), modifier = Modifier.fillMaxWidth(),
                 )
-                if (plain) OutlinedTextField(value = site, onValueChange = { site = it; error = null }, singleLine = true, label = { Text("Site these belong to") }, modifier = Modifier.fillMaxWidth())
+                if (plain) OutlinedTextField(value = site, onValueChange = { site = it; error = null }, keyboardOptions = KeyboardOptions(autoCorrectEnabled = false), singleLine = true, label = { Text("Site these belong to") }, modifier = Modifier.fillMaxWidth())
                 Small("Cookies sign this profile in as whoever they came from. Cookies it already has with the same names are replaced.")
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             }
@@ -197,7 +198,7 @@ fun ImportDialog(hub: Hub, onFile: () -> Unit, onDone: () -> Unit) {
         title = { Text("Import a profile") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(value = text, onValueChange = { text = it; bad = false }, label = { Text("Share link") }, maxLines = 3, isError = bad, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = text, onValueChange = { text = it; bad = false }, keyboardOptions = KeyboardOptions(autoCorrectEnabled = false), label = { Text("Share link") }, maxLines = 3, isError = bad, modifier = Modifier.fillMaxWidth())
                 if (bad) Text("That is not a whole wisp share link. Copy all of it, the part after # too.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 Small("Or choose a file saved with Export to a file. Files hold settings and history, not logins.")
             }

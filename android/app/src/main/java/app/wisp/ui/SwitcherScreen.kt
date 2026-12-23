@@ -127,7 +127,7 @@ fun SwitcherScreen(hub: Hub, s: HubState, onOpen: (String) -> Unit, onClose: (()
             value = query, onValueChange = { query = it }, singleLine = true,
             placeholder = { Text("Find or create profile") },
             leadingIcon = { Icon(Icons.Filled.Search, null) },
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+            keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Go),
             keyboardActions = KeyboardActions(onGo = { submit() }),
             shape = RoundedCornerShape(12.dp),
             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),

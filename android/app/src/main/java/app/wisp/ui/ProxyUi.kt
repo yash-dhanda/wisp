@@ -152,7 +152,7 @@ fun ProxyDialog(hub: Hub, name: String?, initial: ProxySpec, onSave: (ProxySpec)
                     OutlinedTextField(
                         value = host, onValueChange = { hostTyped(it) }, singleLine = true,
                         label = { Text("Host (or paste the whole proxy)") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri),
                         modifier = Modifier.fillMaxWidth(),
                     )
                     OutlinedTextField(
@@ -164,6 +164,7 @@ fun ProxyDialog(hub: Hub, name: String?, initial: ProxySpec, onSave: (ProxySpec)
                     OutlinedTextField(
                         value = user, onValueChange = { user = it; result = null }, singleLine = true,
                         label = { Text("User name (optional)") },
+                        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
                         modifier = Modifier.fillMaxWidth(),
                     )
                     OutlinedTextField(

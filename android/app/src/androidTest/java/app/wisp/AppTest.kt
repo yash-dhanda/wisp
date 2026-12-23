@@ -139,7 +139,12 @@ class AppTest {
         val active = state.active ?: error("no profile is on screen")
         tap(hostOf(state.sites[active].orEmpty())?.removePrefix("www.") ?: active)
         waitFor("the address box") { boxes().any { it.isFocused } }
+        // A keyboard that is still starting believes the old address is in the box, and takes that many letters off the new one.
+        val end = SystemClock.uptimeMillis() + 5_000
+        while (ui.windows.none { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD } && SystemClock.uptimeMillis() < end) SystemClock.sleep(50)
+        SystemClock.sleep(700)
         type(0, url)
+        waitFor("$url in the address box") { boxes().firstOrNull()?.text?.toString() == url }
         ins.sendKeyDownUpSync(KeyEvent.KEYCODE_ENTER)
         waitFor("Enter to close the address box") { boxes().isEmpty() }
     }
@@ -355,12 +360,15 @@ class AppTest {
         probe("rtc", stage::near).let { assertTrue("the probe finds WebRTC where it is: $it", "top" in it && "contentWindow" in it) }
         main { hub.go(stage.near("/page-plain")) }
         waitFor("plain's page again") { stage.saw("/page-plain", "direct").size == 2 }
+        var asked = -1
+        waitFor("plain's page to be done asking") { val before = asked; asked = stage.asks.size; SystemClock.sleep(1_500); asked == before && "plain" !in state.loading }
 
         // Given a proxy while awake, with connections open: from then on only through it.
         val at = stage.asks.size
         main { assertNull(hub.setProxy("plain", stage.proxy(ProxyKind.Socks5))) }
         waitFor("plain to come back through the proxy", 30) { stage.saw("/page-plain", "socks5").isNotEmpty() }
-        assertTrue(synchronized(stage.asks) { stage.asks.drop(at).none { it.via == "direct" } })
+        SystemClock.sleep(1_500)
+        assertEquals("nothing goes direct once it has a proxy", emptyList<Stage.Ask>(), synchronized(stage.asks) { stage.asks.drop(at).filter { it.via == "direct" } })
 
         // This phone's own addresses are no way out either.
         main { hub.go(stage.far("/local")) }
