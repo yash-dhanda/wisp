@@ -46,6 +46,31 @@ look('shadow',()=>{const d=box.appendChild(document.createElement('div')),f=mk('
 look('object',()=>{const o=document.createElement('object');o.data='about:blank';box.appendChild(o);return o.contentWindow||{}});
 look('moved',()=>{const f=mk();box.appendChild(f);f.contentWindow;f.remove();box.prepend(f);return window[0]});
 look('reopened',()=>{const f=mk();box.appendChild(f);const d=f.contentDocument;d.open();d.write('<p>x');d.close();return f.contentWindow});
+// Page code that runs before the call that adds the frame returns.
+window.now=how=>look(how,last);
+{const c=document.createElement('script');c.textContent='now("loading, a script added with it")';box.append(mk('$never'),c)}
+customElements.define('x-now',class extends HTMLElement{constructor(){super();now('loading, a custom element, made')}connectedCallback(){now('loading, a custom element, added')}});
+{const d=document.createElement('div');d.append(mk('$never'),document.createElement('x-now'));box.append(d)}
+box.insertAdjacentHTML('beforeend',html()+'<x-now></x-now>');
+box.insertAdjacentHTML('beforeend',html()+'<iframe onload="this.onload=null;now(&quot;loading, the load of the next one&quot;)"></iframe>');
+document.write('<iframe src="$never"></iframe x><script>now("loading, document.write, an end tag with more in it")<\/script>');
+document.write({toString:()=>'<iframe src="$never"></iframe><script>now("loading, document.write, no string")<\/script>'});
+document.write('<ifr');document.write('ame src="$never"></iframe><script>now("loading, document.write, in pieces")<\/script>');
+// Ways in that are no node's method, or another window's.
+const el=(n,...c)=>{const e=document.createElement(n);e.append(...c);return e};
+look('loading, select.add',()=>{const s=box.appendChild(el('select'));s.add(el('optgroup',mk('$never')));return last()});
+look('loading, select[0]',()=>{const s=box.appendChild(el('select'));s[0]=el('option',mk('$never'));return last()});
+for(const [k,n] of [['caption','caption'],['tHead','thead'],['tFoot','tfoot']])look('loading, table.'+k,()=>{box.appendChild(el('table'))[k]=el(n,mk('$never'));return last()});
+const body=document.body;look('loading, document.body',()=>{document.body=el('body',mk('$never'));return last()});document.body=body;
+look("loading, this window's appendChild in a frame",()=>{const f=mk();box.appendChild(f);const w=f.contentWindow;Node.prototype.appendChild.call(w.document.body,mk('$never'));return w[0]});
+look("loading, this window's innerHTML in a frame",()=>{const f=mk();box.appendChild(f);const w=f.contentWindow;Object.getOwnPropertyDescriptor(Element.prototype,'innerHTML').set.call(w.document.body,html());return w[0]});
+// Built-ins that the page replaced.
+for(const [P,k,f] of [[RegExp.prototype,'test',()=>false],[RegExp.prototype,'exec',()=>null],[WeakMap.prototype,'get',x=>x.document],[WeakMap.prototype,'has',()=>true],[Array.prototype,Symbol.iterator,function*(){}],[Array.prototype,'0',null],[String.prototype,'split',()=>[]],[Object.prototype,'get',null]])look('loading, '+String(k)+' replaced',()=>{
+  const d=Object.getOwnPropertyDescriptor(P,k);Object.defineProperty(P,k,f?{value:f,configurable:true,writable:true}:k==='0'?{set(){},get(){},configurable:true}:{value:1,configurable:true,writable:true});
+  try{const f=mk();box.appendChild(f);const w=f.contentWindow;if(open(w))return w;const g=w.document.createElement('iframe');g.src='$never';w.document.body.appendChild(g);return w[0]}finally{if(d)Object.defineProperty(P,k,d);else delete P[k]}
+});
+look('loading, no stack left',()=>{let bad=null;const go=n=>{try{go(n+1)}catch(e){}if(!bad)try{const f=mk('$never');box.append(f);const w=last();if(w&&open(w))bad=w}catch(e){}};let n=0;const deep=()=>{n++;deep()};try{deep()}catch(e){}
+  const down=i=>{if(i)return down(i-1);const f=mk('$never');box.append(f)};for(let i=0;i<40&&!bad;i++){try{down(Math.max(0,n-10-i*Math.ceil(n/80)))}catch(e){}const w=last();if(open(w))bad=w}return bad||window});
 window.inner=(how,w)=>look(how,()=>w);
 document.write('<iframe></iframe><script>look("document.write",last)<\/script><iframe src="$never"></iframe><script>look("document.write, still loading",last)<\/script>');
 const s=mk();s.srcdoc='<script>parent.inner("srcdoc",window)<\/script>';box.append(s);
