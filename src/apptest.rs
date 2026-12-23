@@ -8,7 +8,7 @@ use std::{
     collections::HashMap,
     fs,
     io::{Read, Write},
-    net::{TcpListener, TcpStream},
+    net::{TcpListener, TcpStream, UdpSocket},
     sync::{Arc, Mutex},
     thread,
     time::{Duration, Instant},
@@ -165,6 +165,16 @@ impl Lab {
         self.until(&format!("{path} with {cookies:?}"), |_, site| site.seen()[from..].iter().any(|(p, c)| p.starts_with(path) && cookies.iter().all(|x| c.contains(x))).then_some(()))
     }
 
+    /// Open the page that sends UDP every way a page can, in `name`, and wait until it has begun.
+    fn udp(&mut self, ear: &Ear, name: &str) -> Check {
+        self.say(&format!("open:{name}"))?;
+        let from = self.site.seen().len();
+        // By 127.0.0.1, which a proxied profile also reaches through its proxy: only there is the page a secure one.
+        self.say(&format!("go:{}/udp?{}", self.site.base(), ear.at))?;
+        // On Windows both tries with WebRTC, page and frame, must really have been made.
+        self.asked(if cfg!(windows) { "/udp-begun?sent%20%7C%20sent%20%7C%20" } else { "/udp-begun?" }, &[], from)
+    }
+
     fn cookies(&mut self, name: &str) -> Vec<String> {
         let list = self.act(|app| app.live.get(name).and_then(|p| crate::sharing::cookies(&p.view).ok())).ok().flatten().unwrap_or_default();
         list.iter().map(|c| format!("{}={}@{}{}", c.name, c.value, c.domain, if c.host_only { "" } else { " and below" })).collect()
@@ -285,6 +295,27 @@ impl Lab {
     /// A profile with a proxy that needs a login: loading, sharing, a proxy that says no, and none.
     fn proxies(&mut self) -> Check {
         let far = format!("http://{FAR}/in");
+        // First without a proxy: a count of zero means nothing unless this page's packets are seen.
+        let ear = Ear::start();
+        match &ear {
+            Some(ear) => self.check("a page without a proxy is heard sending UDP", |lab| {
+                lab.say("newprofile:bare\tnone\t\t\t\t")?;
+                lab.udp(ear, "bare")?;
+                lab.until("a UDP packet", |_, _| (ear.count() > 0).then_some(()))?;
+                // It keeps trying while it is open, and must not be heard in the counts that follow.
+                lab.say("close:bare")?;
+                let (closed, mut last) = (Instant::now(), (ear.count(), Instant::now()));
+                lab.until("the closed profile to fall silent", |_, _| {
+                    if ear.count() != last.0 {
+                        last = (ear.count(), Instant::now());
+                    }
+                    (last.1.elapsed() > Duration::from_secs(3)).then_some(())
+                })?;
+                println!("    silent {:.1} s after its profile was closed", (last.1 - closed).as_secs_f32());
+                Ok(())
+            })?,
+            None => println!("--  not checked: UDP around a proxy (this PC has no network address)"),
+        }
         let mocks = [Kind::Socks5, Kind::Http].map(|kind| (kind, relay::upstream(kind, self.site.port, "alice", "s3cret")));
         for (kind, mock) in &mocks {
             let (name, port) = (kind.word(), mock.port);
@@ -308,6 +339,14 @@ impl Lab {
                 lab.asked("/in?again", &["sid=secret1"], from)?;
                 lab.asked("/saw?store=kept", &["sid=secret1"], from)
             })?;
+            if cfg!(windows) && let Some(ear) = &ear {
+                self.check(&format!("a page behind a {name} proxy sends no UDP past it"), |lab| {
+                    let sent = ear.count();
+                    lab.udp(ear, name)?;
+                    lab.idle(6000);
+                    ensure(ear.count() == sent, &format!("{} UDP packets went around the proxy", ear.count() - sent))
+                })?;
+            }
             if cfg!(windows) {
                 self.check(&format!("a page behind a {name} proxy reaches this PC only through it"), |lab| {
                     let from = lab.site.seen().len();
@@ -367,6 +406,54 @@ impl Lab {
 fn ensure(holds: bool, why: &str) -> Check {
     if holds { Ok(()) } else { Err(why.to_string()) }
 }
+
+/// Counts the UDP packets that reach this PC's own network address.
+struct Ear {
+    at: String,
+    count: Arc<Mutex<usize>>,
+}
+
+impl Ear {
+    fn start() -> Option<Ear> {
+        // Sends nothing: it only asks which address this PC would send from.
+        let probe = UdpSocket::bind("0.0.0.0:0").ok()?;
+        probe.connect("192.0.2.1:9").ok()?;
+        let socket = UdpSocket::bind((probe.local_addr().ok()?.ip(), 0)).ok()?;
+        let ear = Ear { at: socket.local_addr().ok()?.to_string(), count: Arc::default() };
+        let count = ear.count.clone();
+        thread::spawn(move || {
+            let mut buf = [0u8; 2048];
+            loop {
+                // Windows reports a closed port at the other end as an error here: not a packet, and not the end.
+                match socket.recv_from(&mut buf) {
+                    Ok(_) => *count.lock().unwrap() += 1,
+                    Err(_) => thread::sleep(Duration::from_millis(5)),
+                }
+            }
+        });
+        Some(ear)
+    }
+
+    fn count(&self) -> usize {
+        *self.count.lock().unwrap()
+    }
+}
+
+/// Every way a page has to send UDP: WebRTC to a STUN and a TURN server and to the address of
+/// another caller, from the page and from a new empty frame, and WebTransport.
+const UDP_PAGE: &str = "<link rel=icon href='data:,'><script>(async()=>{
+const at=location.search.slice(1),[ip,port]=at.split(':'),f=document.createElement('iframe');document.documentElement.append(f);
+const tries=[];
+for(const w of [window,f.contentWindow])tries.push((async()=>{
+  const ice={iceServers:[{urls:'stun:'+at},{urls:'turn:'+at+'?transport=udp',username:'u',credential:'p'}]};
+  const a=new w.RTCPeerConnection(ice),b=new w.RTCPeerConnection();a.createDataChannel('x');
+  await a.setLocalDescription(await a.createOffer());await b.setRemoteDescription(a.localDescription);
+  await b.setLocalDescription(await b.createAnswer());await a.setRemoteDescription(b.localDescription);
+  await a.addIceCandidate({candidate:`candidate:1 1 udp 2122260223 ${ip} ${port} typ host`,sdpMid:'0',sdpMLineIndex:0});
+})().then(()=>'sent',e=>String(e)));
+tries.push((async()=>{new WebTransport('https://'+at+'/').ready.catch(()=>{})})().then(()=>'sent',e=>String(e)));
+fetch('/udp-begun?'+encodeURIComponent((await Promise.all(tries)).join(' | ')));
+})()</script>";
 
 /// The site a profile signs in to, and the share server's three answers, in one.
 struct Site {
@@ -448,6 +535,10 @@ fn answer(mut s: TcpStream, seen: &Mutex<Vec<(String, String)>>, shares: &Mutex<
         if path.starts_with("/local") {
             more = "Content-Type: text/html\r\n".to_string();
             body = format!("<link rel=icon href='data:,'><script>new Image().src='http://127.0.0.1:{}/leak'</script>", s.local_addr().ok()?.port()).into_bytes();
+        }
+        if path.starts_with("/udp?") {
+            more = "Content-Type: text/html\r\n".to_string();
+            body = UDP_PAGE.as_bytes().to_vec();
         }
         if path.starts_with("/in") {
             more = "Content-Type: text/html\r\nSet-Cookie: sid=secret1; Path=/; HttpOnly; Max-Age=3600\r\nSet-Cookie: seen=1; Path=/; Max-Age=3600\r\n".to_string();
