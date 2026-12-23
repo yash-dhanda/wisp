@@ -51,7 +51,7 @@ class ProfileDataTest {
         assertEquals(want.map { it.copy(expires = 0) }.toSet(), read.map { it.copy(expires = 0) }.toSet())
         assertTrue(read.first { it.name == "sid" }.expires in later - 2..later + 2)
         assertEquals(0L, read.first { it.name == "session" }.expires)
-        val kept = wait<Map<String, Map<String, String>>>("storage out") { ProfileData.readStorage(app, a, storage.keys.toList() + "https://nothing.example", it) }
+        val kept = wait<Map<String, Map<String, String>>>("storage out") { got -> ProfileData.readStorage(app, a, storage.keys.toList() + "https://nothing.example") { all, missed -> assertEquals(emptyList<String>(), missed); got(all) } }
         assertEquals(storage, kept)
 
         // Into b through the sealed form, as a share does it.
@@ -60,7 +60,7 @@ class ProfileDataTest {
         assertEquals(want.size, wait<Int>("cookies in b") { ProfileData.putCookies(ProfileStore.getInstance().getOrCreateProfile(b).cookieManager, got.cookies, it) })
         assertEquals(2, wait<Int>("storage in b") { ProfileData.writeStorage(app, b, got.storage, it) })
         assertEquals(read.toSet(), ProfileData.cookies(app, cookies(b), emptyList(), now).toSet())
-        assertEquals(storage, wait<Map<String, Map<String, String>>>("storage out of b") { ProfileData.readStorage(app, b, storage.keys.toList(), it) })
+        assertEquals(storage, wait<Map<String, Map<String, String>>>("storage out of b") { got -> ProfileData.readStorage(app, b, storage.keys.toList()) { all, _ -> got(all) } })
         assertEquals(listOf("secret"), ProfileData.cookies(app, cookies(other), emptyList(), now).map { it.name })
         main { for (id in listOf(a, b, other)) runCatching { ProfileStore.getInstance().deleteProfile(id) } }
     }

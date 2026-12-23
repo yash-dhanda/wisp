@@ -149,7 +149,9 @@ object Upstream {
 
 /**
  * A tiny proxy on 127.0.0.1 (random port). Every connection must carry the per-run token as its proxy password; the user
- * name is the profile, which picks that profile's upstream proxy (or a direct connection). Nothing here touches Android.
+ * name is the id of a profile's WebView data, which picks that profile's upstream proxy (or a direct connection). Not the
+ * profile's name: WebView keeps using the login it was given, and a name can later belong to another profile. Nothing here
+ * touches Android.
  */
 class Forwarder(
     private val routeOf: (String) -> Route,
@@ -166,6 +168,17 @@ class Forwarder(
     @Volatile private var server: ServerSocket? = null
     @Volatile private var up = false
     private val pool = Executors.newCachedThreadPool { r -> Thread(r, "wisp-fwd").apply { isDaemon = true } }
+
+    private val open = HashMap<String, MutableSet<Socket>>() // by login id; its own lock
+
+    private fun keep(id: String, s: Socket) = synchronized(open) { open.getOrPut(id) { HashSet() }.add(s) }
+    private fun forget(id: String, s: Socket) = synchronized(open) { open[id]?.let { it.remove(s); if (it.isEmpty()) open.remove(id) } }
+
+    /**
+     * Close every connection of `id`: call it when its route has changed. WebView keeps connections for minutes and would send
+     * new pages down one that still goes the old way. The sockets close inside the lock, so none that is being set up slips by.
+     */
+    fun cut(id: String) = synchronized(open) { open.remove(id)?.forEach { runCatching { it.close() } } }
 
     val port: Int get() = server?.localPort ?: 0
     fun isUp(): Boolean = up && server?.isClosed == false
@@ -202,6 +215,7 @@ class Forwarder(
 
     private fun handle(client: Socket) {
         var upstream: Socket? = null
+        var id: String? = null
         try {
             client.soTimeout = SETUP_MS
             client.tcpNoDelay = true
@@ -213,6 +227,8 @@ class Forwarder(
                 is Gate.Deny -> return send(cout, 403, "Forbidden", "wisp: refused").also { drain(client) }
                 is Gate.Pass -> g.profile
             }
+            id = profile
+            keep(profile, client) // before the route is read: from here on, a change of route closes this connection
             val route = routeOf(profile)
             if (route is Route.Refuse) {
                 if (route.loud) report(profile, route.why)
@@ -222,6 +238,8 @@ class Forwarder(
                 is Request.Bad -> { send(cout, 400, "Bad Request", "wisp: ${req.why}"); drain(client) }
                 is Request.Tunnel -> {
                     upstream = dial(profile, route, req.host, req.port, cout) ?: return
+                    keep(profile, upstream)
+                    if (client.isClosed) return
                     cout.write("HTTP/1.1 200 Connection Established\r\n\r\n".toByteArray()); cout.flush()
                     client.soTimeout = 0
                     pipe(client, upstream, false, profile, req.host)
@@ -230,6 +248,8 @@ class Forwarder(
                     val via = (route as? Route.Via)?.spec?.takeIf { it.kind == ProxyKind.Http }
                     upstream = if (via != null) tcpOrFail(profile, via.host, via.port, cout) else dial(profile, route, req.host, req.port, cout)
                     if (upstream == null) return
+                    keep(profile, upstream)
+                    if (client.isClosed) return // cut off while the proxy was being dialled: nothing is sent the old way
                     upstream.getOutputStream().apply { write(plainHead(req, via)); flush() }
                     client.soTimeout = 0
                     pipe(client, upstream, true, profile, req.host)
@@ -241,6 +261,7 @@ class Forwarder(
         } finally {
             runCatching { upstream?.close() }
             runCatching { client.close() }
+            id?.let { i -> forget(i, client); upstream?.let { forget(i, it) } }
         }
     }
 

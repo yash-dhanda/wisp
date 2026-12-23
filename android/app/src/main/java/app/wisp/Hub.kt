@@ -166,6 +166,9 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
             if (profiles.flag(n, PROXY_LOCK) || proxies.containsKey(n)) s.add(n)
         }
     }
+    /** Which profile each forwarder login means now. The login is the id of the profile's WebView data, never its name: WebView
+     *  repeats a login long after it was given one, when the name may already belong to another profile. */
+    private val owners = ConcurrentHashMap<String, String>()
     internal fun isProxied(name: String) = proxies.containsKey(name) || name in locked
     private val health = ConcurrentHashMap<String, Boolean>()
     private val strikes = HashMap<String, Int>() // failed proxy tests in a row (main thread only)
@@ -319,6 +322,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
         val id = profiles.engineId(name)
         drop(name)
         if (previous == name) previous = null
+        cutOff(name, forget = true)
         pinned.remove(name); lite.remove(name); lastUrls.remove(name); looks.remove(name); dataBase.remove(name)
         dataBaseAll += traffic.session(name); traffic.forget(name) // the profile goes, its bytes stay in the grand total
         guarded("saveData") { saveData() }
@@ -349,6 +353,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
         scripts.renameProfile(old, new)
         proxies.remove(old)?.let { proxies[new] = it; proxyStore.rename(old, new) }
         if (locked.remove(old)) locked.add(new) // the lock file moved with the folder
+        for ((id, n) in owners) if (n == old) owners[id] = new // last: until here its connections are refused
         health.remove(old); looks.remove(old)?.let { looks[new] = it }
         dataBase.remove(old)?.let { dataBase[new] = it }; traffic.rename(old, new)
         for (set in listOf(pinned, lite)) if (set.remove(old)) set.add(new)
@@ -532,6 +537,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
         val wasAwake = live.containsKey(name)
         val wasActive = active == name
         if (wasAwake) sleep(name)
+        cutOff(name, forget = true) // the old data's workers are not this profile any more
         val note = runCatching {
             profiles.existingEngineId(name)?.let { old ->
                 profiles.forgetEngineId(name)
@@ -770,7 +776,12 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
     // ---- proxy ----
 
     /** The forwarder's answer for a profile: never direct for an unknown profile or unusable settings. Runs on forwarder threads. */
-    internal fun routeOf(id: String): Route = chooseRoute(profiles.exists(id), proxies[id], id in locked)
+    internal fun routeOf(name: String): Route = chooseRoute(profiles.exists(name), proxies[name], name in locked)
+
+    /** Close what `name` has open: its route changed. `forget`: its logins mean nothing from now on. */
+    private fun cutOff(name: String, forget: Boolean = false) {
+        for ((id, n) in owners) if (n == name) { if (forget) owners.remove(id); forwarder?.cut(id) }
+    }
 
     private fun reportProxy(profile: String, text: String) = main.post {
         val m = "$profile: $text"
@@ -781,8 +792,10 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
     override fun proxyLogin(profile: String, host: String?, pageHost: String?): Pair<String, String>? {
         val f = forwarder ?: return null
         if (!overrideOn || !f.isUp() || !isForwarderHost(host, f.port) || isLoopbackHost(pageHost)) return null
+        val id = profiles.existingEngineId(profile) ?: return null
+        owners[id] = profile
         loginAnswered = true
-        return profile to f.token
+        return id to f.token
     }
 
     override fun onScriptText(profile: String, url: String, text: String) {
@@ -841,6 +854,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
         val wasActive = active == name
         if (wasAwake) sleep(name) // its open connections must not outlive the old setting
         if (next.kind == ProxyKind.None) proxies.remove(name) else proxies[name] = next
+        cutOff(name)
         health.remove(name); strikes.remove(name)
         if (next.kind != ProxyKind.None) { main.removeCallbacks(healthTick); healthTick.run() }
         applyOverride {
@@ -922,7 +936,11 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
 
     private fun startForwarder(): Int {
         forwarder?.takeIf { it.isUp() }?.let { return it.port }
-        val f = Forwarder(::routeOf, ::reportProxy, count = traffic::add)
+        val f = Forwarder(
+            { id -> owners[id]?.let(::routeOf) ?: Route.Refuse("unknown profile", false) },
+            { id, text -> owners[id]?.let { reportProxy(it, text) } },
+            count = { id, host, n -> owners[id]?.let { traffic.add(it, host, n) } },
+        )
         val port = f.start()
         forwarder = f
         return port
@@ -954,7 +972,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
         proxyWait = true
         proxyFailed = false
         main.postDelayed(proxyTimeout, 5000)
-        ProxyNet.install(port, ContextCompat.getMainExecutor(app)) { err ->
+        ProxyNet.install(port, needsOverride(proxies.values) || locked.isNotEmpty(), ContextCompat.getMainExecutor(app)) { err ->
             if (gen == proxyGen) {
                 main.removeCallbacks(proxyTimeout)
                 proxyWait = false

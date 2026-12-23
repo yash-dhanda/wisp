@@ -82,13 +82,14 @@ object ProfileData {
 
     private const val READ = "(function(){try{var o=[];for(var i=0;i<localStorage.length;i++){var k=localStorage.key(i);o.push([k,localStorage.getItem(k)])}return JSON.stringify(o)}catch(e){return '[]'}})()"
 
-    fun readStorage(context: Context, engineId: String, origins: List<String>, done: (Map<String, Map<String, String>>) -> Unit) {
+    /** `done` gets what the sites saved, and the sites that did not answer. */
+    fun readStorage(context: Context, engineId: String, origins: List<String>, done: (Map<String, Map<String, String>>, List<String>) -> Unit) {
         val out = LinkedHashMap<String, Map<String, String>>()
         visit(context, engineId, origins, { READ }, { origin, raw ->
             val rows = runCatching { Json.read(Json.read(raw.orEmpty()) as String) as List<*> }.getOrDefault(emptyList<Any>())
             val map = rows.mapNotNull { r -> (r as? List<*>)?.let { (it.getOrNull(0) as? String ?: return@let null) to (it.getOrNull(1) as? String ?: return@let null) } }.toMap()
             if (map.isNotEmpty()) out[origin] = map
-        }) { done(out) }
+        }) { missed -> done(out, missed) }
     }
 
     /** `done` gets how many sites took their storage. */
@@ -100,40 +101,48 @@ object ProfileData {
     }
 
     /**
-     * Run a script in an empty page of each origin, one after another, in a hidden view of the profile. The page is text handed
+     * Run a script in an empty page of each origin, one after another, in a hidden view of the profile. A site that does not
+     * answer in time is tried once more at the end; `done` gets those that never did. The page is text handed
      * to WebView with the origin as its address: the site's own code never runs, and every request the view might still make is
      * answered here with nothing, so a profile whose proxy is down stays silent. Main thread.
      */
     @SuppressLint("SetJavaScriptEnabled")
-    private fun visit(context: Context, engineId: String, origins: List<String>, js: (String) -> String, got: (String, String?) -> Unit, done: () -> Unit) {
-        if (origins.isEmpty()) return done()
+    private fun visit(context: Context, engineId: String, origins: List<String>, js: (String) -> String, got: (String, String?) -> Unit, done: (List<String>) -> Unit) {
+        if (origins.isEmpty()) return done(emptyList())
         val main = Handler(Looper.getMainLooper())
         val view = WebView(context)
-        try { WebViewCompat.setProfile(view, engineId) } catch (e: Throwable) { view.destroy(); return done() }
+        try { WebViewCompat.setProfile(view, engineId) } catch (e: Throwable) { view.destroy(); return done(origins) }
         view.settings.apply { javaScriptEnabled = true; domStorageEnabled = true; blockNetworkLoads = true }
+        val todo = ArrayList(origins) // the second tries are added at its end
+        val missed = LinkedHashSet<String>()
         var at = -1
         var asked = false
         var over = false
         fun next() {
             main.removeCallbacksAndMessages(null)
             if (over) return
-            if (++at >= origins.size) { over = true; guarded("storage page") { view.destroy() }; return done() }
+            if (++at >= todo.size) { over = true; guarded("storage page") { view.destroy() }; return done(missed.toList()) }
             asked = false
             val here = at
-            main.postDelayed({ if (here == at) next() }, 4_000) // one stuck site must not hold up the rest
-            view.loadDataWithBaseURL(origins[at] + "/", "<!doctype html><title>wisp</title>", "text/html", "utf-8", null)
+            main.postDelayed({
+                if (here == at && !over) { // one stuck site must not hold up the rest
+                    if (missed.add(todo[here])) todo.add(todo[here])
+                    next()
+                }
+            }, 4_000)
+            view.loadDataWithBaseURL(todo[at] + "/", "<!doctype html><title>wisp</title>", "text/html", "utf-8", null)
         }
         view.webViewClient = object : WebViewClient() {
             override fun shouldInterceptRequest(v: WebView, request: WebResourceRequest) =
                 WebResourceResponse("text/plain", "utf-8", 204, "Empty", emptyMap(), ByteArrayInputStream(ByteArray(0)))
             override fun onPageFinished(v: WebView, url: String) {
                 val here = at
-                if (over || asked || here < 0 || !url.startsWith(origins[here] + "/")) return
+                if (over || asked || here < 0 || !url.startsWith(todo[here] + "/")) return
                 asked = true
-                v.evaluateJavascript(js(origins[here])) { raw -> if (!over && here == at) { guarded("storage") { got(origins[here], raw) }; next() } }
+                v.evaluateJavascript(js(todo[here])) { raw -> if (!over && here == at) { missed.remove(todo[here]); guarded("storage") { got(todo[here], raw) }; next() } }
             }
             override fun onRenderProcessGone(v: WebView, detail: RenderProcessGoneDetail): Boolean {
-                if (!over) { over = true; main.removeCallbacksAndMessages(null); guarded("storage page") { v.destroy() }; done() }
+                if (!over) { over = true; main.removeCallbacksAndMessages(null); guarded("storage page") { v.destroy() }; done((missed + todo.drop(at.coerceAtLeast(0))).distinct()) }
                 return true
             }
         }

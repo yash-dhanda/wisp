@@ -25,15 +25,17 @@ object ProxyNet {
      * Point WebView's app-wide proxy at wisp's own forwarder on 127.0.0.1:`port`, or take the override away for null.
      * `done` runs on `executor` with null once WebView has it, or with the reason it refused.
      * Only the forwarder rule is set, never a direct fallback: a dead forwarder means pages fail, not that they go out unproxied.
+     * `strict` (some profile has a proxy) also takes away WebView's own exceptions: it would reach this phone and its
+     * link-local neighbours (169.254.x.x, fe80::) directly.
      */
     @SuppressLint("RequiresFeature")
-    fun install(port: Int?, executor: Executor, done: (String?) -> Unit) {
+    fun install(port: Int?, strict: Boolean, executor: Executor, done: (String?) -> Unit) {
         try {
             val controller = ProxyController.getInstance()
             if (port == null) {
                 controller.clearProxyOverride(executor) { done(null) }
             } else {
-                controller.setProxyOverride(ProxyConfig.Builder().addProxyRule(forwarderRule(port)).build(), executor) { done(null) }
+                controller.setProxyOverride(ProxyConfig.Builder().addProxyRule(forwarderRule(port)).apply { if (strict) removeImplicitRules() }.build(), executor) { done(null) }
             }
         } catch (e: Throwable) {
             done("WebView refused it (${e.message})")

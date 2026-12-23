@@ -1,0 +1,450 @@
+package app.wisp
+
+import android.Manifest
+import android.accessibilityservice.AccessibilityServiceInfo
+import android.app.Activity
+import android.app.Application
+import android.content.ContentUris
+import android.content.Intent
+import android.content.pm.ActivityInfo
+import android.graphics.Bitmap
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.SystemClock
+import android.provider.MediaStore
+import android.view.InputDevice
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import java.io.File
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.FixMethodOrder
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.junit.runners.MethodSorters
+
+/**
+ * The whole app on an emulator, driven through its own screens: what is tapped here is what a user taps. A picture of each
+ * screen lands in files/shots (scripts/test-android.sh fetches them). It refuses to run where wisp already has profiles.
+ */
+@RunWith(AndroidJUnit4::class)
+@FixMethodOrder(MethodSorters.NAME_ASCENDING)
+class AppTest {
+    private val ins = InstrumentationRegistry.getInstrumentation()
+    private val app = ins.targetContext.applicationContext as Application
+    private val hub get() = (app as WispApp).hub
+    private val ui = ins.uiAutomation
+    private lateinit var stage: Stage
+    private lateinit var activity: Activity
+
+    // ---- helpers ----
+
+    private fun <T> main(block: () -> T): T { var r: Result<T>? = null; ins.runOnMainSync { r = runCatching(block) }; return r!!.getOrThrow() }
+    private val state get() = hub.state.value
+
+    private fun waitFor(what: String, seconds: Int = 20, ok: () -> Boolean) {
+        val end = SystemClock.uptimeMillis() + seconds * 1000
+        while (!ok()) {
+            if (SystemClock.uptimeMillis() > end) {
+                shot("failed-" + what.filter { it.isLetterOrDigit() || it == ' ' }.replace(' ', '-').take(50))
+                throw AssertionError("timed out waiting for $what\n  message: ${state.message}\n  awake: ${state.live}, on screen: ${state.active}\n  site: ${synchronized(stage.asks) { stage.asks.takeLast(12) }}\n  proxies: ${synchronized(stage.tunnels) { stage.tunnels.takeLast(8) }} strangers: ${stage.strangers.size}\n  screen: ${labels().take(40)}")
+            }
+            SystemClock.sleep(60)
+        }
+    }
+
+    private fun shot(name: String) {
+        SystemClock.sleep(350) // let a sheet finish opening
+        val pic = ui.takeScreenshot() ?: return
+        File(app.filesDir, "shots").apply { mkdirs() }.let { File(it, "$name.png") }.outputStream().use { pic.compress(Bitmap.CompressFormat.PNG, 90, it) }
+    }
+
+    /** What is on the screen, the top window first. */
+    private fun nodes(topOnly: Boolean = false): List<AccessibilityNodeInfo> {
+        val out = ArrayList<AccessibilityNodeInfo>()
+        fun walk(n: AccessibilityNodeInfo?) { n ?: return; out.add(n); for (i in 0 until n.childCount) walk(n.getChild(i)) }
+        val windows = ui.windows.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }.sortedByDescending { it.layer }
+        for (w in if (topOnly) windows.take(1) else windows) walk(w.root)
+        return out
+    }
+    private fun AccessibilityNodeInfo.label() = text?.toString()?.ifEmpty { null } ?: contentDescription?.toString().orEmpty()
+    private fun labels() = nodes(true).map { it.label() }.filter { it.isNotEmpty() }.distinct()
+    private fun shows(text: String) = nodes().any { it.label().contains(text) }
+
+    private fun act(label: String, starts: Boolean, action: Int, fits: (AccessibilityNodeInfo) -> Boolean) {
+        var tries = 0; var forward = true
+        waitFor("\"$label\" to tap") {
+            val n = nodes(true).firstOrNull { val l = it.label(); if (starts) l.startsWith(label) else l == label }
+            var at = n
+            while (at != null && !fits(at)) at = at.parent
+            if (at != null) at.isEnabled && at.performAction(action)
+            else {
+                // Not on the screen yet: a long menu or sheet is scrolled to its end and back.
+                if (++tries > 4) nodes(true).lastOrNull { it.isScrollable && it.className != "android.webkit.WebView" }?.let {
+                    if (!it.performAction(if (forward) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)) forward = !forward
+                }
+                SystemClock.sleep(80)
+                false
+            }
+        }
+        SystemClock.sleep(120)
+    }
+    private fun tap(label: String, starts: Boolean = false) = act(label, starts, AccessibilityNodeInfo.ACTION_CLICK) { it.isClickable }
+    private fun hold(label: String) = act(label, false, AccessibilityNodeInfo.ACTION_LONG_CLICK) { it.isLongClickable }
+    private fun menu(item: String, starts: Boolean = false) { tap("Menu"); tap(item, starts) }
+
+    /** Put `text` in the `index`th text box of the window on top. */
+    private fun type(index: Int, text: String) {
+        waitFor("text box $index") {
+            nodes(true).filter { it.isEditable }.getOrNull(index)?.performAction(
+                AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text) },
+            ) == true
+        }
+        SystemClock.sleep(150)
+    }
+
+    /** Type an address into the bar and press Go, as a user does. */
+    private fun visit(url: String) {
+        val active = state.active ?: error("no profile is on screen")
+        tap(hostOf(state.sites[active].orEmpty())?.removePrefix("www.") ?: active)
+        waitFor("the address box") { nodes(true).any { it.isEditable && it.isFocused } }
+        type(0, url)
+        ins.sendKeyDownUpSync(KeyEvent.KEYCODE_ENTER)
+    }
+
+    private fun js(name: String, code: String): String {
+        var got: String? = null
+        main { hub.pageOf(name)!!.evaluateJavascript(code) { got = it } }
+        waitFor("an answer from $name's page") { got != null }
+        return got!!
+    }
+
+    private fun drag(from: Float, to: Float) {
+        val dm = app.resources.displayMetrics
+        val x = dm.widthPixels / 2f; val down = SystemClock.uptimeMillis(); val steps = 30
+        fun send(action: Int, y: Float) = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x, y * dm.heightPixels, 0).let { it.source = InputDevice.SOURCE_TOUCHSCREEN; ui.injectInputEvent(it, true); it.recycle() }
+        send(MotionEvent.ACTION_DOWN, from)
+        for (i in 1..steps) { SystemClock.sleep(14); send(MotionEvent.ACTION_MOVE, from + (to - from) * i / steps) }
+        SystemClock.sleep(60)
+        send(MotionEvent.ACTION_UP, to)
+    }
+
+    private fun fresh(name: String, path: String = "/page-$name", spec: ProxySpec? = null) {
+        main { hub.profiles.create(name); hub.profiles.setLastUrl(name, if (path.startsWith("http")) path else stage.near(path)); spec?.let { assertNull(hub.setProxy(name, it)) }; hub.open(name) }
+        waitFor("$name to open") { state.active == name }
+        main { hub.dismissMessage() }
+    }
+
+    @Before fun start() {
+        assertTrue("this device's WebView cannot keep profiles apart", main { Engine.supported() })
+        assertEquals("wisp has profiles on this device. Run the tests on an emulator.", emptyList<String>(), main { hub.profiles.names() })
+        if (Build.VERSION.SDK_INT >= 33) ui.grantRuntimePermission(app.packageName, Manifest.permission.POST_NOTIFICATIONS)
+        ui.serviceInfo = ui.serviceInfo.apply { flags = flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS }
+        stage = Stage()
+        main { hub.sharing.api = "http://${stage.address}:${stage.port}/api/share"; hub.profiles.setSetting("battery_offered", 1); hub.setUpdateChecks(false); hub.dismissMessage() }
+        activity = ins.startActivitySync(Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        waitFor("the first screen") { shows("Welcome to wisp") }
+    }
+
+    @After fun end() {
+        main { hub.sharing.close(); hub.sharing.dismiss(); hub.cancelOffer(); hub.scripts.list().forEach { hub.deleteScript(it.id) }; hub.profiles.names().forEach { hub.delete(it) }; activity.finish() }
+        SystemClock.sleep(2_300) // WebView lets go of the deleted profiles' data
+        stage.close()
+    }
+
+    // ---- the tests ----
+
+    @Test fun a_aProfileIsMadeAndBrowses() {
+        shot("01-welcome")
+        type(0, "work")
+        shot("02-create")
+        tap("Create “work”")
+        waitFor("work to open") { state.active == "work" }
+        main { hub.pageOf("work")!!.stopLoading() }
+        visit(stage.near("/in"))
+        waitFor("the site to sign it in") { stage.saw("/saw?ck=tmp%3D2&ls=t0k3n").isNotEmpty() }
+        shot("03-page")
+        tap("Menu"); shot("04-menu"); tap("Add bookmark")
+        assertEquals(listOf(stage.near("/in")), state.bookmarks.map { it.url })
+
+        // A second profile sees nothing of the first; each keeps its login through sleep and a closed activity.
+        fresh("home")
+        waitFor("home's page") { stage.saw("/page-home").isNotEmpty() && stage.saw("/saw?ck=&ls=null").isNotEmpty() }
+        assertEquals("", stage.saw("/page-home").single().cookie)
+        tap("Profiles"); shot("05-profiles"); tap("Back to the page")
+        main { hub.sleep("work") }
+        main { hub.open("work") }
+        waitFor("work to come back signed in") { stage.saw("/in").size == 2 }
+        assertEquals("the login and the session cookie are still there after sleep", setOf("sid=secret1", "tmp=2"), stage.saw("/in").last().cookie.split("; ").toSet())
+        val before = js("work", "window.mark=7")
+        main { activity.recreate() }
+        SystemClock.sleep(1_500)
+        assertEquals("a new activity shows the same live page", before, js("work", "window.mark"))
+
+        // The same device look every time, another one in another profile.
+        val look = "(function(){var c=document.createElement('canvas');c.width=200;c.height=50;var g=c.getContext('2d');g.font='20px serif';g.fillText('wisp \\u263a',5,25);return c.toDataURL().slice(-400)+navigator.hardwareConcurrency+navigator.deviceMemory})()"
+        val one = js("work", look)
+        assertEquals(one, js("work", look))
+        assertNotEquals(one, js("home", look))
+        main { hub.sleep("work"); hub.open("work") }
+        waitFor("work again") { stage.saw("/in").size == 3 && "work" !in state.loading }
+        assertEquals("the look stays after sleep", one, js("work", look))
+        assertFalse("a page is not told it is in an app", js("work", "navigator.userAgent").contains("wv"))
+    }
+
+    @Test fun b_aWholeProfileIsSharedOnceAndOnlyOnce() {
+        fresh("giver", "/in"); waitFor("giver to sign in") { stage.saw("/saw?ck=tmp%3D2&ls=t0k3n").isNotEmpty() }
+        fresh("other", "/page-other")
+        main { assertNull(hub.importCookies("other", "private=zzz", stage.address)) }
+        waitFor("other's cookie") { stage.saw("/page-other").any { it.cookie == "private=zzz" } }
+        main { hub.open("giver"); hub.dismissMessage() }
+
+        menu("Share this profile")
+        waitFor("the warning") { shows("Whoever opens this link is signed in to your accounts as you") }
+        shot("10-share")
+        fun make(): String {
+            assertEquals("no link before the box is ticked", false, nodes(true).first { it.label() == "Make link" }.let { n -> var a: AccessibilityNodeInfo? = n; while (a != null && a.className != "android.widget.Button" && !a.isClickable) a = a.parent; (a ?: n).isEnabled })
+            tap("I trust the person who gets this link"); tap("Make link")
+            waitFor("the link", 40) { state.shareOut?.link != null || state.shareOut?.error != null }
+            assertNull(state.shareOut?.error)
+            return state.shareOut!!.link!!
+        }
+        val link = make()
+        shot("11-share-link")
+        assertTrue(state.shareOut!!.summary, state.shareOut!!.summary.startsWith("2 cookies from 1 sites, 1 pages of history"))
+        val sealed = String(stage.shares.values.single(), Charsets.ISO_8859_1)
+        for (secret in listOf("secret1", "t0k3n", "giver", stage.address)) assertFalse("the server can read $secret", sealed.contains(secret))
+        val key = link.substringAfterLast('.')
+        assertTrue("the key never leaves the phone", synchronized(stage.asks) { stage.asks.none { key in it.path } })
+        tap("Done")
+
+        // The link comes in as a tap in another app does.
+        fun follow() = app.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link)).setPackage(app.packageName).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        follow()
+        waitFor("the question") { shows("Open a shared profile?") }
+        assertEquals("nothing is fetched before the yes", 1, stage.shares.size)
+        shot("12-open-shared")
+        tap("Open")
+        waitFor("what is in it") { state.shareIn?.got != null || state.shareIn?.error != null }
+        assertNull(state.shareIn?.error)
+        waitFor("the second warning") { shows("You will be signed in as the person who sent this") }
+        shot("13-add-shared")
+        val asked = stage.asks.size
+        tap("Add profile")
+        waitFor("the shared profile", 40) { state.shareIn == null && state.active !in setOf(null, "giver", "other") }
+        val copy = state.active!!
+        waitFor("its page") { synchronized(stage.asks) { stage.asks.drop(asked).any { it.path == "/in" } } }
+        val first = synchronized(stage.asks) { stage.asks.drop(asked).first { it.path == "/in" } }
+        assertEquals("the very first request is signed in, with giver's cookies only", setOf("sid=secret1", "tmp=2"), first.cookie.split("; ").toSet())
+        assertEquals("\"t0k3n\"", js(copy, "localStorage.getItem('token')"))
+        shot("14-shared-profile")
+
+        follow()
+        waitFor("the question again") { shows("Open a shared profile?") }
+        tap("Open")
+        waitFor("the refusal") { state.shareIn?.error?.contains("already opened") == true }
+        shot("15-link-used-up")
+        tap("Not now")
+
+        main { hub.open("giver") }
+        menu("Share this profile")
+        val second = make()
+        assertNotEquals(link, second)
+        tap("Cancel link")
+        waitFor("the cancelled link") { state.shareOut?.cancelled == true && stage.shares.isEmpty() }
+        shot("16-link-cancelled")
+        tap("Done")
+        assertEquals("giver keeps its login", true, js("giver", "document.cookie").contains("tmp=2"))
+    }
+
+    @Test fun c_cookiesAreImportedAwakeAndAsleep() {
+        fresh("cook")
+        waitFor("cook's page") { stage.saw("/page-cook").isNotEmpty() }
+        menu("Import cookies")
+        type(0, "sid=typed; theme=dark")
+        waitFor("the site is filled in") { nodes(true).any { it.isEditable && it.label() == stage.address } }
+        shot("20-import-cookies")
+        tap("Import")
+        waitFor("the page to come back with them") { stage.saw("/page-cook").any { it.cookie.split("; ").toSet() == setOf("sid=typed", "theme=dark") } }
+        // From an extension, into a profile that sleeps: one for the site only, one for later, one that ran out.
+        val later = System.currentTimeMillis() / 1000 + 86_400
+        main {
+            hub.sleep("cook")
+            assertNull(hub.importCookies("cook", "[{\"name\":\"sid\",\"value\":\"json\",\"domain\":\"${stage.address}\",\"hostOnly\":true,\"httpOnly\":true,\"expirationDate\":$later},{\"name\":\"old\",\"value\":\"x\",\"domain\":\"${stage.address}\",\"expirationDate\":1000}]", ""))
+        }
+        waitFor("them to be stored") { state.message?.startsWith("Added 1 cookies to cook") == true }
+        val n = stage.saw("/page-cook").size
+        main { hub.open("cook") }
+        waitFor("cook to wake") { stage.saw("/page-cook").size > n }
+        assertEquals("new one in, old one out, session cookies kept", setOf("sid=json", "theme=dark"), stage.saw("/page-cook").last().cookie.split("; ").toSet())
+        assertTrue(main { hub.importCookies("cook", "not cookies at all", "") }!!.contains("no cookies"))
+    }
+
+    @Test fun d_aProxiedProfileNeverGoesDirect() {
+        val dead = stage.proxy(ProxyKind.Socks5).copy(port = 9)
+        // Typed in by hand, the whole line pasted into the host box.
+        type(0, "sox")
+        tap("Proxy")
+        type(0, "socks5://${Stage.USER}:${Stage.PASS}@${stage.address}:${stage.proxy(ProxyKind.Socks5).port}")
+        shot("30-proxy")
+        tap("Save")
+        tap("Create “sox”")
+        waitFor("sox to open", 30) { state.active == "sox" }
+        main { hub.go(stage.far("/page-sox")) }
+        waitFor("sox's page through its proxy", 30) { stage.saw("/page-sox", "socks5").isNotEmpty() }
+        shot("31-proxied-page")
+
+        fresh("web", stage.far("/page-web"), stage.proxy(ProxyKind.Http))
+        waitFor("web's page through its proxy", 30) { stage.saw("/page-web", "http").isNotEmpty() }
+        assertEquals("no page can ask for the phone's own address by WebRTC", "\"undefined\"", js("web", "typeof RTCPeerConnection"))
+
+        // A profile without a proxy still goes out by itself meanwhile.
+        fresh("plain")
+        waitFor("plain's page, direct", 30) { stage.saw("/page-plain", "direct").isNotEmpty() }
+
+        // Given a proxy while awake, with connections open: from then on only through it.
+        val at = stage.asks.size
+        main { assertNull(hub.setProxy("plain", stage.proxy(ProxyKind.Socks5))) }
+        waitFor("plain to come back through the proxy", 30) { stage.saw("/page-plain", "socks5").isNotEmpty() }
+        assertTrue(synchronized(stage.asks) { stage.asks.drop(at).none { it.via == "direct" } })
+
+        // This phone's own addresses are no way out either.
+        main { hub.go(stage.far("/local")) }
+        waitFor("the page that tries") { stage.saw("/local").isNotEmpty() }
+        SystemClock.sleep(2_000)
+        assertEquals("nothing slips past the proxy to 127.0.0.1", emptyList<Stage.Ask>(), stage.saw("/leak", "direct"))
+
+        // Renamed, it keeps its proxy; a new profile that takes the old name has nothing to do with it.
+        main { assertTrue(hub.rename("plain", "moved")) }
+        waitFor("moved to open", 30) { state.active == "moved" }
+        fresh("plain", "/page-new")
+        waitFor("the new plain, direct", 30) { stage.saw("/page-new", "direct").isNotEmpty() }
+        main { hub.open("moved"); hub.go(stage.near("/page-moved")) }
+        waitFor("moved's page", 30) { stage.saw("/page-moved").isNotEmpty() }
+        assertEquals(emptyList<Stage.Ask>(), stage.saw("/page-moved", "direct"))
+
+        // A dead proxy, a wrong password, lost settings: nothing loads, whatever is tried, though the site is in reach.
+        for ((name, spec) in listOf("dead" to dead, "wrong" to stage.proxy(ProxyKind.Http, "no"), "wrongsox" to stage.proxy(ProxyKind.Socks5, "no"))) {
+            fresh(name, "/page-$name", spec)
+            waitFor("$name to fail", 40) { state.message?.startsWith("$name:") == true }
+            main { hub.reload(); hub.go(stage.near("/page-$name-again")); hub.onDownload(name, stage.near("/file-$name"), "x", "", "") }
+            waitFor("$name's download to fail", 40) { state.message?.contains("download failed") == true }
+            main { hub.sleep(name); hub.open(name) }
+        }
+        shot("32-proxy-down")
+        SystemClock.sleep(2_500)
+        for (path in listOf("/page-dead", "/page-wrong", "/file-")) assertEquals("nothing came through", emptyList<Stage.Ask>(), stage.saw(path))
+        // Only the user's own None lets it go direct again.
+        main { assertNull(hub.setProxy("dead", ProxySpec())) }
+        waitFor("dead, now without a proxy", 30) { stage.saw("/page-dead", "direct").isNotEmpty() }
+
+        // A download goes the profile's way, and lands in the phone's Download folder.
+        main { hub.open("sox"); hub.go(stage.far("/file")) }
+        waitFor("the download", 40) { state.message?.contains("saved wisp-test") == true || state.message?.contains("download failed") == true }
+        assertTrue(state.message, state.message!!.contains("saved wisp-test"))
+        assertEquals(emptyList<Stage.Ask>(), stage.saw("/file", "direct"))
+        if (Build.VERSION.SDK_INT >= 29) app.contentResolver.query(MediaStore.Downloads.EXTERNAL_CONTENT_URI, arrayOf(MediaStore.Downloads._ID), "${MediaStore.Downloads.DISPLAY_NAME} LIKE 'wisp-test%'", null, null)!!.use { c ->
+            assertTrue("the file is there", c.moveToFirst())
+            val file = ContentUris.withAppendedId(MediaStore.Downloads.EXTERNAL_CONTENT_URI, c.getLong(0))
+            assertEquals("the file", app.contentResolver.openInputStream(file)!!.use { String(it.readBytes()) })
+            app.contentResolver.delete(file, null, null)
+        }
+
+        // A shared profile whose proxy stayed behind opens nothing.
+        main { hub.sharing.start("sox"); hub.sharing.create(ShareChoice(proxy = false)) }
+        waitFor("sox's link", 40) { state.shareOut?.link != null || state.shareOut?.error != null }
+        assertNull(state.shareOut?.error)
+        val link = state.shareOut!!.link!!
+        main { hub.sharing.close(); assertTrue(hub.sharing.offer(link)); hub.sharing.fetch() }
+        waitFor("the shared sox") { state.shareIn?.got != null }
+        val n = stage.asks.size
+        main { hub.sharing.accept() }
+        waitFor("it to be added", 40) { state.shareIn == null }
+        SystemClock.sleep(2_000)
+        assertEquals("it loads nothing", emptyList<Stage.Ask>(), synchronized(stage.asks) { stage.asks.drop(n) })
+        shot("33-shared-without-proxy")
+    }
+
+    /** A secure page needs WebView to log in to wisp's helper on a CONNECT. Only a real site has a certificate WebView trusts. */
+    @Test fun e_aSecurePageLoadsThroughBothProxies() {
+        val online = runCatching { Http.send(Route.Direct, "GET", "https://${Stage.REAL}/").use { it.status } }.getOrNull() == 200
+        org.junit.Assume.assumeTrue("this device cannot reach ${Stage.REAL}", online)
+        for (kind in listOf(ProxyKind.Socks5, ProxyKind.Http)) {
+            stage.tunnels.clear()
+            fresh("s-${kind.label}", "https://${Stage.REAL}/", stage.proxy(kind))
+            waitFor("the secure page through ${kind.label}", 40) { state.titles["s-${kind.label}"] == "Example Domain" }
+            assertTrue("${Stage.REAL}:443" in stage.tunnels)
+            waitFor("the proxy to pass its test", 60) { state.proxyHealth["s-${kind.label}"] == true }
+        }
+        shot("40-secure-page")
+    }
+
+    @Test fun f_aUserscriptIsInstalledAndRuns() {
+        fresh("scr", "/t.user.js")
+        waitFor("the install sheet") { state.offer != null && shows("Install Wisp test script 1.0") }
+        shot("50-script")
+        tap("Install")
+        waitFor("it to be installed") { state.scripts.size == 1 }
+        main { hub.go(stage.near("/page-scr")) }
+        waitFor("it to run") { stage.saw("/script?n=1").isNotEmpty() }
+        main { hub.reload() }
+        waitFor("it to remember") { stage.saw("/script?n=2").isNotEmpty() }
+        menu("Scripts (1)"); shot("51-scripts"); tap("Close")
+        val id = state.scripts.single().id
+        main { hub.setScriptOff(id, "scr", true); hub.go(stage.near("/page-off")) }
+        waitFor("the page without it") { stage.saw("/page-off").isNotEmpty() }
+        SystemClock.sleep(1_000)
+        assertEquals(2, stage.saw("/script").size)
+    }
+
+    @Test fun g_pullingDownReloadsOnlyAtTheTop() {
+        fresh("pull", "/long")
+        waitFor("the long page") { stage.saw("/long").size == 1 && "pull" !in state.loading }
+        SystemClock.sleep(800)
+        drag(.25f, .80f)
+        waitFor("the pull to reload it") { stage.saw("/long").size == 2 }
+        waitFor("the load to end") { "pull" !in state.loading }
+        SystemClock.sleep(1_000)
+        drag(.80f, .30f); SystemClock.sleep(2_500) // down the page
+        assertTrue("it scrolled", js("pull", "scrollY").toDouble() > 100)
+        drag(.30f, .55f); SystemClock.sleep(1_500)
+        assertEquals("a drag further down the page is only scrolling", 2, stage.saw("/long").size)
+        main { hub.setPull(false); hub.pageOf("pull")!!.scrollTo(0, 0) }
+        SystemClock.sleep(2_500)
+        drag(.25f, .80f); SystemClock.sleep(1_500)
+        assertEquals("switched off, it does nothing", 2, stage.saw("/long").size)
+        main { hub.setPull(true) }
+    }
+
+    /** Pictures of the remaining screens, to look at. */
+    @Test fun h_theOtherScreens() {
+        for (n in listOf("shop", "mail", "client-a", "client-b", "a-profile-with-a-rather-long-name")) { fresh(n); waitFor("$n's page") { stage.saw("/page-$n").isNotEmpty() && n !in state.loading } }
+        main { hub.setPinned("mail", true); hub.setLite("shop", true); hub.sleep("client-a") }
+        tap("Profiles"); SystemClock.sleep(600); shot("60-profiles")
+        hold("mail"); shot("61-card-menu"); tap("Network"); shot("62-network"); tap("Cancel")
+        hold("mail"); tap("Identity"); shot("63-identity"); ins.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+        hold("mail"); tap("Clear data"); shot("64-clear"); tap("Keep")
+        hold("mail"); tap("Rename"); shot("65-rename"); tap("Cancel")
+        tap("Import"); type(0, "https://browser.yashnas.xyz/p/#broken"); tap("Open link")
+        waitFor("a broken link to be refused") { shows("not a whole wisp share link") }
+        shot("66-import"); ins.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+        tap("Back to the page")
+        menu("Data:", starts = true); shot("67-data"); ins.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+        menu("Find in page"); type(0, "page"); shot("68-find"); tap("Close find")
+        main { activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE }
+        SystemClock.sleep(1_800); shot("69-landscape")
+        tap("Profiles"); shot("70-landscape-profiles")
+        main { activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
+        SystemClock.sleep(1_200)
+    }
+}

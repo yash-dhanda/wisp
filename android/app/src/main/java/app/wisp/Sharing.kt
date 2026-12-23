@@ -24,8 +24,10 @@ data class ShareIn(val busy: String? = null, val got: SharedProfile? = null, val
  * sealed bytes until they are fetched once, and never gets the key (it is in the link, after #). Main thread only.
  */
 class Sharing(private val app: Application, private val context: Context, private val hub: Hub) {
+    /** Where shares wait. The tests on a device put a server of their own here. */
+    internal var api = "https://browser.yashnas.xyz/api/share"
+
     private companion object {
-        const val API = "https://browser.yashnas.xyz/api/share"
         const val STORAGE_MAX = 4_000_000 // characters of site storage in one share
     }
 
@@ -61,7 +63,7 @@ class Sharing(private val app: Application, private val context: Context, privat
         val history = hub.historyOf(name)
         val visited = history.map { it.url } + listOfNotNull(hub.profiles.lastUrl(name))
         val engine = hub.profiles.engineId(name)
-        fun finish(cookies: List<WebCookie>, storage: Map<String, Map<String, String>>, dropped: Int) {
+        fun finish(cookies: List<WebCookie>, storage: Map<String, Map<String, String>>, dropped: Int, silent: List<String>) {
             if (me != gen) return
             val shared = try { pack(name, choice, cookies, storage, history) } catch (e: Exception) { return fail("Could not read the profile: ${e.message}") }
             step("Encrypting and uploading...")
@@ -74,13 +76,14 @@ class Sharing(private val app: Application, private val context: Context, privat
                     val parts = listOfNotNull(
                         "${cookies.size} cookies from ${shared.sites().size} sites".takeIf { choice.logins }, "${history.size} pages of history".takeIf { choice.history },
                         "the proxy and its login".takeIf { shared.proxy.kind != ProxyKind.None }, "$dropped sites' saved data was too big and stayed out".takeIf { dropped > 0 },
+                        "what ${silent.take(5).joinToString { hostOf(it) ?: it }} saved could not be read and stayed out".takeIf { silent.isNotEmpty() },
                     )
                     out = o.copy(busy = null, error = null, link = up.link, expires = up.expires, summary = parts.joinToString(", "))
                     hub.publish()
                 }
             }
         }
-        if (!choice.logins) return finish(emptyList(), emptyMap(), 0)
+        if (!choice.logins) return finish(emptyList(), emptyMap(), 0, emptyList())
         val profile = try { ProfileStore.getInstance().getOrCreateProfile(engine) } catch (e: Throwable) { return fail("Could not open the profile: ${e.message}") }
         val cm = profile.cookieManager
         background {
@@ -91,10 +94,10 @@ class Sharing(private val app: Application, private val context: Context, privat
                 step("Collecting what sites saved...")
                 profile.webStorage.getOrigins { map ->
                     val sites = (visited.mapNotNull(::originOf) + map.orEmpty().keys.mapNotNull { originOf(it.toString()) }).distinct().take(100)
-                    ProfileData.readStorage(context, engine, sites) { all ->
+                    ProfileData.readStorage(context, engine, sites) { all, silent ->
                         var room = STORAGE_MAX
                         val fits = all.entries.sortedBy { e -> size(e.value) }.takeWhile { e -> room -= size(e.value); room >= 0 }.associate { it.key to it.value }
-                        finish(list, fits, all.size - fits.size)
+                        finish(list, fits, all.size - fits.size, silent)
                     }
                 }
             }
@@ -119,7 +122,7 @@ class Sharing(private val app: Application, private val context: Context, privat
         val key = SharedProfile.newKey()
         val sealed = SharedProfile.seal(shared, key)
         if (sealed.size > SharedProfile.MAX_BYTES) throw IOException("The profile is too big to share by link (${sealed.size / 1_000_000} MB). Share it without history, or clear some sites first.")
-        Http.send(hub.routeOf(name), "POST", API, listOf("X-Wisp-Hours" to "$hours", "Content-Type" to "application/octet-stream", "User-Agent" to "wisp"), sealed).use { r ->
+        Http.send(hub.routeOf(name), "POST", api, listOf("X-Wisp-Hours" to "$hours", "Content-Type" to "application/octet-stream", "User-Agent" to "wisp"), sealed).use { r ->
             val m = answer(r)
             val id = m["id"] as? String ?: throw IOException("The server's answer made no sense.")
             return Uploaded(id, m["revoke"] as? String ?: "", (m["expires"] as? Double)?.toLong() ?: 0, SharedProfile.link(id, key))
@@ -144,7 +147,7 @@ class Sharing(private val app: Application, private val context: Context, privat
     }
 
     private fun cancel(id: String, token: String, name: String, done: (String?) -> Unit = {}) = background {
-        val why = runCatching { Http.send(hub.routeOf(name), "DELETE", "$API/$id", listOf("X-Wisp-Revoke" to token, "User-Agent" to "wisp")).use { answer(it) } }.exceptionOrNull()?.let { explain(it, name) }
+        val why = runCatching { Http.send(hub.routeOf(name), "DELETE", "$api/$id", listOf("X-Wisp-Revoke" to token, "User-Agent" to "wisp")).use { answer(it) } }.exceptionOrNull()?.let { explain(it, name) }
         main.post { done(why) }
     }
 
@@ -175,7 +178,7 @@ class Sharing(private val app: Application, private val context: Context, privat
         background {
             val got = runCatching {
                 // wisp's own request, like the update check: no profile is involved yet, so it goes straight out.
-                Http.send(Route.Direct, "POST", "$API/$id/take", listOf("User-Agent" to "wisp")).use { r ->
+                Http.send(Route.Direct, "POST", "$api/$id/take", listOf("User-Agent" to "wisp")).use { r ->
                     if (r.status != 200) answer(r)
                     SharedProfile.open(r.bytes(SharedProfile.MAX_BYTES + 1024), key)
                 }
@@ -199,8 +202,9 @@ class Sharing(private val app: Application, private val context: Context, privat
         try {
             val engine = hub.profiles.engineId(name)
             ProfileData.putCookies(ProfileStore.getInstance().getOrCreateProfile(engine).cookieManager, got.cookies) { n ->
-                ProfileData.writeStorage(context, engine, got.storage) {
-                    end("Added $name with $n of ${got.cookies.size} cookies. Sites that keep the login elsewhere will ask you to sign in.")
+                ProfileData.writeStorage(context, engine, got.storage) { stored ->
+                    val lost = got.storage.size - stored
+                    end("Added $name with $n of ${got.cookies.size} cookies" + (if (lost > 0) "; what $lost sites had saved could not be put in place" else "") + ". Sites that keep the login elsewhere will ask you to sign in.")
                 }
             }
         } catch (e: Throwable) { end("Added $name, but its logins could not be put in place: ${e.message}") }
