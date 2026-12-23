@@ -28,4 +28,8 @@ assert.equal((await make(sealed(6 * 1024 * 1024 + 1)))[0], 413);
 assert.equal((await api("/" + "A".repeat(22))).status, 404);
 assert.equal((await api("/../../x")).status, 404);
 assert.equal((await api(`/${a.id}/take`)).status, 404, "GET never takes: link previews must not burn a link");
+// Four links were tried above. The limit is five a minute; opening links has its own, higher one.
+assert.equal((await make(sealed(100)))[0], 201);
+const [s6, full] = await make(sealed(100));
+assert.equal(s6, 429); assert.match(full.error, /Too many links/);
 console.log("share store: all checks passed");

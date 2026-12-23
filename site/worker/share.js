@@ -111,6 +111,7 @@ export async function share(request, env) {
     if (request.method !== "POST") return json({ error: "Not found" }, 404);
     const hours = Number(request.headers.get("x-wisp-hours") ?? 24);
     if (!HOURS.includes(hours)) return json({ error: "A link lasts 1, 24 or 168 hours." }, 400);
+    if (env.SHARE_MAKE_LIMIT && !(await env.SHARE_MAKE_LIMIT.limit({ key: who })).success) return json({ error: "Too many links at once. Wait a minute." }, 429);
     if (Number(request.headers.get("content-length") ?? 0) > MAX_BYTES) return json({ error: "This profile is too big to share by link (6 MB at most)." }, 413);
     const bytes = await readUpTo(request, MAX_BYTES);
     if (!bytes) return json({ error: "This profile is too big to share by link (6 MB at most)." }, 413);

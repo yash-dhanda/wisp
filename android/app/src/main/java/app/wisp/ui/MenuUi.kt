@@ -85,46 +85,46 @@ fun Menu(hub: Hub, s: HubState, onFind: () -> Unit, onBattery: () -> Unit, onSha
                     Text("Settings", style = MaterialTheme.typography.titleLarge, modifier = Modifier.semantics { heading() })
                 }
                 Settings(hub, s, onBattery = then(onBattery))
-                return@Column
-            }
-            val here = active?.let { s.sites[it] }?.takeIf { it.startsWith("http") }
-            if (active != null) Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Avatar(active, awake = true, size = 40.dp)
-                Spacer(Modifier.width(12.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(active, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(here?.let { hostOf(it)?.removePrefix("www.") } ?: "No page open", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            } else {
+                val here = active?.let { s.sites[it] }?.takeIf { it.startsWith("http") }
+                if (active != null) Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Avatar(active, awake = true, size = 40.dp)
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(active, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(here?.let { hostOf(it)?.removePrefix("www.") } ?: "No page open", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                 }
+                val marked = s.bookmarks.any { it.url == here }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Quick(Icons.AutoMirrored.Filled.ArrowForward, "Forward", "Forward", active != null, onClick = then { hub.forward() })
+                    Quick(Icons.Filled.Refresh, "Reload", "Reload", active != null, onClick = then { hub.reload() })
+                    Quick(Icons.Filled.Star, "Bookmark", if (marked) "Remove bookmark" else "Add bookmark", here != null, lit = marked, onClick = then { hub.toggleBookmark() })
+                    Quick(Icons.Filled.Search, "Find", "Find in page", active != null, onClick = then(onFind))
+                    Quick(Icons.Filled.Share, "Share", "Share page", active != null, onClick = then(onShare))
+                }
+                if (active != null) {
+                    Head("This profile")
+                    Line("Proxy", s.proxies[active]?.let { it + if (s.proxyHealth[active] == false) ", not answering" else "" } ?: "None, connects directly", warn = s.proxyHealth[active] == false, onClick = then { proxyOpen = true })
+                    Line("Identity", "Browser, language and device look", onClick = then { lookOpen = true })
+                    Line("Data", "${formatBytes(s.dataSession[active] ?: 0)} since wisp started", onClick = then { dataOpen = true })
+                    Toggle("Keep awake", "Never put to sleep on its own", active in s.pinned) { hub.setPinned(active, it) }
+                    Toggle("Lite mode", "No images, video or fonts", active in s.lite) { hub.setLite(active, it) }
+                    Line("Text size", "${s.zoom}%, tap to change", more = false) { hub.cycleZoom() }
+                    Line("Import cookies", "Sign in with cookies from another browser", onClick = then { cookiesOpen = true })
+                    Line("Share this profile", "Send its logins to someone by link", onClick = then { hub.sharing.start(active) })
+                    Line("Put to sleep", "Frees its memory, keeps its logins", more = false, onClick = then { hub.sleep(active) })
+                    Head("This page")
+                    Line("Open in another profile", null, enabled = here != null, onClick = then(onElsewhere))
+                    if (here != null && here == s.home) Line("New profiles start on search", "They start on this page now", more = false, onClick = then { hub.setHome(null) })
+                    else Line("New profiles start on this page", null, enabled = here != null, more = false, onClick = then { hub.setHome(here) })
+                }
+                Head("wisp")
+                Line("Downloads", null, onClick = then(onDownloads))
+                Line("Scripts (${s.scripts.size})", "Small programs that change pages", onClick = then { scriptsOpen = true })
+                if (active != null) Line("Find scripts on Greasy Fork", null, more = false, onClick = then { hub.go("https://greasyfork.org") })
+                Line("Settings", "Search, memory, updates", onClick = { settings = true })
             }
-            val marked = s.bookmarks.any { it.url == here }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Quick(Icons.AutoMirrored.Filled.ArrowForward, "Forward", "Forward", active != null, onClick = then { hub.forward() })
-                Quick(Icons.Filled.Refresh, "Reload", "Reload", active != null, onClick = then { hub.reload() })
-                Quick(Icons.Filled.Star, "Bookmark", if (marked) "Remove bookmark" else "Add bookmark", here != null, lit = marked, onClick = then { hub.toggleBookmark() })
-                Quick(Icons.Filled.Search, "Find", "Find in page", active != null, onClick = then(onFind))
-                Quick(Icons.Filled.Share, "Share", "Share page", active != null, onClick = then(onShare))
-            }
-            if (active != null) {
-                Head("This profile")
-                Line("Proxy", s.proxies[active]?.let { it + if (s.proxyHealth[active] == false) ", not answering" else "" } ?: "None, connects directly", warn = s.proxyHealth[active] == false, onClick = then { proxyOpen = true })
-                Line("Identity", "Browser, language and device look", onClick = then { lookOpen = true })
-                Line("Data", "${formatBytes(s.dataSession[active] ?: 0)} since wisp started", onClick = then { dataOpen = true })
-                Toggle("Keep awake", "Never put to sleep on its own", active in s.pinned) { hub.setPinned(active, it) }
-                Toggle("Lite mode", "No images, video or fonts", active in s.lite) { hub.setLite(active, it) }
-                Line("Text size", "${s.zoom}%, tap to change", more = false) { hub.cycleZoom() }
-                Line("Import cookies", "Sign in with cookies from another browser", onClick = then { cookiesOpen = true })
-                Line("Share this profile", "Send its logins to someone by link", onClick = then { hub.sharing.start(active) })
-                Line("Put to sleep", "Frees its memory, keeps its logins", more = false, onClick = then { hub.sleep(active) })
-                Head("This page")
-                Line("Open in another profile", null, enabled = here != null, onClick = then(onElsewhere))
-                if (here != null && here == s.home) Line("New profiles start on search", "They start on this page now", more = false, onClick = then { hub.setHome(null) })
-                else Line("New profiles start on this page", null, enabled = here != null, more = false, onClick = then { hub.setHome(here) })
-            }
-            Head("wisp")
-            Line("Downloads", null, onClick = then(onDownloads))
-            Line("Scripts (${s.scripts.size})", "Small programs that change pages", onClick = then { scriptsOpen = true })
-            if (active != null) Line("Find scripts on Greasy Fork", null, more = false, onClick = then { hub.go("https://greasyfork.org") })
-            Line("Settings", "Search, memory, updates", onClick = { settings = true })
         }
     }
     if (scriptsOpen) ScriptsScreen(hub, s) { scriptsOpen = false }

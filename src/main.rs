@@ -1354,7 +1354,10 @@ impl App {
                 // from the page they are in use on. If that fails, nothing has changed yet.
                 #[cfg(windows)]
                 let list = match self.live.get(&name) {
-                    Some(p) if was != net.is_on() && dir.join(win::DATA_FILE).exists() => Some(sharing::cookies(&p.view)?),
+                    Some(p) if was != net.is_on() && dir.join(win::DATA_FILE).exists() => {
+                        let list = sharing::cookies(&p.view);
+                        Some(list.map_err(|e| format!("Nothing was changed: {name} did not hand over its logins ({e}). Put it to sleep and try again."))?)
+                    }
                     _ => None,
                 };
                 network::save(&dir, &net)?; // a password of `network::KEEP` leaves the stored one
