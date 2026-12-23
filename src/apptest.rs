@@ -153,6 +153,13 @@ impl Lab {
         self.shows(&format!("({code}) ? 'yes' : 'no: ' + $('xdlg').innerText"), "yes")
     }
 
+    /// Wait until the page of `name` is up, so what it asks for is not taken for something later.
+    fn settled(&mut self, name: &str) -> Check {
+        self.until(&format!("the page of {name}"), |app, _| app.live.get(name).is_some_and(|p| p.loading.is_none()).then_some(()))?;
+        self.idle(150);
+        Ok(())
+    }
+
     /// Wait for a request to the site that `path` and `cookies` fit.
     fn asked(&mut self, path: &str, cookies: &[&str], from: usize) -> Check {
         self.until(&format!("{path} with {cookies:?}"), |_, site| site.seen()[from..].iter().any(|(p, c)| p.starts_with(path) && cookies.iter().all(|x| c.contains(x))).then_some(()))
@@ -251,6 +258,27 @@ impl Lab {
             lab.holds("$('x-err').textContent.includes('found no cookies')")?;
             lab.click("shareClose()")
         })?;
+        self.check("a profile closed and opened again at once is as it was", |lab| {
+            for round in 1..=5 {
+                lab.settled("giver-2")?;
+                let from = lab.site.seen().len();
+                // In one turn, so nothing gets time to reach the disk in between.
+                lab.act(|app| app.on_ui("close:giver-2").and_then(|_| app.on_ui("open:giver-2")).map_err(|e| e.to_string()))??;
+                lab.asked("/in", &["sid=secret1", "seen=1"], from).map_err(|e| format!("round {round}: {e}"))?;
+                lab.asked("/saw?store=kept", &["sid=secret1"], from).map_err(|e| format!("round {round}: {e}"))?;
+            }
+            Ok(())
+        })?;
+        self.check("an address entered while a profile wakes is opened", |lab| {
+            for round in 1..=5 {
+                lab.settled("giver-2")?;
+                let from = lab.site.seen().len();
+                let there = format!("go:{}/in?round{round}", lab.site.base());
+                lab.act(|app| ["close:giver-2", "open:giver-2", &there].iter().try_for_each(|word| app.on_ui(word)).map_err(|e| e.to_string()))??;
+                lab.asked(&format!("/in?round{round}"), &["sid=secret1"], from)?;
+            }
+            lab.settled("giver-2")
+        })?;
         self.proxies()
     }
 
@@ -265,7 +293,8 @@ impl Lab {
                 lab.say(&format!("newprofile:{name}\t{name}\t127.0.0.1\t{port}\talice\ts3cret"))?;
                 lab.say(&format!("go:{far}"))?;
                 lab.asked("/saw?store=none", &["sid=secret1"], from)?;
-                ensure(mock.asked().iter().any(|a| a.contains(FAR)), "the page did not come through the proxy")
+                ensure(mock.asked().iter().any(|a| a.contains(FAR)), "the page did not come through the proxy")?;
+                lab.settled(name)
             })?;
             self.check(&format!("a {name} profile's logins stay when its proxy goes and comes back"), |lab| {
                 for (proxy, on) in [("none\t\t\t\t".to_string(), false), (format!("{name}\t127.0.0.1\t{port}\talice\ts3cret"), true)] {

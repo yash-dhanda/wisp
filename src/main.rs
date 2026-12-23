@@ -196,6 +196,8 @@ enum Msg {
     /// A wisp shortcut picked in the macOS menu bar: its word (see `mac::menu`).
     #[cfg(target_os = "macos")]
     Menu(&'static str),
+    /// The first page of a waking profile has arrived: (profile, address).
+    Arrived(String, String),
     /// A profile finished loading a page.
     Loaded(String),
     /// A profile's web process ended on its own: (profile, engine's reason).
@@ -230,6 +232,13 @@ fn window_icon() -> Option<Icon> {
 fn paint_ground(window: &Window, theme: Theme) {
     let ground = if theme == Theme::Dark { (32, 32, 32, 255) } else { (243, 243, 243, 255) };
     window.set_background_color(Some(ground));
+}
+
+/// Whether a profile that woke at `first` and was sent to `next` before any page came is now, at
+/// `url`, still where it woke. Not when the site of `next` took it to another address of its own.
+fn woke_elsewhere(url: &str, first: &str, next: &str) -> bool {
+    let site = |u: &str| share::origin_of(u).and_then(|o| Some(o.split_once("://")?.1.trim_start_matches("www.").to_string()));
+    url != next && (url == first || site(url) != site(next) && site(url) == site(first))
 }
 
 /// Profile names double as folder names, so this is the path-traversal guard.
@@ -339,6 +348,10 @@ struct Profile {
     /// When it woke, until its first page finishes loading. Older than `App::LOAD_TIMEOUT`
     /// counts as finished, so a page that never reports does not hold up the wake queue.
     loading: Option<Instant>,
+    /// The address it woke at, until its first page arrives, and one the user entered before that.
+    /// WebView2 may drop the second of two addresses given that quickly (see `App::arrived`).
+    first: Option<String>,
+    next: Option<String>,
     /// Page zoom, 1.0 = 100%. Kept in the profile's `zoom` file so it survives sleep.
     zoom: f64,
 }
@@ -671,15 +684,17 @@ impl App {
         #[cfg(windows)]
         let (env_dir, env_args) = self.environment(name, net.is_on())?;
         #[cfg(windows)]
+        self.settle(name, &env_dir);
+        #[cfg(windows)]
         let mut ctx = WebContext::new(Some(env_dir));
         let (proxy, owner) = (self.proxy.clone(), name.to_string());
         let (keys, asker) = (self.proxy.clone(), name.to_string());
         let (links, reading, who) = (self.proxy.clone(), self.hub.reading.clone(), name.to_string());
         // Cookies WebView2 forgot while the profile slept. They must be in place before its page is asked
         // for, so then the page comes last, below.
-        let session = self.sharing.session.get(name).cloned().unwrap_or_default();
+        let kept = self.sharing.session.contains_key(name);
         let builder = WebViewBuilder::new_with_web_context(&mut ctx);
-        let builder = if session.is_empty() { builder.with_url(url) } else { builder }
+        let builder = if kept { builder } else { builder.with_url(url) }
             .with_visible(false)
             .with_autoplay(self.bench)
             .with_bounds(self.host.rects(false).1)
@@ -710,9 +725,15 @@ impl App {
                     let _ = keys.send_event(Msg::Page(asker.clone(), word.clone()));
                 }
             })
-            .with_on_page_load_handler(move |event, _| {
-                if matches!(event, PageLoadEvent::Finished) {
-                    let _ = proxy.send_event(Msg::Loaded(owner.clone()));
+            .with_on_page_load_handler({
+                let first = std::cell::Cell::new(cfg!(windows));
+                move |event, url| {
+                    if matches!(event, PageLoadEvent::Finished) {
+                        let _ = proxy.send_event(Msg::Loaded(owner.clone()));
+                    } else if first.get() && url.starts_with("http") {
+                        first.set(false);
+                        let _ = proxy.send_event(Msg::Arrived(owner.clone(), url));
+                    }
                 }
             });
         // macOS WebKit ignores the data folder, so isolation there comes from a data store
@@ -808,12 +829,13 @@ impl App {
         if (zoom - 1.0).abs() > 0.01 {
             view.zoom(zoom)?;
         }
-        if !session.is_empty() {
-            let _ = sharing::put_cookies(&view, &session); // one it refuses is no reason not to open
+        if kept {
+            let _ = self.bring_back(name, &view); // one it refuses is no reason not to open
             view.load_url(url)?;
             self.sharing.session.remove(name);
         }
-        self.live.insert(name.to_string(), Profile { view, _ctx: ctx, used: 0, loading: Some(Instant::now()), zoom });
+        let first = cfg!(windows).then(|| url.to_string());
+        self.live.insert(name.to_string(), Profile { view, _ctx: ctx, used: 0, loading: Some(Instant::now()), first, next: None, zoom });
         self.estimate(true);
         Ok(())
     }
@@ -991,6 +1013,26 @@ impl App {
             .iter()
             .filter(|(_, p)| p.loading.is_some_and(|t| t.elapsed() < Self::LOAD_TIMEOUT))
             .map(|(name, _)| name)
+    }
+
+    /// Send the profile on screen to `url`.
+    fn go(&mut self, url: &str) -> Res {
+        let Some(p) = self.active.as_deref().and_then(|name| self.live.get_mut(name)) else { return Ok(()) };
+        p.view.load_url(url)?;
+        p.next = p.first.is_some().then(|| url.to_string());
+        Ok(())
+    }
+
+    /// (Windows) A waking profile's first page is here. If it is still the one it woke at although the
+    /// user entered another address since, that one was dropped: ask for it again.
+    fn arrived(&mut self, name: &str, url: &str) -> Res {
+        let Some(p) = self.live.get_mut(name) else { return Ok(()) };
+        if let (Some(first), Some(next)) = (p.first.take(), p.next.take())
+            && woke_elsewhere(url, &first, &next)
+        {
+            p.view.load_url(&next)?;
+        }
+        Ok(())
     }
 
     /// A page finished loading: RAM grew, so measure and let the pool act.
@@ -1308,6 +1350,13 @@ impl App {
                 }
                 #[cfg(windows)]
                 let was = dir.join(network::LOCK).exists();
+                // Windows: the logins of an awake profile that is about to move (below) are read now,
+                // from the page they are in use on. If that fails, nothing has changed yet.
+                #[cfg(windows)]
+                let list = match self.live.get(&name) {
+                    Some(p) if was != net.is_on() && dir.join(win::DATA_FILE).exists() => Some(sharing::cookies(&p.view)?),
+                    _ => None,
+                };
                 network::save(&dir, &net)?; // a password of `network::KEEP` leaves the stored one
                 self.remember_net(&name);
                 // Windows: a profile that gets a proxy, or loses it, moves to another WebView2
@@ -1315,7 +1364,10 @@ impl App {
                 #[cfg(windows)]
                 if was != net.is_on() && dir.join(win::DATA_FILE).exists() {
                     let (wake, seen) = (self.live.contains_key(&name), self.active.as_deref() == Some(name.as_str()));
-                    self.close(&name);
+                    self.shut(&name);
+                    if let Some(list) = list {
+                        self.sharing.keep(&name, list, true);
+                    }
                     if !net.is_on()
                         && let Some(relay) = &mut self.relay
                     {
@@ -1378,7 +1430,7 @@ impl App {
             }
             // A share link in the address box is a profile to add, not a page.
             "go" if self.share_offer(arg) => {}
-            "go" => drop(self.active_view().map(|v| v.load_url(arg)).transpose()?),
+            "go" => self.go(arg)?,
             // Find in page, forwards or backwards: window.find(text, match case, backwards, wrap).
             // `{arg:?}` is a JS string literal (see `sync`), so the text cannot run as script.
             "seekf" | "seekb" => {
@@ -1460,6 +1512,10 @@ impl App {
                 Ok(false) => return,
                 done => done.map(drop),
             },
+            Msg::Arrived(name, url) => match self.arrived(&name, &url) {
+                Ok(()) => return,
+                failed => failed,
+            },
             Msg::Loaded(name) => self.loaded(&name),
             Msg::Died(name, reason) => {
                 self.close(&name); // back to asleep; its address is kept, a click wakes it
@@ -1490,6 +1546,7 @@ impl App {
         let now = Instant::now();
         let mut done = Vec::new();
         if now >= self.due() {
+            self.sharing.slim(now);
             done.push(self.refresh());
         }
         if self.hub.fetch_due().is_some_and(|t| now >= t) {
@@ -2012,6 +2069,19 @@ mod tests {
         for bad in ["", "..", "a/b", "a\\b", "a b", "a:b", "é", &"x".repeat(65)] {
             assert!(!valid_name(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn an_address_entered_while_a_profile_wakes_is_asked_for_again_only_if_it_was_dropped() {
+        use super::woke_elsewhere as dropped;
+        let first = "https://mail.example.com/inbox";
+        assert!(dropped(first, first, "https://shop.example.org/"));
+        assert!(dropped("https://mail.example.com/login", first, "https://shop.example.org/"), "where it woke sent it on");
+        assert!(dropped(first, first, "https://mail.example.com/sent"), "same site, other page");
+        assert!(!dropped("https://shop.example.org/", first, "https://shop.example.org/"));
+        assert!(!dropped("https://www.shop.example.org/en", first, "https://shop.example.org/"), "the site sent it on");
+        assert!(!dropped("https://pay.example.net/", first, "https://shop.example.org/"), "another site: not where it woke");
+        assert!(!dropped(first, first, first));
     }
 
     #[test]

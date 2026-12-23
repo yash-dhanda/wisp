@@ -209,6 +209,24 @@ fn wait<T>(rx: &std::sync::mpsc::Receiver<T>, limit: std::time::Duration) -> Opt
     }
 }
 
+/// Wait, `limit` at most, until the browser is done with the files of a profile whose last view closed:
+/// its cookies and its site storage. `dir` is the profile's own folder, `env` the WebView2 folder.
+pub fn settle(dir: &Path, env: &Path, limit: std::time::Duration) {
+    use std::{os::windows::fs::OpenOptionsExt, time::Instant};
+    const IN_USE: i32 = 32; // ERROR_SHARING_VIOLATION
+    let known = std::fs::read_to_string(dir.join(DATA_FILE)).unwrap_or_default();
+    let Some(data) = known.lines().map(|line| Path::new(line.trim())).find(|data| data.starts_with(env)) else { return };
+    let end = Instant::now() + limit;
+    let (_open, never) = std::sync::mpsc::channel::<()>();
+    for file in [data.join("Network").join("Cookies"), data.join("Local Storage").join("leveldb").join("LOCK")] {
+        // Opened for wisp alone, which fails while the browser has it open.
+        let held = || std::fs::OpenOptions::new().read(true).share_mode(0).open(&file).is_err_and(|e| e.raw_os_error() == Some(IN_USE));
+        while held() && Instant::now() < end {
+            wait(&never, std::time::Duration::from_millis(10));
+        }
+    }
+}
+
 /// Every cookie of this webview's profile, read within `limit`. Not through wry, whose cookie type
 /// cannot tell a cookie of one host from one for its subdomains too.
 pub fn cookies(view: &wry::WebView, limit: std::time::Duration) -> Result<Vec<crate::share::Cookie>, String> {
@@ -539,5 +557,43 @@ pub mod mem {
             Ok(()) => status.ullAvailPhys / 1024,
             Err(_) => 0,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{fs, time::{Duration, Instant}};
+
+    #[test]
+    fn settle_waits_for_the_browser_to_let_go_and_no_longer() {
+        let root = std::env::temp_dir().join(format!("wisp-settle-{}", std::process::id()));
+        let (dir, env) = (root.join("me"), root.join(SHARED));
+        let data = env.join("EBWebView").join("ab12");
+        let other = root.join(PROXIED).join(RELAY).join("EBWebView").join("ab12");
+        for d in [&dir, &data.join("Network"), &data.join("Local Storage").join("leveldb"), &other] {
+            fs::create_dir_all(d).unwrap();
+        }
+        fs::write(dir.join(DATA_FILE), format!("{}\n{}", other.display(), data.display())).unwrap();
+        let took = |limit| {
+            let start = Instant::now();
+            settle(&dir, &env, Duration::from_millis(limit));
+            start.elapsed().as_millis()
+        };
+        assert!(took(3000) < 500, "no files yet: nothing to wait for");
+        for file in [data.join("Network").join("Cookies"), data.join("Local Storage").join("leveldb").join("LOCK")] {
+            fs::write(&file, "x").unwrap();
+            assert!(took(3000) < 500, "nobody has them open");
+            let held = fs::File::open(&file).unwrap();
+            assert!(took(200) >= 200, "held to the end: the limit counts");
+            let free = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(300));
+                drop(held);
+            });
+            let ms = took(5000);
+            assert!((200..2500).contains(&ms), "let go after 300 ms, waited {ms}");
+            free.join().unwrap();
+        }
+        let _ = fs::remove_dir_all(&root);
     }
 }

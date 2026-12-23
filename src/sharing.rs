@@ -39,6 +39,11 @@ const START_LIMIT: Duration = Duration::from_secs(10);
 const COOKIES_LIMIT: Duration = Duration::from_secs(10);
 #[cfg(windows)]
 const SESSION_LIMIT: Duration = Duration::from_secs(2);
+/// How long after a profile's last view closed the browser may still be writing its data to disk,
+/// and how long a new view waits for that at most.
+const SETTLED: Duration = Duration::from_secs(60);
+#[cfg(windows)]
+const SETTLE_LIMIT: Duration = Duration::from_secs(4);
 
 /// Both scripts answer `[origin of the page, answer]`: a page that comes late must not be taken for
 /// the one asked for now.
@@ -78,7 +83,7 @@ enum Then {
     Move { cookies: Vec<Cookie>, wake: bool, seen: bool },
     /// Moved: wake it again if it was awake.
     #[cfg(windows)]
-    Moved { wake: bool, seen: bool, lost: Vec<String> },
+    Moved { wake: bool, seen: bool, lost: Vec<String>, refused: usize },
 }
 
 struct Job {
@@ -103,6 +108,19 @@ struct Porter {
     _ctx: WebContext,
 }
 
+/// What a profile had when its last view closed (Windows). WebView2 forgets cookies without an end
+/// date then, which would sign the user out of many sites each time the profile sleeps. The others
+/// it writes to disk, but a view that opens before that is done finds none of them, without an error.
+/// So all are kept for a while (`SETTLED`), then only those without an end date. In memory only:
+/// like in any browser they end when wisp does. Never made on other systems.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub struct Kept {
+    cookies: Vec<Cookie>,
+    closed: Instant,
+    /// These have no other place yet: keep them all, however long it takes.
+    whole: bool,
+}
+
 #[derive(Default)]
 pub struct Sharing {
     /// Counts up with every start, close and cancel: an answer with an older number is stale.
@@ -113,10 +131,8 @@ pub struct Sharing {
     /// The link someone sent, waiting for the user's yes; then what was in it, waiting for another.
     link: Option<(String, [u8; 32])>,
     got: Option<Box<Shared>>,
-    /// Cookies without an end date, of profiles that are asleep. WebView2 forgets them with the last
-    /// view of a profile, which would sign the user out of many sites each time it sleeps. In memory
-    /// only: like in any browser they end when wisp does. Never filled on other systems.
-    pub session: HashMap<String, Vec<Cookie>>,
+    /// Cookies of profiles that are asleep. Empty on other systems than Windows.
+    pub session: HashMap<String, Kept>,
     /// The server to use instead of `API` (self-test only).
     pub server: Option<String>,
 }
@@ -124,6 +140,23 @@ pub struct Sharing {
 impl Sharing {
     fn api(&self) -> String {
         self.server.clone().unwrap_or_else(|| API.to_string())
+    }
+
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn keep(&mut self, name: &str, cookies: Vec<Cookie>, whole: bool) {
+        self.session.insert(name.to_string(), Kept { cookies, closed: Instant::now(), whole });
+    }
+
+    /// Let go of the cookies that are on disk by now.
+    pub fn slim(&mut self, now: Instant) {
+        self.session.retain(|_, kept| {
+            if kept.whole || now.duration_since(kept.closed) < SETTLED {
+                return true;
+            }
+            kept.cookies.retain(|c| c.expires == 0);
+            kept.cookies.shrink_to_fit();
+            !kept.cookies.is_empty()
+        });
     }
 
     /// When `share_step` must run: a site that does not answer is skipped.
@@ -259,6 +292,7 @@ impl App {
         #[cfg(windows)]
         let (mut ctx, args) = {
             let (env, args) = self.environment(name, proxied)?;
+            self.settle(name, &env);
             (WebContext::new(Some(env)), args)
         };
         let tx = self.proxy.clone();
@@ -291,26 +325,56 @@ impl App {
         let view = self.host.attach(builder)?;
         #[cfg(windows)]
         crate::win::blank(&view).and_then(|()| crate::win::remember_data(&view, &dir)).map_err(|e| format!("This WebView2 is too old for that ({e}). Update Microsoft Edge WebView2 Runtime."))?;
-        // A sleeping profile's session cookies are wisp's to bring back.
-        if let Some(list) = self.sharing.session.get(name) {
-            put_cookies(&view, list)?;
+        self.bring_back(name, &view)?;
+        if let Some(kept) = self.sharing.session.get_mut(name) {
+            kept.closed = Instant::now(); // this view closes too, at the latest when it is dropped on an error
         }
         Ok(Porter { view, _ctx: ctx })
     }
 
-    /// `view` is the last one of `name` and is about to close: keep the cookies that would go with it.
+    /// Close a porter. If that was the last view of its profile, what is in it is kept.
+    fn leave(&mut self, name: &str, porter: Porter) {
+        if !self.live.contains_key(name) {
+            self.keep_session(name, &porter.view);
+        }
+        drop(porter);
+    }
+
+    /// `view` is the last one of `name` and is about to close: keep its cookies (see `Kept`).
     pub fn keep_session(&mut self, name: &str, view: &WebView) {
         #[cfg(windows)]
-        if let Ok(mut list) = crate::win::cookies(view, SESSION_LIMIT) {
-            list.retain(|c| c.expires == 0);
-            if list.is_empty() {
-                self.sharing.session.remove(name);
-            } else {
-                self.sharing.session.insert(name.to_string(), list);
+        match crate::win::cookies(view, SESSION_LIMIT) {
+            Ok(list) => self.sharing.keep(name, list, false),
+            // What was known before is better than nothing.
+            Err(_) => {
+                let list = self.sharing.session.remove(name).map(|kept| kept.cookies).unwrap_or_default();
+                self.sharing.keep(name, list, false);
             }
         }
         #[cfg(not(windows))]
         let _ = (name, view);
+    }
+
+    /// `name` is about to open in the WebView2 folder `env`. If it closed a moment ago, wait until the
+    /// browser is done with its files there: opened sooner, it finds no logins and no site data.
+    #[cfg(windows)]
+    pub fn settle(&self, name: &str, env: &Path) {
+        if self.sharing.session.get(name).is_some_and(|kept| kept.closed.elapsed() < SETTLED) {
+            crate::win::settle(&self.root.join(name), env, SETTLE_LIMIT);
+        }
+    }
+
+    /// Give a view that just opened the cookies its profile had when it closed and this one lacks.
+    pub fn bring_back(&self, name: &str, view: &WebView) -> Res {
+        let Some(kept) = self.sharing.session.get(name) else { return Ok(()) };
+        let key = |c: &Cookie| (c.name.clone(), c.domain.clone(), c.path.clone());
+        let have: std::collections::HashSet<_> = cookies(view)?.iter().map(key).collect();
+        let now = now();
+        let gone: Vec<Cookie> = kept.cookies.iter().filter(|c| (c.expires == 0 || c.expires > now) && !have.contains(&key(c))).cloned().collect();
+        if !gone.is_empty() {
+            put_cookies(view, &gone)?;
+        }
+        Ok(())
     }
 
     /// Send the porter to `todo`, or finish at once when there is nowhere to go. The first site waits
@@ -406,11 +470,7 @@ impl App {
     fn share_done(&mut self) -> Res {
         let Some(job) = self.sharing.job.take() else { return Ok(()) };
         let Job { id, name, porter, got, then, missed, .. } = job;
-        // Cookies were put in: those without an end date must outlive the porter.
-        if !matches!(then, Then::Send { .. }) {
-            self.keep_session(&name, &porter.view);
-        }
-        drop(porter);
+        self.leave(&name, porter);
         match then {
             Then::Send { choice, cookies } => self.share_send(id, &name, &choice, cookies, got, &missed),
             Then::Settle { mut note } => {
@@ -422,23 +482,30 @@ impl App {
                 if self.net.contains_key(&name) || !self.root.join(&name).join(network::LOCK).exists() { self.open(&name, None) } else { Ok(()) }
             }
             #[cfg(windows)]
-            Then::Move { cookies, wake, seen } => {
+            Then::Move { mut cookies, wake, seen } => {
+                // Whatever goes wrong from here on, they are not lost.
+                self.sharing.keep(&name, cookies.clone(), true);
                 let id = self.share_turn();
                 let porter = self.porter(&name, id, self.net.contains_key(&name))?;
                 // It may have been in this folder before: a login it has left since must not come back.
                 let _ = crate::win::drop_cookies(&porter.view);
-                put_cookies(&porter.view, &cookies)?;
-                self.begin(id, &name, porter, got, true, Then::Moved { wake, seen, lost: missed })
+                cookies.retain(|c| c.expires == 0 || c.expires > now());
+                let refused = cookies.len() - put_cookies(&porter.view, &cookies)?;
+                self.begin(id, &name, porter, got, true, Then::Moved { wake, seen, lost: missed, refused })
             }
             #[cfg(windows)]
-            Then::Moved { wake, seen, mut lost } => {
+            Then::Moved { wake, seen, mut lost, refused } => {
                 match (wake, seen) {
                     (true, true) => self.open(&name, None)?,
                     (true, false) => self.load(&name, None)?,
                     _ => {}
                 }
                 lost.extend(missed);
-                if lost.is_empty() { Ok(()) } else { Err(format!("{name} kept its cookies, but what {} had saved could not be brought along.", some_sites(&lost)).into()) }
+                match (refused, lost.is_empty()) {
+                    (0, true) => Ok(()),
+                    (0, false) => Err(format!("{name} kept its cookies, but what {} had saved could not be brought along.", some_sites(&lost)).into()),
+                    _ => Err(format!("The browser refused {} of {name} with the new setting, so some sites may ask you to sign in again.", plural(refused, "cookie")).into()),
+                }
             }
         }
     }
@@ -725,7 +792,7 @@ impl App {
                 let id = self.share_turn();
                 let porter = self.porter(name, id, self.net.contains_key(name))?;
                 let kept = put_cookies(&porter.view, &list)?;
-                self.keep_session(name, &porter.view);
+                self.leave(name, porter);
                 kept
             }
         };
@@ -751,8 +818,8 @@ impl App {
             "share_close" => {
                 self.share_turn();
                 self.sharing.out = None;
-                if self.sharing.job.as_ref().is_some_and(|j| matches!(j.then, Then::Send { .. })) {
-                    self.sharing.job = None;
+                if let Some(job) = self.sharing.job.take_if(|j| matches!(j.then, Then::Send { .. })) {
+                    self.leave(&job.name, job.porter);
                 }
                 ("shareout", Ok(()))
             }
@@ -768,11 +835,35 @@ impl App {
             _ => return false,
         };
         if let Err(e) = done {
-            if self.sharing.job.as_ref().is_some_and(|j| j.id == self.sharing.turn) {
-                self.sharing.job = None;
+            let turn = self.sharing.turn;
+            if let Some(job) = self.sharing.job.take_if(|j| j.id == turn) {
+                self.leave(&job.name, job.porter);
             }
             self.share_ui(dialog, &[("error", js_string(&e.to_string()))]);
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_closed_profile_keeps_all_cookies_for_a_while_and_then_those_without_an_end_date() {
+        let cookie = |name: &str, expires| Cookie { name: name.into(), domain: "example.com".into(), path: "/".into(), expires, ..Cookie::default() };
+        let mut sharing = Sharing::default();
+        sharing.keep("both", vec![cookie("session", 0), cookie("dated", 1_999_999_999)], false);
+        sharing.keep("dated", vec![cookie("dated", 1_999_999_999)], false);
+        sharing.keep("moving", vec![cookie("dated", 1_999_999_999)], true);
+        let names = |s: &Sharing, p: &str| s.session.get(p).map(|k| k.cookies.iter().map(|c| c.name.clone()).collect::<Vec<_>>());
+        let now = Instant::now();
+        sharing.slim(now);
+        assert_eq!(names(&sharing, "both").unwrap(), ["session", "dated"]);
+        assert_eq!(names(&sharing, "dated").unwrap(), ["dated"]);
+        sharing.slim(now + SETTLED * 2);
+        assert_eq!(names(&sharing, "both").unwrap(), ["session"]);
+        assert_eq!(names(&sharing, "dated"), None);
+        assert_eq!(names(&sharing, "moving").unwrap(), ["dated"], "they have no other place yet");
     }
 }

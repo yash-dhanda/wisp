@@ -513,8 +513,8 @@ impl App {
                 self.end_read();
             }
             "script_greasy" => {
-                let v = self.active_view().ok_or("Open a profile first: Greasy Fork opens in it.")?;
-                v.load_url("https://greasyfork.org")?;
+                self.active_view().ok_or("Open a profile first: Greasy Fork opens in it.")?;
+                self.go("https://greasyfork.org")?;
             }
             "script_apply" => {
                 // The profile's scripts are fixed when it wakes: sleep and wake it.
