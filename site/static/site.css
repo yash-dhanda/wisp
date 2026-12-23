@@ -148,6 +148,8 @@ footer { margin-top: 110px; background: var(--marsh); color: var(--mist); paddin
 footer .wrap { display: flex; flex-wrap: wrap; gap: 10px 34px; }
 footer p { max-width: 46em; }
 
+#functions p.soon { max-width: 46rem; margin: 22px 0 6px; padding-left: 16px; border-left: 3px solid var(--ember); }
+
 /* ---- /p/: a shared profile ---- */
 .gift { min-height: 100vh; min-height: 100svh; background: var(--ink) url(../film/wide-gift.webp) 62% 50% / cover; color: var(--fog); display: grid; align-content: end; padding: 110px var(--gut) 7vh; }
 .gift main { max-width: 40rem; }

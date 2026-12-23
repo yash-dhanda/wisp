@@ -99,6 +99,16 @@ def nice(date):
     return f"{d.day} {d:%B %Y}"
 
 
+# functions.txt describes this Windows version. Until it is the released one, the page says what the older one lacks.
+WINDOWS_LISTED = "0.4.0"
+
+
+def windows_note(released):
+    if tuple(map(int, released.split("."))) >= tuple(map(int, WINDOWS_LISTED.split("."))):
+        return ""
+    return f'      <p class="soon"><b>For Windows, this list describes version {WINDOWS_LISTED}, which is not out yet.</b> Version {released}, the one to download today, has no proxies, no profile sharing and no cookie import.</p>\n'
+
+
 def functions():
     """The list in functions.txt as HTML."""
     out = []
@@ -124,7 +134,7 @@ def inline(text):
 
 
 # Release-note lines that only make sense inside the private repository.
-SKIP = ("private", "github", "hostel", "signed in")
+SKIP = ("github", "hostel")
 
 
 def notes_html(body):
@@ -199,7 +209,7 @@ def main():
         "OLDER": f'      <p class="older">Still on a Mac? <a href="/downloads/{mac["file"]}" download>Version {mac["version"]} for Apple Silicon</a> works, but gets no more updates.</p>',
         "WINDOWS_META": f'Version {win["version"]}, {win["size"]}',
         "ANDROID_META": f'Version {droid["version"]}, {droid["size"]}',
-        "FUNCTIONS": functions(),
+        "FUNCTIONS": windows_note(win["version"]) + functions(),
         "CHANGELOG": changes.result(),
         "BUILT": f"Last changed {nice(datetime.date.today().isoformat())}.",
     }
