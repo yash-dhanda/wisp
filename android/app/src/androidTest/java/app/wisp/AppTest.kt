@@ -139,6 +139,7 @@ class AppTest {
         waitFor("the address box") { nodes(true).any { it.isEditable && it.isFocused } }
         type(0, url)
         ins.sendKeyDownUpSync(KeyEvent.KEYCODE_ENTER)
+        waitFor("Enter to close the address box") { nodes(true).none { it.isEditable } }
     }
 
     private fun js(name: String, code: String): String {
@@ -236,6 +237,7 @@ class AppTest {
         waitFor("the warning") { shows("Whoever opens this link is signed in to your accounts as you") }
         shot("10-share")
         fun make(): String {
+            waitFor("the Make link button") { nodes(true).any { it.label() == "Make link" } }
             assertEquals("no link before the box is ticked", false, nodes(true).first { it.label() == "Make link" }.let { n -> var a: AccessibilityNodeInfo? = n; while (a != null && a.className != "android.widget.Button" && !a.isClickable) a = a.parent; (a ?: n).isEnabled })
             tap("I trust the person who gets this link"); tap("Make link")
             waitFor("the link", 40) { state.shareOut?.link != null || state.shareOut?.error != null }
