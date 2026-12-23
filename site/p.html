@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A wisp profile for you</title>
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#0a1c1e">
+<link rel="icon" href="/static/flame.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/site.css">
+</head>
+<body>
+<header class="bar"><a class="brand" href="/"><svg viewBox="0 0 18 26" aria-hidden="true"><path d="M9 0c1 6 8 9 8 16.500A8 8.500 0 0 1 9 26a8 8.500 0 0 1-8-9.500C1 9 8 6 9 0Z" fill="#ffb347"/><path d="M9 12c.5 3 4 4.500 4 8a4 4.400 0 0 1-8 0c0-3.500 3.500-5 4-8Z" fill="#fff6e2"/></svg>wisp</a></header>
+<div class="gift"><main>
+  <h1>Someone sent you a browser profile</h1>
+  <div class="panel" id="phone" data-state hidden>
+    <p>It opens in wisp, already signed in to the accounts its owner chose to share. The link works one time. <span class="until"></span></p>
+    <div class="cta"><a class="btn" id="open" href="#">Open in wisp</a><a class="btn quiet" href="/#download">Get wisp first</a></div>
+    <p class="small">Nothing happens when you tap Open? wisp is not installed yet, or is an older version. Install it, then come back to this link.</p>
+  </div>
+  <div class="panel" id="pc" data-state hidden>
+    <p>It opens in wisp, already signed in to the accounts its owner chose to share. The link works one time. <span class="until"></span></p>
+    <ol><li>Copy this link.</li><li>In wisp for Windows, choose "Add a shared profile" at the bottom left, and paste it.</li><li>wisp shows what is inside before it adds anything.</li></ol>
+    <div class="cta"><button class="btn copy" type="button" style="border:0;font:inherit;font-weight:700;cursor:pointer">Copy link</button><a class="btn quiet" href="/#download">Get wisp first</a></div>
+  </div>
+  <div class="panel" id="gone" data-state hidden>
+    <p>This profile is no longer here. The link was opened already, was cancelled, or ran out of time. Ask the person who sent it for a new one.</p>
+  </div>
+  <div class="panel" id="broken" data-state>
+    <p>This link is not complete. Copy all of it, the long part after the # too, and open it again.</p>
+  </div>
+  <p class="small">You would be using someone else's accounts. They can see what you do there and can sign you out, so do not enter your own passwords or card.</p>
+</main></div>
+<script type="module" src="/static/p.js"></script>
+</body>
+</html>

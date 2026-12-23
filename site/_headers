@@ -2,6 +2,13 @@
   X-Content-Type-Options: nosniff
   Referrer-Policy: no-referrer
   X-Frame-Options: DENY
+  Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
+
+/film/*
+  Cache-Control: public, max-age=86400
+
+/static/fonts/*
+  Cache-Control: public, max-age=2592000
 
 /downloads/*
   Content-Disposition: attachment
@@ -9,9 +16,6 @@
 
 /*.apk
   Content-Type: application/vnd.android.package-archive
-
-/*.ipa
-  Content-Type: application/octet-stream
 
 /releases.json
   Cache-Control: public, max-age=60

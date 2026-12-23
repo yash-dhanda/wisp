@@ -1,0 +1,90 @@
+# Every function on the site's list. "# Group", then: name | w and/or a (Windows, Android) | what it does.
+# Keep it true: a line belongs here only once the released app on that system does it.
+
+# Profiles
+A separate login per profile | wa | Cookies, sign-ins, site data and cache stay inside one profile. Open the same site as ten different people and none of them meet.
+Make one by typing a name | wa | The box that finds profiles also creates them: type a new name, press Enter. Names use letters, digits, - and _.
+Find by name or by site | wa | Type part of a name, or of the site a profile is on.
+Pick from a full page | wa | With no profile open, the whole window lists them: awake ones first, each with its colour and site. It stays quick with thousands.
+Rename or delete | wa | Deleting takes the profile's logins and site data with it.
+Clear a profile's data | a | Signs it out of every site and forgets its history. The profile and its settings stay.
+Choose the page new profiles start on | a | Search, or the page you are looking at.
+Open a link in another profile | a | Hold a link to choose the profile it opens in.
+Links from other apps ask first | a | wisp waits for you to tap the profile a link should load in.
+Export settings to a file | a | A zip with a profile's settings, history and device look, without its logins. Import makes a profile from one.
+
+# Sharing and cookies
+Share a whole profile by link | wa | Logins, the open page, and the proxy if you want. Whoever opens the link is signed in to the same accounts, without a password.
+A warning before every link | wa | wisp says what the other person will be able to do, and makes no link until you confirm that you trust them.
+Choose what goes along | wa | Logins, page and proxy each have their own switch.
+Sealed on your device | wa | The profile is encrypted before it leaves. The key is only in the link, so the server stores bytes it cannot read.
+Opens once, then it is gone | wa | A link lasts 1 hour, 1 day or 7 days and works one time. The server forgets the profile as soon as it is opened.
+Cancel a link | wa | Until someone opens it, one click deletes the profile from the server.
+See inside before you add it | wa | The receiver sees the name, sites, cookies and proxy first, then adds the profile or throws it away.
+Import cookies | wa | Paste what a cookie extension exports as JSON, a cookies.txt file, or plain name=value pairs.
+
+# Proxy
+A proxy for each profile | wa | HTTP or SOCKS5, with a user name and password if it needs them. Set it when you create the profile or later.
+Never falls back to your connection | wa | If the proxy fails, pages stop loading and wisp says why. Only turning the proxy off in the profile's settings lets it connect directly.
+Downloads take the proxy too | wa | A file comes through the profile's proxy, or not at all.
+Test it first | wa | One button makes a single request through the proxy and tells you if it works, and what is wrong if it does not.
+Paste the whole proxy | a | Any common form, such as user:pass@host:port, fills in the fields.
+Finds the proxy's type | a | Leave it on Auto and wisp asks the proxy whether it is HTTP or SOCKS5.
+Watches your proxies | a | It checks the proxy of every awake profile every few minutes and marks the ones that are down.
+Change proxy, stay signed in | wa | A new proxy, or none, leaves the profile's logins where they are.
+No address leak through WebRTC | wa | Video-call code can reveal your own address to a page. With a proxy, Windows allows it only through the proxy and Android removes it.
+Counts the data | wa | See how much a profile has sent through its proxy. Android adds a list of the sites that used most.
+
+# Device look
+Its own device | wa | Each profile reports its own processor count, memory and screen, with its own canvas, graphics and audio signature. It stays the same every time and differs from every other profile.
+Choose the browser sites see | a | Android Chrome, Windows Chrome or Linux Chrome, with matching details.
+Choose the language | a | The language a page's scripts read.
+Timezone and place follow the proxy | a | wisp looks up where the proxy comes out and matches the clock and location to it. Or set a timezone yourself.
+Turn WebRTC off | a | For profiles without a proxy too.
+
+# Memory
+Asleep instead of closed | wa | A sleeping profile is only files on disk. It uses no memory, keeps its logins, and wakes on the page it was on.
+A limit on awake profiles | w | 30 to start with. Set any number, or none. The one you used longest ago sleeps first.
+Keeps memory free | wa | When free memory drops under your line, profiles go to sleep before the computer or phone slows down.
+Pin a profile | wa | A pinned profile is never put to sleep automatically.
+Lite mode | wa | Blocks images, video, fonts and other sites' scripts in one profile, to save memory and data.
+Picks up where you left | wa | Starting wisp again brings back your profiles on the pages they were on.
+A crash stays in one profile | wa | If a page's engine dies, that profile goes to sleep and wisp tells you. The others carry on.
+Keeps running with the screen off | a | Awake profiles go on working in the background. A notification shows it, with a button to sleep them all.
+
+# Browsing
+One box for addresses and search | wa | Searches with DuckDuckGo. On Android you can switch to Google.
+Pull down to refresh | wa | At the top of a page, pull or scroll down to reload. You can switch it off.
+Find in page | wa | Jumps between matches.
+Zoom | wa | Remembered for each profile.
+Swipe between profiles | a | Along the bottom bar. Hold the counter to go back to the last one.
+History for each profile | a | The last 200 pages, shown when you tap the address. Remove one page or all of them.
+Bookmarks for all profiles | a | One list that every profile can open.
+Hold a link or picture | a | Copy it, share it or save it.
+Search shortcuts | a | Start with !yt, !gh, !w, !r, !maps or !amz to search that site directly.
+Cleaner links | a | Tracking codes such as utm_source and fbclid are removed from links you copy or share.
+Full-screen video | a | Hides the system bars and turns with the phone.
+Stops at bad certificates | a | A page whose security certificate is not trusted is not loaded.
+
+# Keyboard
+Ctrl K: switch profile | w | The last profile is already picked, so Ctrl K, Enter flips between two.
+Ctrl 1 to 9: go to an awake profile | w | In the order of the sidebar, like tabs.
+Ctrl L, Ctrl R, Ctrl F | w | Address, reload, find in page.
+Alt ← and Alt → | w | Back and forward. Ctrl [ and Ctrl ] do the same.
+Ctrl +, Ctrl −, Ctrl 0 | w | Zoom in, zoom out, normal size.
+
+# Blocking
+Blocks ads and trackers | wa | A built-in list of ad and tracking hosts, with all their subdomains, is blocked before anything is requested.
+No sound until you play it | wa | Pages cannot start video or audio on their own.
+
+# Scripts
+Userscripts | wa | Run your own JavaScript on the sites you choose. Works with scripts written for Greasemonkey and Tampermonkey.
+Install from Greasy Fork | wa | Open a script's page and install it. wisp shows what it can use and where it runs before you agree.
+Paste your own | wa | Paste a whole script and review it before it is added.
+Off for some profiles | a | Switch a script off in the profiles that should not run it.
+
+# Updates and privacy
+Tells you about updates | wa | wisp asks this site whether there is a newer version. Nothing is installed until you say so, and you can turn the check off on Windows.
+No account | wa | There is no sign-up and no sync.
+No analytics | wa | Neither the apps nor this website count you or report crashes.
+Your profiles stay with you | wa | They live on your device. The only time one leaves is when you make a share link.

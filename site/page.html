@@ -3,747 +3,160 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>wisp: a profile for every login</title>
-<meta name="description" content="wisp is a small browser with a separate profile for every login. Sleeping profiles use no memory. Downloads for Mac, Windows, Android and iPhone.">
-<meta name="theme-color" content="#08070a">
-<meta property="og:title" content="wisp: a profile for every login">
-<meta property="og:description" content="A small browser with a separate profile for every login. Sleeping profiles use no memory. Mac, Windows, Android and iPhone.">
-<meta property="og:type" content="website">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2308070a'/%3E%3Ccircle cx='16' cy='16' r='7' fill='%23ffb02e'/%3E%3C/svg%3E">
-<style>
-  :root {
-    --bg: #08070a; --bg2: #0e0c10; --panel: rgba(255,255,255,.045); --line: rgba(255,255,255,.11);
-    --text: #f4f0e8; --muted: #aaa397; --accent: #ffb02e; --accent-2: #ff6a3d; --accent-rgb: 255,176,46; --on-accent: #1a1100;
-    --display: "Archivo Black", "Arial Black", "Helvetica Neue", system-ui, sans-serif;
-    --body: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
-    --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
-  }
-  * { box-sizing: border-box; margin: 0; }
-  html { scroll-behavior: smooth; scroll-padding-top: 96px; }
-  body { background: var(--bg); color: var(--text); font: 17px/1.6 var(--body); overflow-x: hidden; -webkit-font-smoothing: antialiased; }
-  a { color: inherit; }
-  :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 6px; }
-  .ic { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; flex: none; }
-
-  /* Fixed background layers */
-  .bg { position: fixed; inset: 0; z-index: -3; background:
-      radial-gradient(900px 600px at 82% 8%, rgba(var(--accent-rgb), .10), transparent 60%),
-      radial-gradient(700px 500px at 8% 72%, rgba(var(--accent-2), .06), transparent 60%), var(--bg); }
-  .bg::after { content: ""; position: absolute; inset: 0; background-image: linear-gradient(rgba(255,255,255,.035) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,.035) 1px, transparent 1px); background-size: 64px 64px; -webkit-mask-image: radial-gradient(ellipse at 50% 30%, #000 20%, transparent 75%); mask-image: radial-gradient(ellipse at 50% 30%, #000 20%, transparent 75%); }
-  .fx { position: fixed; inset: 0; z-index: -2; pointer-events: none; overflow: hidden; }
-  .shard { position: absolute; left: 0; top: 0; width: var(--s, 80px); height: var(--s, 80px); will-change: transform; }
-  .shard i { display: block; width: 100%; height: 100%; background: linear-gradient(140deg, rgba(255,226,170,.24), rgba(var(--accent-rgb), .04) 55%, rgba(255,255,255,.02)); animation: tumble var(--t, 18s) linear infinite; }
-  .k1 i { clip-path: polygon(8% 12%, 92% 0, 100% 78%, 30% 100%); }
-  .k2 i { clip-path: polygon(50% 0, 100% 40%, 80% 100%, 10% 90%, 0 30%); }
-  .k3 i { clip-path: polygon(0 20%, 100% 0, 70% 100%); }
-  @keyframes tumble { from { transform: rotate3d(1, 1, 0, 0deg) rotate(0deg); } to { transform: rotate3d(1, 1, 0, 360deg) rotate(120deg); } }
-
-  /* The robot and its beam */
-  .bot { position: fixed; left: 0; top: 0; width: 92px; z-index: 6; pointer-events: none; will-change: transform; transform-origin: 50% 8%; }
-  .bot svg { pointer-events: auto; cursor: pointer; }
-  .bot-inner { position: relative; animation: bob 4.2s ease-in-out infinite; }
-  @keyframes bob { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-5px); } }
-  .bot svg { width: 92px; height: auto; display: block; filter: drop-shadow(0 8px 18px rgba(0,0,0,.55)); overflow: visible; }
-  .beam { position: absolute; left: 0; top: 0; width: 600px; height: 400px; transform-origin: 100% 50%; will-change: transform, width, height; background: linear-gradient(to left, rgba(var(--accent-rgb), .32), rgba(var(--accent-rgb), .09) 55%, transparent 94%); clip-path: polygon(100% 45%, 0 0, 0 100%, 100% 55%); mix-blend-mode: screen; }
-  .say { position: absolute; right: 100px; top: 8px; white-space: nowrap; font: 12px/1 var(--mono); color: var(--accent); background: rgba(14,12,16,.85); border: 1px solid rgba(var(--accent-rgb), .35); padding: 7px 10px; border-radius: 10px 10px 2px 10px; opacity: var(--so, 1); transition: opacity .3s; }
-  .eye { transition: transform .12s linear; }
-  .blink { transform-origin: 60px 53px; animation: blink 5s infinite; }
-  @keyframes blink { 0%, 93%, 100% { transform: scaleY(1); } 96% { transform: scaleY(.08); } }
-  .flame { transform-origin: 60px 126px; animation: flame .3s ease-in-out infinite alternate; }
-  @keyframes flame { from { transform: scale(1, .8); opacity: .8; } to { transform: scale(.9, 1.2); opacity: 1; } }
-  @media (max-width: 820px) { .bot { width: 64px; } .bot svg { width: 64px; } .beam { opacity: .55; } .say { display: none; } }
-
-  /* Ring-and-dot cursor (fine pointers only) */
-  .cc, .cc * { cursor: none !important; }
-  .cur-ring, .cur-dot { position: fixed; left: 0; top: 0; z-index: 100; pointer-events: none; opacity: 0; transition: opacity .2s; }
-  .cur-ring { width: 36px; height: 36px; margin: -18px 0 0 -18px; border: 1.5px solid var(--accent); border-radius: 50%; box-shadow: 0 0 16px rgba(var(--accent-rgb), .35); transition: opacity .2s, width .22s, height .22s, margin .22s, background .22s; }
-  .cur-dot { width: 6px; height: 6px; margin: -3px 0 0 -3px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 10px var(--accent); }
-  .cur-on { opacity: 1; }
-  .cur-ring.hot { width: 60px; height: 60px; margin: -30px 0 0 -30px; background: rgba(var(--accent-rgb), .12); }
-
-  /* Layout */
-  main, footer, .nav { position: relative; z-index: 1; }
-  .wrap { max-width: 1120px; margin: 0 auto; padding: 0 22px; }
-  section { padding: 104px 0 24px; }
-  .label { font: 12px/1 var(--mono); letter-spacing: .16em; text-transform: uppercase; color: var(--accent); display: flex; align-items: center; gap: 10px; }
-  .label::before { content: ""; width: 26px; height: 1px; background: var(--accent); }
-  h1, h2 { font-family: var(--display); font-weight: 900; text-transform: uppercase; letter-spacing: -.02em; line-height: .98; }
-  h2 { font-size: clamp(34px, 5.6vw, 66px); margin: 18px 0 20px; max-width: 14em; }
-  h2 em, h1 em { font-style: normal; color: var(--accent); text-shadow: 0 0 40px rgba(var(--accent-rgb), .35); }
-  h3 { font-size: 19px; line-height: 1.25; margin-bottom: 8px; }
-  .lead { font-size: 19px; color: var(--muted); max-width: 44em; }
-  p + p { margin-top: 14px; }
-  .muted { color: var(--muted); }
-  code, kbd { font: 13.5px var(--mono); background: rgba(255,255,255,.08); padding: 2px 6px; border-radius: 6px; overflow-wrap: anywhere; }
-  kbd { border: 1px solid var(--line); border-bottom-width: 2px; }
-
-  /* Nav pill */
-  .nav { position: fixed; top: 14px; left: 50%; transform: translateX(-50%); z-index: 10; width: min(960px, calc(100% - 20px)); display: flex; align-items: center; gap: 6px; padding: 8px 8px 8px 18px; border-radius: 999px; background: rgba(14,12,16,.72); border: 1px solid var(--line); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); }
-  .brand { display: flex; align-items: center; gap: 9px; font: 900 18px var(--display); text-transform: lowercase; text-decoration: none; letter-spacing: -.02em; margin-right: 6px; }
-  .brand i { width: 11px; height: 11px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 14px var(--accent); }
-  .links { display: flex; gap: 2px; overflow-x: auto; scrollbar-width: none; flex: 1; min-width: 0; }
-  .links::-webkit-scrollbar { display: none; }
-  .links a { font-size: 14px; color: var(--muted); text-decoration: none; padding: 8px 11px; border-radius: 999px; white-space: nowrap; }
-  .links a:hover, .links a.on { color: var(--text); background: rgba(255,255,255,.07); }
-  .btn { display: inline-flex; align-items: center; gap: 8px; background: var(--accent); color: var(--on-accent); text-decoration: none; font-weight: 700; font-size: 15px; padding: 11px 20px; border-radius: 999px; border: 0; box-shadow: 0 0 0 0 rgba(var(--accent-rgb), .5); transition: box-shadow .25s, transform .2s, filter .2s; }
-  .btn:hover { box-shadow: 0 8px 34px rgba(var(--accent-rgb), .45); transform: translateY(-1px); }
-  .btn.ghost { background: transparent; color: var(--text); border: 1px solid var(--line); }
-  .btn.ghost:hover { border-color: var(--accent); box-shadow: none; }
-  .btn.off { background: rgba(255,255,255,.08); color: var(--muted); pointer-events: none; }
-  .nav .btn { padding: 9px 18px; font-size: 14px; }
-  @media (max-width: 760px) { .links { display: none; } .nav { justify-content: space-between; } }
-
-  /* Hero */
-  .hero { padding: 150px 0 60px; min-height: 100vh; display: flex; align-items: center; }
-  .hero .wrap { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, .95fr); gap: 30px; align-items: center; }
-  @media (max-width: 980px) { .hero .wrap { grid-template-columns: 1fr; } .hero { padding-top: 120px; } }
-  .pill { display: inline-flex; align-items: center; gap: 10px; font: 12px/1 var(--mono); padding: 8px 14px; border-radius: 999px; background: var(--panel); border: 1px solid var(--line); color: var(--muted); }
-  .pill b { background: var(--accent); color: var(--on-accent); padding: 3px 7px; border-radius: 6px; font-weight: 700; }
-  h1 { font-size: clamp(40px, 5.9vw, 84px); margin: 26px 0 24px; }
-  .cta-row { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 30px; }
-  .facts { display: flex; flex-wrap: wrap; gap: 8px 22px; margin-top: 34px; font: 12px var(--mono); color: var(--muted); letter-spacing: .04em; text-transform: uppercase; }
-  .facts span::before { content: "+ "; color: var(--accent); }
-
-  /* Hero 3D scene */
-  .scene { position: relative; perspective: 1400px; perspective-origin: 50% 35%; height: clamp(320px, 44vw, 480px); --w: min(88vw, 500px); --h: calc(var(--w) * .68); }
-  .sway { position: absolute; inset: 0; transform-style: preserve-3d; animation: sway 9s ease-in-out infinite alternate; }
-  @keyframes sway { from { transform: rotateX(2deg) rotateY(-5deg) translateY(0); } to { transform: rotateX(-1deg) rotateY(5deg) translateY(-12px); } }
-  .stack { position: absolute; left: 50%; top: 50%; width: var(--w); height: var(--h); margin: calc(var(--h) / -2) 0 0 calc(var(--w) / -2); transform-style: preserve-3d; transform: rotateX(calc(10deg + var(--py, 0) * -8deg)) rotateY(calc(-22deg + var(--px, 0) * 14deg)); transition: transform .25s ease-out; }
-  .slab { position: absolute; inset: 0; border-radius: 24px; border: 1px solid rgba(var(--accent-rgb), .30); background: linear-gradient(150deg, rgba(var(--accent-rgb), .17), rgba(255,255,255,.02)); transform: translate3d(calc(var(--tx, 0px) * var(--k, 1)), calc(var(--ty, 0px) * var(--k, 1)), var(--tz, 0px)); }
-  .slab.front { background: #15120f; border-color: rgba(255,255,255,.16); box-shadow: 0 40px 90px rgba(0,0,0,.65), 0 0 70px rgba(var(--accent-rgb), .13); overflow: hidden; display: grid; grid-template-columns: 38% 1fr; }
-  .mock-side { background: #1c1915; border-right: 1px solid rgba(255,255,255,.08); padding: 14px 12px; display: flex; flex-direction: column; gap: 9px; font: 11px/1.3 var(--mono); color: #b9b2a4; }
-  .lights { display: flex; gap: 5px; } .lights i { width: 8px; height: 8px; border-radius: 50%; background: #ff5f57; } .lights i:nth-child(2) { background: #febc2e; } .lights i:nth-child(3) { background: #28c840; }
-  .gauge { height: 5px; border-radius: 3px; background: rgba(255,255,255,.1); } .gauge b { display: block; height: 100%; width: 22%; border-radius: 3px; background: var(--accent); }
-  .find { border-radius: 8px; background: rgba(255,255,255,.07); padding: 7px 9px; color: #8d877b; }
-  .row { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 7px; color: #8d877b; } .row.on { background: rgba(255,255,255,.08); color: #f4f0e8; }
-  .row u { width: 8px; height: 8px; border-radius: 50%; border: 1.5px solid #8d877b; text-decoration: none; flex: none; } .row.aw u { background: var(--accent); border-color: var(--accent); }
-  .mock-page { padding: 22px; display: flex; flex-direction: column; gap: 11px; background: #f2eee6; }
-  .mock-page i { display: block; height: 9px; border-radius: 5px; background: #ddd6c8; } .mock-page i.t { height: 16px; width: 46%; background: #2b2620; }
-  .mock-page .blk { display: flex; gap: 10px; margin-top: 8px; } .mock-page .blk i { height: 70px; border-radius: 10px; flex: 1; }
-  .chip { position: absolute; left: 0; top: 0; transform: translate3d(calc(var(--tx) * var(--k, 1)), calc(var(--ty) * var(--k, 1)), var(--tz)); }
-  .chip span { display: inline-flex; align-items: center; gap: 8px; font: 12px var(--mono); padding: 9px 13px; border-radius: 12px; background: rgba(21,18,15,.92); border: 1px solid rgba(var(--accent-rgb), .4); color: var(--text); white-space: nowrap; animation: floaty 5s ease-in-out infinite; box-shadow: 0 14px 40px rgba(0,0,0,.5); }
-  .chip.c2 span { animation-delay: -1.8s; border-color: var(--line); color: var(--muted); } .chip.c3 span { animation-delay: -3.2s; }
-  .chip u { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 10px var(--accent); text-decoration: none; } .chip.c2 u { background: transparent; border: 1.5px solid var(--muted); box-shadow: none; }
-  @keyframes floaty { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-10px); } }
-
-  @media (max-width: 640px) {
-    .scene { --k: .5; height: 340px; }
-    .stack { transform: rotateX(calc(8deg + var(--py, 0) * -6deg)) rotateY(calc(-12deg + var(--px, 0) * 10deg)); }
-    .chip span { font-size: 11px; padding: 7px 10px; }
-    .pool { perspective: 1500px; } .pt { height: 80px; } .pool-row { transform: rotateX(26deg); gap: 28px 10px; } .pt.aw { transform: translateZ(14px); }
-    .facts { margin-bottom: 8px; }
-  }
-
-  /* Reveal */
-  .js .rv { opacity: 0; transform: perspective(900px) rotateX(16deg) translateY(44px); transition: opacity .8s cubic-bezier(.2,.7,.2,1) var(--d, 0s), transform .9s cubic-bezier(.2,.7,.2,1) var(--d, 0s); }
-  .js .rv.in { opacity: 1; transform: none; }
-
-  /* Cards and 3D tilt */
-  .grid { display: grid; gap: 16px; margin-top: 40px; }
-  .g2 { grid-template-columns: repeat(auto-fit, minmax(min(460px, 100%), 1fr)); }
-  .g3 { grid-template-columns: repeat(auto-fit, minmax(min(310px, 100%), 1fr)); }
-  .g4 { grid-template-columns: repeat(auto-fit, minmax(min(235px, 100%), 1fr)); }
-  .card { position: relative; background: linear-gradient(160deg, rgba(38,33,27,.86), rgba(20,17,14,.86)); border: 1px solid var(--line); border-radius: 18px; padding: 24px; min-width: 0; }
-  .tilt { transform: perspective(900px) rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg)); transition: transform .18s ease-out, border-color .2s; will-change: transform; }
-  .tilt::after { content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; opacity: var(--go, 0); transition: opacity .2s; background: radial-gradient(300px circle at var(--gx, 50%) var(--gy, 0%), rgba(var(--accent-rgb), .16), transparent 60%); }
-  .tilt:hover { border-color: rgba(var(--accent-rgb), .45); }
-  .js .rv.in.tilt { transition: transform .18s ease-out, border-color .2s, opacity .8s; }
-  .ico { width: 46px; height: 46px; border-radius: 13px; display: grid; place-items: center; color: var(--accent); background: rgba(var(--accent-rgb), .10); border: 1px solid rgba(var(--accent-rgb), .25); margin-bottom: 16px; }
-  .card p { color: var(--muted); font-size: 15.5px; }
-  .tag { display: inline-block; font: 11px/1 var(--mono); letter-spacing: .06em; text-transform: uppercase; color: var(--accent); border: 1px solid rgba(var(--accent-rgb), .35); padding: 5px 8px; border-radius: 7px; margin: 12px 6px 0 0; }
-  .stat b { display: block; font: 900 clamp(40px, 5vw, 62px)/1 var(--display); color: var(--accent); text-shadow: 0 0 34px rgba(var(--accent-rgb), .3); letter-spacing: -.02em; }
-  .stat span { display: block; margin-top: 10px; color: var(--muted); font-size: 15px; }
-  .stat em { font-style: normal; color: var(--text); font-weight: 600; }
-
-  /* How it works */
-  .steps { position: relative; display: grid; gap: 18px; padding-left: 62px; margin-top: 44px; max-width: 780px; --fill: 1; }
-  .js .steps { --fill: 0; }
-  .steps::before, .steps::after { content: ""; position: absolute; left: 19px; top: 8px; bottom: 8px; width: 2px; background: rgba(255,255,255,.10); }
-  .steps::after { background: linear-gradient(var(--accent), var(--accent-2)); transform-origin: top; transform: scaleY(var(--fill)); box-shadow: 0 0 16px rgba(var(--accent-rgb), .6); }
-  .step { position: relative; }
-  .step .num { position: absolute; left: -62px; top: 22px; width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; font: 12px var(--mono); background: var(--bg); border: 1px solid var(--line); color: var(--muted); z-index: 1; transition: all .4s; }
-  .step.on .num, .steps:not(.live) .num { border-color: var(--accent); color: var(--accent); box-shadow: 0 0 0 6px rgba(var(--accent-rgb), .12); }
-  .pool { perspective: 1000px; margin-top: 54px; }
-  .pool-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(70px, 1fr)); gap: 12px; transform: rotateX(38deg); transform-style: preserve-3d; max-width: 820px; }
-  .pt { height: 92px; border-radius: 14px; padding: 12px; font: 12px/1.3 var(--mono); color: var(--muted); background: rgba(255,255,255,.04); border: 1px solid var(--line); display: flex; flex-direction: column; justify-content: space-between; }
-  .pt.aw { transform: translateZ(46px); color: var(--text); background: linear-gradient(160deg, rgba(var(--accent-rgb), .22), rgba(var(--accent-rgb), .05)); border-color: rgba(var(--accent-rgb), .55); box-shadow: 0 26px 40px rgba(0,0,0,.5), 0 0 30px rgba(var(--accent-rgb), .22); }
-  .pt small { font-size: 11px; opacity: .8; }
-  .cap { margin-top: 22px; font: 12px var(--mono); color: var(--muted); letter-spacing: .04em; }
-
-  /* Platform cards, tables */
-  dl { display: grid; grid-template-columns: 7.2em 1fr; gap: 10px 14px; margin-top: 16px; font-size: 14.5px; }
-  dt { color: var(--accent); font: 11px/1.9 var(--mono); text-transform: uppercase; letter-spacing: .08em; } dd { color: var(--muted); margin: 0; min-width: 0; overflow-wrap: anywhere; }
-  .plat h3 { display: flex; align-items: center; gap: 12px; font-size: 24px; }
-  .plat h3 .ic { width: 30px; height: 30px; color: var(--accent); }
-  .tablewrap { overflow-x: auto; margin-top: 34px; border: 1px solid var(--line); border-radius: 16px; background: var(--panel); }
-  table { border-collapse: collapse; width: 100%; min-width: 560px; font-size: 15px; }
-  th, td { text-align: left; padding: 13px 18px; border-bottom: 1px solid var(--line); } tr:last-child td { border-bottom: 0; }
-  th { font: 11px var(--mono); text-transform: uppercase; letter-spacing: .09em; color: var(--accent); background: rgba(255,255,255,.03); } td:first-child { color: var(--text); font-weight: 600; } td { color: var(--muted); }
-  .note { margin-top: 18px; color: var(--muted); font-size: 15px; max-width: 52em; }
-
-  /* Roadmap, changelog */
-  .status { float: right; font: 11px/1 var(--mono); letter-spacing: .06em; text-transform: uppercase; color: var(--muted); border: 1px dashed var(--line); padding: 5px 8px; border-radius: 7px; }
-  .rel { position: relative; padding-left: 28px; margin-top: 26px; max-width: 800px; }
-  .rel::before { content: ""; position: absolute; left: 4px; top: 8px; width: 11px; height: 11px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 14px var(--accent); }
-  .rel::after { content: ""; position: absolute; left: 9px; top: 26px; bottom: -28px; width: 1px; background: var(--line); }
-  .rel:last-child::after { display: none; }
-  .rel h3 { display: flex; flex-wrap: wrap; align-items: baseline; gap: 12px; } .rel time { font: 12px var(--mono); color: var(--muted); font-weight: 400; }
-  .rel ul { margin: 8px 0 0 18px; color: var(--muted); font-size: 15px; } .rel li { margin-top: 4px; } .rel p { color: var(--muted); font-size: 15px; margin-top: 8px; }
-
-  /* Downloads */
-  .dl { position: relative; display: flex; flex-direction: column; gap: 12px; }
-  .plat { cursor: pointer; }
-  .golink { display: inline-flex; align-items: center; gap: 8px; margin-top: 20px; color: var(--accent); font-weight: 700; font-size: 15px; text-decoration: none; }
-  .golink .ic { width: 18px; height: 18px; transition: transform .2s; } .golink:hover .ic { transform: translateY(3px); }
-  .dl:target, .dl.flash { border-color: var(--accent); animation: flash 1.7s ease-out; }
-  @keyframes flash { 0% { box-shadow: 0 0 0 0 rgba(var(--accent-rgb), .7); } 35% { box-shadow: 0 0 0 12px rgba(var(--accent-rgb), .22), 0 0 70px rgba(var(--accent-rgb), .5); } 100% { box-shadow: 0 0 0 0 rgba(var(--accent-rgb), 0); } }
-  .dl.yours { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent), 0 0 60px rgba(var(--accent-rgb), .15); }
-  .dl.yours::before { content: "Your device"; position: absolute; top: -11px; right: 18px; font: 11px/1 var(--mono); text-transform: uppercase; letter-spacing: .08em; background: var(--accent); color: var(--on-accent); padding: 5px 9px; border-radius: 7px; }
-  .dl h3 { display: flex; align-items: center; gap: 12px; font-size: 24px; margin: 0; } .dl h3 .ic { width: 30px; height: 30px; color: var(--accent); }
-  .dl .req { color: var(--muted); font-size: 14.5px; margin-top: -6px; }
-  .dl .row2 { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
-  .dl .meta { color: var(--muted); font-size: 14px; }
-  .hash { font: 12px/1.45 var(--mono); color: var(--muted); overflow-wrap: anywhere; }
-  details { border-top: 1px solid var(--line); padding-top: 12px; }
-  summary { cursor: pointer; font-weight: 600; font-size: 15px; list-style: none; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-  summary::-webkit-details-marker { display: none; }
-  summary::after { content: "+"; font: 400 22px/1 var(--mono); color: var(--accent); transition: transform .25s; }
-  details[open] > summary::after { transform: rotate(45deg); }
-  details > :not(summary) { margin-top: 10px; color: var(--muted); font-size: 15px; }
-  details ol { padding-left: 20px; } details li { margin-top: 6px; }
-  .faq details { padding: 18px 22px; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; }
-  .faq { display: grid; gap: 10px; margin-top: 36px; max-width: 860px; }
-  .faq summary { font-size: 17px; }
-
-  .cta { text-align: center; padding-bottom: 80px; } .cta h2 { margin-left: auto; margin-right: auto; max-width: 11em; } .cta .cta-row { justify-content: center; }
-  footer { border-top: 1px solid var(--line); padding: 34px 0 60px; color: var(--muted); font-size: 14px; }
-  footer .wrap { display: flex; flex-wrap: wrap; gap: 12px 28px; justify-content: space-between; }
-  footer a { text-decoration: none; border-bottom: 1px solid var(--line); }
-
-  @media (prefers-reduced-motion: reduce) {
-    *, *::before, *::after { animation: none !important; transition: none !important; }
-    html { scroll-behavior: auto; }
-    .js .rv { opacity: 1; transform: none; }
-  }
-</style>
+<title>wisp: a small browser that keeps every login apart</title>
+<meta name="description" content="wisp is a small browser for Windows and Android. Every profile has its own cookies, its own proxy and its own device look, and sleeps when you are not using it.">
+<meta name="theme-color" content="#0a1c1e">
+<meta property="og:title" content="Hundreds of logins. None of them meet.">
+<meta property="og:description" content="A small browser for Windows and Android that keeps every login apart.">
+<meta property="og:image" content="https://browser.yashnas.xyz/film/wide-idle.webp">
+<meta property="og:url" content="https://browser.yashnas.xyz/">
+<link rel="icon" href="/static/flame.svg" type="image/svg+xml">
+<link rel="preload" href="/static/fonts/NationalPark-Bold.ttf" as="font" type="font/ttf" crossorigin>
+<link rel="stylesheet" href="/static/site.css">
+<script src="/static/js.js"></script>
 </head>
 <body>
-<svg width="0" height="0" style="position:absolute" aria-hidden="true">
-  <symbol id="i-layers" viewBox="0 0 24 24"><path d="M12 3 3 8l9 5 9-5-9-5Z"/><path d="m3 13 9 5 9-5"/></symbol>
-  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5Z"/></symbol>
-  <symbol id="i-gauge" viewBox="0 0 24 24"><path d="M4 17a8 8 0 1 1 16 0"/><path d="m12 17 4-5"/></symbol>
-  <symbol id="i-pin" viewBox="0 0 24 24"><path d="M9 3h6l-1 6 3 3H7l3-3-1-6Z"/><path d="M12 12v9"/></symbol>
-  <symbol id="i-feather" viewBox="0 0 24 24"><path d="M20 4c-8 0-13 5-13 12v4"/><path d="M20 4c0 8-5 13-12 13"/><path d="M7 20 15 12"/></symbol>
-  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3 5 6v6c0 4.5 3 7.5 7 9 4-1.5 7-4.5 7-9V6l-7-3Z"/></symbol>
-  <symbol id="i-bookmark" viewBox="0 0 24 24"><path d="M7 3h10v18l-5-4-5 4V3Z"/></symbol>
-  <symbol id="i-buoy" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3.5"/><path d="m5.6 5.6 3.9 3.9M14.5 14.5l3.9 3.9M18.4 5.6l-3.9 3.9M9.5 14.5l-3.9 3.9"/></symbol>
-  <symbol id="i-key" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="4"/><path d="M9 8v8M15 8v8M8 9h8M8 15h8"/></symbol>
-  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></symbol>
-  <symbol id="i-grid" viewBox="0 0 24 24"><rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5"/></symbol>
-  <symbol id="i-laptop" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="11" rx="2"/><path d="M2 19.5h20"/></symbol>
-  <symbol id="i-windows" viewBox="0 0 24 24"><rect x="3.5" y="4" width="8" height="7.5" rx="1"/><rect x="13" y="4" width="7.5" height="7.5" rx="1"/><rect x="3.5" y="13" width="8" height="7" rx="1"/><rect x="13" y="13" width="7.5" height="7" rx="1"/></symbol>
-  <symbol id="i-android" viewBox="0 0 24 24"><path d="M5 16a7 7 0 0 1 14 0v1H5v-1Z"/><path d="m8 8.5-1.6-2.6M16 8.5l1.6-2.6"/><circle cx="9.5" cy="13" r=".6"/><circle cx="14.5" cy="13" r=".6"/><path d="M8 17v3M16 17v3"/></symbol>
-  <symbol id="i-phone" viewBox="0 0 24 24"><rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M11 18.5h2"/></symbol>
-  <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 4v12m0 0-5-5m5 5 5-5M5 20h14"/></symbol>
-</svg>
-
-<div class="bg" aria-hidden="true"></div>
-<div class="fx" aria-hidden="true">
-  <div class="shard k1" data-x="6" data-y="14" data-d=".22" style="--s:96px;--t:22s"><i></i></div>
-  <div class="shard k2" data-x="88" data-y="46" data-d=".34" style="--s:64px;--t:16s"><i></i></div>
-  <div class="shard k3" data-x="22" data-y="64" data-d=".14" style="--s:120px;--t:28s"><i></i></div>
-  <div class="shard k1" data-x="72" data-y="88" data-d=".28" style="--s:58px;--t:19s"><i></i></div>
-  <div class="shard k2" data-x="46" data-y="30" data-d=".1" style="--s:140px;--t:34s"><i></i></div>
-  <div class="shard k3" data-x="94" data-y="10" data-d=".18" style="--s:80px;--t:24s"><i></i></div>
-  <div class="shard k2" data-x="12" data-y="92" data-d=".4" style="--s:52px;--t:14s"><i></i></div>
-  <div class="beam" id="beam"></div>
-</div>
-
-<div class="bot" aria-hidden="true" id="bot">
-  <div class="bot-inner">
-    <div class="say" id="say">psst. scroll down.</div>
-    <svg viewBox="0 0 120 150" role="presentation">
-      <defs>
-        <linearGradient id="metal" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#46403a"/><stop offset="1" stop-color="#1d1a17"/></linearGradient>
-        <radialGradient id="eyeglow" cx=".5" cy=".5" r=".5"><stop offset="0" stop-color="#fff2cf"/><stop offset=".45" stop-color="#ffb02e"/><stop offset="1" stop-color="#ff6a3d"/></radialGradient>
-        <linearGradient id="fire" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffd27a"/><stop offset="1" stop-color="#ff6a3d" stop-opacity="0"/></linearGradient>
-      </defs>
-      <path class="flame" d="M52 124c0 10 4 22 8 26 4-4 8-16 8-26Z" fill="url(#fire)"/>
-      <rect x="34" y="92" width="52" height="34" rx="14" fill="url(#metal)" stroke="rgba(255,255,255,.2)"/>
-      <circle cx="60" cy="109" r="5" fill="url(#eyeglow)"/>
-      <rect x="22" y="98" width="10" height="20" rx="5" fill="#2a2622" stroke="rgba(255,255,255,.16)"/>
-      <rect x="88" y="98" width="10" height="20" rx="5" fill="#2a2622" stroke="rgba(255,255,255,.16)"/>
-      <path d="M60 24V10" stroke="#8a8174" stroke-width="3" stroke-linecap="round"/>
-      <circle cx="60" cy="7" r="5" fill="url(#eyeglow)"/>
-      <rect x="10" y="44" width="10" height="24" rx="5" fill="#2a2622" stroke="rgba(255,255,255,.16)"/>
-      <rect x="100" y="44" width="10" height="24" rx="5" fill="#2a2622" stroke="rgba(255,255,255,.16)"/>
-      <rect x="18" y="24" width="84" height="68" rx="24" fill="url(#metal)" stroke="rgba(255,255,255,.22)"/>
-      <rect x="28" y="36" width="64" height="40" rx="16" fill="#0a0908" stroke="rgba(255,176,46,.55)"/>
-      <g class="eye" id="eye"><g class="blink"><rect x="40" y="46" width="40" height="14" rx="7" fill="url(#eyeglow)"/><rect x="44" y="48" width="14" height="4" rx="2" fill="#fff" opacity=".6"/></g></g>
-      <path d="M44 68q16 7 32 0" stroke="rgba(255,176,46,.5)" stroke-width="2" fill="none" stroke-linecap="round"/>
-    </svg>
-  </div>
-</div>
-
-<div class="cur-ring" id="cring" aria-hidden="true"></div><div class="cur-dot" id="cdot" aria-hidden="true"></div>
-
-<header class="nav">
-  <a class="brand" href="#top"><i></i>wisp</a>
-  <nav class="links" aria-label="Sections">
-    <a href="#about">About</a><a href="#how">How it works</a><a href="#features">Features</a><a href="#platforms">Platforms</a><a href="#shortcuts">Shortcuts</a><a href="#privacy">Privacy</a><a href="#roadmap">Roadmap</a><a href="#faq">FAQ</a>
-  </nav>
-  <a class="btn" href="#download">Download</a>
+<a class="skip" href="#download">Skip to download</a>
+<header class="bar">
+  <a class="brand" href="#top"><svg viewBox="0 0 18 26" aria-hidden="true"><path d="M9 0c1 6 8 9 8 16.500A8 8.500 0 0 1 9 26a8 8.500 0 0 1-8-9.500C1 9 8 6 9 0Z" fill="#ffb347"/><path d="M9 12c.5 3 4 4.500 4 8a4 4.400 0 0 1-8 0c0-3.500 3.500-5 4-8Z" fill="#fff6e2"/></svg>wisp</a>
+  <nav aria-label="Page"><a href="#functions">Functions</a><a href="#limits">Limits</a><a href="#changes">Changes</a><a href="#questions">Questions</a><a class="go" href="#download">Download</a></nav>
 </header>
 
-<main id="top">
-  <section class="hero" data-say="psst. scroll down.">
-    <div class="wrap">
-      <div>
-        <span class="pill"><b>NEW</b> v{{VERSION}} &middot; Mac, Windows, Android, iPhone</span>
-        <h1>A profile<br>for every<br><em>login.</em></h1>
-        <p class="lead">wisp keeps each profile's cookies, logins and storage completely apart, and puts the ones you are not using to sleep so they cost no memory. One small browser, as many identities as you need.</p>
-        <div class="cta-row"><a class="btn" href="#download"><svg class="ic" aria-hidden="true"><use href="#i-down"/></svg>Download wisp</a><a class="btn ghost" href="#how">See how it works</a></div>
-        <div class="facts"><span>About 1 MB to download</span><span>No accounts</span><span>No cloud sync</span><span>Native on every platform</span></div>
+<div class="film" id="film">
+  <div class="screen" aria-hidden="true">
+    <picture><source media="(max-aspect-ratio: 4/5)" srcset="/film/tall-idle.webp"><img src="/film/wide-idle.webp" alt="" fetchpriority="high"></picture>
+    <canvas id="frame"></canvas>
+  </div>
+  <nav class="posts" aria-label="Scenes">
+    <a href="#top" style="--c:#ffb347"><span class="sr">Start</span><i></i></a>
+    <a href="#scene-1" style="--c:#ffd27a"><span class="sr">Profiles</span><i></i></a>
+    <a href="#scene-2" style="--c:#7df0a4"><span class="sr">Device look</span><i></i></a>
+    <a href="#scene-3" style="--c:#ffb347"><span class="sr">Proxy</span><i></i></a>
+    <a href="#scene-4" style="--c:#8cc8ff"><span class="sr">Memory</span><i></i></a>
+    <a href="#scene-5" style="--c:#ff8d6b"><span class="sr">Sharing</span><i></i></a>
+    <a href="#scene-6" style="--c:#ffe3c4"><span class="sr">Morning</span><i></i></a>
+  </nav>
+  <main class="shots" id="top">
+    <section class="shot hero" id="scene-idle"><div class="hold"><div class="cap" data-at="0 .62">
+      <h1>Hundreds of logins. None of them meet.</h1>
+      <p>wisp is a small browser for Windows and Android. Every profile has its own cookies, its own proxy and its own device look, and sleeps when you are not using it.</p>
+      <div class="cta" data-first>
+        <a class="btn" data-for="windows" href="#download">Download for Windows<small>{{WINDOWS_META}}</small></a>
+        <a class="btn quiet" data-for="android" href="#download">Download for Android<small>{{ANDROID_META}}</small></a>
       </div>
-      <div class="scene" aria-hidden="true" id="scene">
-        <div class="sway"><div class="stack" id="stack">
-          <div class="slab" style="--tx:84px;--ty:80px;--tz:-150px;opacity:.45"></div>
-          <div class="slab" style="--tx:56px;--ty:54px;--tz:-100px;opacity:.65"></div>
-          <div class="slab" style="--tx:28px;--ty:27px;--tz:-50px;opacity:.85"></div>
-          <div class="slab front">
-            <div class="mock-side">
-              <div class="lights"><i></i><i></i><i></i></div>
-              <div>3 awake</div><div class="gauge"><b></b></div>
-              <div class="find">Find or create profile</div>
-              <div class="row on aw"><u></u>work</div><div class="row aw"><u></u>shop</div><div class="row aw"><u></u>mail</div><div class="row"><u></u>bank</div><div class="row"><u></u>news</div>
-            </div>
-            <div class="mock-page"><i class="t"></i><i style="width:84%"></i><i style="width:72%"></i><div class="blk"><i></i><i></i></div><i style="width:58%"></i></div>
-          </div>
-          <div class="chip c1" style="--tx:-34px;--ty:24px;--tz:130px"><span><u></u>work &middot; awake</span></div>
-          <div class="chip c2" style="--tx:300px;--ty:-18px;--tz:150px"><span><u></u>bank &middot; asleep</span></div>
-          <div class="chip c3" style="--tx:250px;--ty:330px;--tz:110px"><span><u></u>0 MB asleep</span></div>
-        </div></div>
+    </div></div></section>
+
+    <section class="shot" id="scene-1"><div class="hold"><div class="cap" data-at=".1 .86">
+      <h2>Every light is a profile</h2>
+      <p>Type a name and you have one. Its cookies, sign-ins and site data stay inside it, so ten accounts on the same site are ten different people.</p>
+      <p>Work, personal, each client, each shop: one profile each, in one small window.</p>
+    </div></div></section>
+
+    <section class="shot" id="scene-2"><div class="hold"><div class="cap" data-at=".08 .86">
+      <h2>Each one looks like a different device</h2>
+      <p>A profile reports its own processor, memory and screen, and draws pictures, 3D and sound in its own slightly different way. It is the same each time you open it, and unlike every other profile.</p>
+      <p class="small">It cannot hide your internet address. The proxy does that.</p>
+    </div></div></section>
+
+    <section class="shot long" id="scene-3"><div class="hold">
+      <div class="cap" data-at=".06 .46">
+        <h2>Its own way out</h2>
+        <p>Give a profile an HTTP or SOCKS5 proxy, with a login if it needs one. Everything its pages load travels through it, downloads too.</p>
       </div>
-    </div>
-  </section>
-
-  <section id="about" data-say="one profile per login.">
-    <div class="wrap">
-      <div class="label">About</div>
-      <h2>A browser for people with <em>many</em> logins.</h2>
-      <p class="lead rv">wisp is built around one idea: a profile for every login, as many as you like, with only the ones in use taking memory. Work, personal, client accounts, shop dashboards, test users: they never see each other.</p>
-      <div class="grid g3">
-        <div class="card rv tilt" style="--d:.05s"><div class="ico"><svg class="ic"><use href="#i-layers"/></svg></div><h3>Every profile is its own browser session</h3><p>Cookies, logins, local storage and cache are kept apart for each profile, using the isolation the system web engine provides. Signing in to the same site as two different people just works.</p></div>
-        <div class="card rv tilt" style="--d:.12s"><div class="ico"><svg class="ic"><use href="#i-feather"/></svg></div><h3>Small because it uses what you already have</h3><p>wisp does not bundle a browser engine. It uses WebKit on Mac and iPhone, Microsoft Edge WebView2 on Windows and Android System WebView on Android, so each download is about 1 MB and pages behave like the browser you already trust on that device.</p></div>
-        <div class="card rv tilt" style="--d:.19s"><div class="ico"><svg class="ic"><use href="#i-moon"/></svg></div><h3>Asleep costs nothing</h3><p>A sleeping profile is just files on disk: its page is unloaded and it uses no memory, but it keeps its logins and wakes on the page it was on. That is what makes hundreds of profiles practical.</p></div>
+      <div class="cap" data-at=".56 .88">
+        <h2>If the proxy fails, the light goes out</h2>
+        <p>Pages stop, and wisp tells you why. It never falls back to your own connection. Only you can turn the proxy off, in the profile's settings.</p>
       </div>
-    </div>
-  </section>
+    </div></section>
 
-  <section id="how" data-say="make one. type a name.">
-    <div class="wrap">
-      <div class="label">How it works</div>
-      <h2>One browser. Every <em>identity.</em></h2>
-      <div class="steps" id="steps">
-        <div class="step rv"><span class="num">01</span><div class="card"><h3>Make a profile</h3><p>Type a name in the box and press Enter. The new profile starts empty: no cookies, no logins, nothing shared with any other profile. Names use letters, digits, dashes and underscores.</p></div></div>
-        <div class="step rv"><span class="num">02</span><div class="card"><h3>Browse as that profile</h3><p>wisp loads it when you open it and remembers the page you were on. A link or script that asks for a new window opens in the same page, so a profile is always exactly one page.</p></div></div>
-        <div class="step rv"><span class="num">03</span><div class="card"><h3>Let wisp manage memory</h3><p>Only a set number of profiles stay awake (30 by default on desktop). Past that limit, or when free memory runs low, the profile you used longest ago goes to sleep. The one on screen and pinned ones are never chosen.</p></div></div>
-        <div class="step rv"><span class="num">04</span><div class="card"><h3>Wake it whenever you like</h3><p>A sleeping profile keeps its logins on disk. Open it and it reloads on the page it was on. If a profile's web engine ever crashes, it is put to sleep with a message instead of leaving a blank page.</p></div></div>
+    <section class="shot long" id="scene-4"><div class="hold"><div class="cap mid" data-at=".14 .86">
+      <h2>Asleep, a profile uses no memory</h2>
+      <p>Past your limit, or when memory runs low, the profile you used longest ago goes to sleep. It keeps its logins on disk and wakes on the page it was on. Pin the ones that must stay awake.</p>
+    </div></div></section>
+
+    <section class="shot long" id="scene-5"><div class="hold">
+      <div class="cap right" data-at=".06 .42">
+        <h2>Hand over a whole profile</h2>
+        <p>Its logins, the page it is on, its proxy. wisp seals a copy on your device and gives you a link. The key is inside the link, so our server only ever holds bytes it cannot read.</p>
       </div>
-      <div class="pool rv" aria-hidden="true">
-        <div class="pool-row">
-          <div class="pt aw">work<small>awake</small></div><div class="pt">bank<small>asleep</small></div><div class="pt aw">shop<small>awake</small></div><div class="pt">news<small>asleep</small></div><div class="pt">client-a<small>asleep</small></div><div class="pt aw">mail<small>awake</small></div><div class="pt">client-b<small>asleep</small></div><div class="pt">test-2<small>asleep</small></div>
-        </div>
+      <div class="cap" data-at=".52 .88">
+        <h2>The link opens once</h2>
+        <p class="warn">Whoever opens it is signed in as you, without your password. wisp says so before it makes a link. Send one only to someone you trust with those accounts.</p>
       </div>
-      <p class="cap">AWAKE PROFILES RUN. ASLEEP PROFILES ARE ONLY FILES ON DISK.</p>
-    </div>
-  </section>
+    </div></section>
 
-  <section id="facts" data-say="sleeping profiles cost 0 MB.">
-    <div class="wrap">
-      <div class="label">The numbers</div>
-      <h2>Built to stay <em>light.</em></h2>
-      <div class="grid g3">
-        <div class="card stat rv tilt"><b data-count="4">4</b><span><em>Platforms.</em> Mac, Windows, Android and iPhone.</span></div>
-        <div class="card stat rv tilt" style="--d:.06s"><b>~1 MB</b><span><em>Download size</em> on every platform (0.8 to 1.2 MB).</span></div>
-        <div class="card stat rv tilt" style="--d:.12s"><b><span data-count="0" style="display:inline;margin:0;color:inherit">0</span> MB</b><span><em>Memory used by a sleeping profile.</em> Its page is unloaded; its logins stay on disk.</span></div>
-        <div class="card stat rv tilt" style="--d:.18s"><b data-count="30">30</b><span><em>Profiles awake at once</em> by default on desktop. Change it, or set no limit and let free memory decide.</span></div>
-        <div class="card stat rv tilt" style="--d:.24s"><b><span data-count="2" style="display:inline;margin:0;color:inherit">2</span> GB</b><span><em>Free memory wisp tries to keep</em> by default on desktop, so your Mac or PC never starts swapping.</span></div>
-        <div class="card stat rv tilt" style="--d:.3s"><b data-count="9">9</b><span><em>Profile shortcuts.</em> Ctrl or Cmd plus 1 to 9 jumps to the awake profile with that number.</span></div>
-      </div>
-    </div>
-  </section>
+    <section class="shot last" id="scene-6"><div class="hold"><div class="cap mid" data-at=".16 1">
+      <h2>That's wisp. Take it with you.</h2>
+      <p>About 1 MB on each system. No account, nothing to set up.</p>
+      <div class="cta" style="justify-content:center"><a class="btn dark" href="#download">Download</a></div>
+    </div></div></section>
+  </main>
+</div>
 
-  <section id="features" data-say="lots in about 1 MB.">
-    <div class="wrap">
-      <div class="label">Features</div>
-      <h2>Everything a profile <em>needs.</em></h2>
-      <div class="grid g3">
-        <div class="card rv tilt"><div class="ico"><svg class="ic"><use href="#i-layers"/></svg></div><h3>Separate everything</h3><p>A data store per profile on Mac and iPhone, a WebView2 profile on Windows, an Android WebView profile on Android. Cookies, sign-ins, storage and cache never cross profiles. Deleting a profile removes its site data.</p></div>
-        <div class="card rv tilt" style="--d:.05s"><div class="ico"><svg class="ic"><use href="#i-moon"/></svg></div><h3>Sleep instead of close</h3><p>Least recently used profiles go to sleep on their own and wake on the same page. On Mac, wisp also wakes the profiles that were awake last time, a few at a time, when you reopen it.</p></div>
-        <div class="card rv tilt" style="--d:.1s"><div class="ico"><svg class="ic"><use href="#i-gauge"/></svg></div><h3>Memory-aware</h3><p>wisp reads free memory and sleeps profiles before the system starts swapping. The sidebar shows how many are awake and how much memory they use. On Android the pool follows free RAM.</p></div>
-        <div class="card rv tilt"><div class="ico"><svg class="ic"><use href="#i-pin"/></svg></div><h3>Pin the ones that matter</h3><p>A pinned profile is never put to sleep automatically. Pin the accounts you keep signed in and watching, and let everything else come and go.</p><span class="tag">Desktop</span></div>
-        <div class="card rv tilt" style="--d:.05s"><div class="ico"><svg class="ic"><use href="#i-feather"/></svg></div><h3>Lite mode, per profile</h3><p>Blocks images, video, fonts and other sites' scripts for a profile to save memory and data. Turn it on for the profiles that only need text, such as dashboards and consoles.</p></div>
-        <div class="card rv tilt" style="--d:.1s"><div class="ico"><svg class="ic"><use href="#i-shield"/></svg></div><h3>Ad and tracker blocking</h3><p>A built-in list of ad and tracker hosts is blocked before any request is made, subdomains included, and autoplay is off. Blocked content costs no memory or CPU.</p></div>
-        <div class="card rv tilt"><div class="ico"><svg class="ic"><use href="#i-bookmark"/></svg></div><h3>Reopens where you left</h3><p>wisp saves the page each profile was on. On Mac, quitting with Cmd+Q or closing with Cmd+W saves every profile's page first, so each one comes back exactly where it was.</p></div>
-        <div class="card rv tilt" style="--d:.05s"><div class="ico"><svg class="ic"><use href="#i-buoy"/></svg></div><h3>Crash recovery</h3><p>If a profile's web engine dies, wisp puts that profile to sleep and says so in the sidebar. Tap it to wake it. One bad page never takes the others with it.</p></div>
-        <div class="card rv tilt" style="--d:.1s"><div class="ico"><svg class="ic"><use href="#i-key"/></svg></div><h3>Switch from the keyboard</h3><p>Ctrl+K (Cmd+K on Mac) opens the profile finder with the previous profile already picked, so Ctrl+K then Enter flips between two. Type a few letters, or use the arrow keys, for any other.</p><span class="tag">Desktop</span></div>
-        <div class="card rv tilt"><div class="ico"><svg class="ic"><use href="#i-search"/></svg></div><h3>Find a profile by site</h3><p>The finder matches the profile's name and the site it is on. Create a profile from the same box: type a new name and press Enter. Find in page (Ctrl or Cmd+F) and per-profile zoom are built in.</p><span class="tag">Desktop</span></div>
-        <div class="card rv tilt" style="--d:.05s"><div class="ico"><svg class="ic"><use href="#i-grid"/></svg></div><h3>A picker for 200+ profiles</h3><p>With no profile open, the whole window is a profile picker. Each profile has an avatar, and each awake one shows the site it is on. The list stays fast with thousands of profiles.</p></div>
-        <div class="card rv tilt" style="--d:.1s"><div class="ico"><svg class="ic"><use href="#i-phone"/></svg></div><h3>Made for phones too</h3><p>On Android: a card grid, swipe along the bottom bar to step through profiles, bookmarks for every profile, per-profile history, long-press link actions and downloads. On iPhone: the same profile model in a native app.</p></div>
-      </div>
-    </div>
-  </section>
-
-  <section id="platforms" data-say="four platforms, one idea.">
-    <div class="wrap">
-      <div class="label">Platforms</div>
-      <h2>Native on <em>every</em> device.</h2>
-      <p class="lead rv">Same profile model everywhere, built with each platform's own tools. Here is what is different, and what to expect.</p>
-      <div class="grid g2">
-        <article class="card plat rv tilt" data-go="macos">
-          <h3><svg class="ic"><use href="#i-laptop"/></svg>Mac</h3>
-          <dl><dt>Engine</dt><dd>WebKit, the one in macOS</dd><dt>Needs</dt><dd>macOS 14 or newer. The download is for Apple Silicon.</dd><dt>Profiles at</dt><dd><code>~/Library/Application Support/wisp/profiles</code></dd><dt>Feels like</dt><dd>A Mac app: traffic lights in the sidebar, light or dark following System Settings, a real menu bar, two-finger swipe for back and forward.</dd><dt>Menu bar</dt><dd>Cmd+C, V, X, A, Z work in pages; Cmd+Q and Cmd+W save every profile's page; View and Go menus hold wisp's shortcuts.</dd><dt>Extras</dt><dd>Pinning, lite mode, background media pausing and cache trimming for sleeping profiles.</dd><dt>Signing</dt><dd>Signed ad hoc, not notarized. The first launch needs right-click, Open.</dd></dl>
-          <a class="golink" href="#card-macos">Download for Mac <svg class="ic" aria-hidden="true"><use href="#i-down"/></svg></a>
-        </article>
-        <article class="card plat rv tilt" data-go="windows" style="--d:.06s">
-          <h3><svg class="ic"><use href="#i-windows"/></svg>Windows</h3>
-          <dl><dt>Engine</dt><dd>Microsoft Edge WebView2 (Chromium), included in Windows 10 and 11</dd><dt>Needs</dt><dd>Windows 10 or 11, 64-bit</dd><dt>Profiles at</dt><dd><code>%LOCALAPPDATA%\wisp\profiles</code></dd><dt>Feels like</dt><dd>The Windows 11 look: an avatar for each profile, the site each awake profile is on, a lock for secure pages.</dd><dt>Memory</dt><dd>All profiles share one WebView2 folder, so they also share one browser and GPU process. Each is a separate WebView2 profile inside it. Background profiles ask WebView2 to use less memory.</dd><dt>Signing</dt><dd>The exe is not signed, so SmartScreen asks first: More info, then Run anyway.</dd></dl>
-          <a class="golink" href="#card-windows">Download for Windows <svg class="ic" aria-hidden="true"><use href="#i-down"/></svg></a>
-        </article>
-        <article class="card plat rv tilt" data-go="android">
-          <h3><svg class="ic"><use href="#i-android"/></svg>Android</h3>
-          <dl><dt>Engine</dt><dd>Android System WebView (Chromium). Keep it updated in the Play Store.</dd><dt>Needs</dt><dd>Android 8.0 or newer, and a WebView that can keep profiles apart</dd><dt>Getting around</dt><dd>The numbered square opens the profile grid; swipe along the bottom bar to step through awake profiles; hold the count to jump to the previous one.</dd><dt>Built in</dt><dd>One bookmark list for every profile, a history of the last 200 pages per profile, Downloads, a warning for untrusted certificates, search with DuckDuckGo or Google.</dd><dt>Links</dt><dd>A link from another app waits for you to pick the profile. Long press: open in another profile, copy, share, save image.</dd><dt>Keeper</dt><dd>A notification keeps awake profiles running, with "Sleep all". It holds a wake lock, so many awake profiles cost battery.</dd><dt>Data</dt><dd>Stays on the phone. No Android backup and no cloud: uninstalling wisp or wiping the phone loses your profiles.</dd></dl>
-          <a class="golink" href="#card-android">Download for Android <svg class="ic" aria-hidden="true"><use href="#i-down"/></svg></a>
-        </article>
-        <article class="card plat rv tilt" data-go="ios" style="--d:.06s">
-          <h3><svg class="ic"><use href="#i-phone"/></svg>iPhone</h3>
-          <dl><dt>Engine</dt><dd>WebKit. Apple requires every iPhone browser to use it.</dd><dt>Needs</dt><dd>iOS 17 or newer</dd><dt>Profiles</dt><dd>One WebKit view per profile, each with a data store of its own, so logins never mix. Ad blocking and lite mode use the same rules as desktop.</dd><dt>Install</dt><dd>Sideloaded, with an unsigned IPA installed through your own Apple ID (iloader or SideStore). It is not on the App Store.</dd><dt>iOS limits</dt><dd>Pages in the background run only while one plays audio; the rest pause until you come back. When iOS needs memory it closes pages; those profiles go to sleep and reload when tapped.</dd><dt>Status</dt><dd>Early. The iPhone file is not published on this page yet.</dd></dl>
-          <a class="golink" href="#card-ios">See the iPhone download <svg class="ic" aria-hidden="true"><use href="#i-down"/></svg></a>
-        </article>
-      </div>
-      <div class="tablewrap rv"><table>
-        <thead><tr><th>Platform</th><th>Language</th><th>Web engine</th><th>How profiles are kept apart</th></tr></thead>
-        <tbody>
-          <tr><td>Mac</td><td>Rust (tao, wry)</td><td>WebKit</td><td>One WebKit data store per profile</td></tr>
-          <tr><td>Windows</td><td>Rust (tao, wry)</td><td>WebView2</td><td>One WebView2 profile per profile, in a shared folder</td></tr>
-          <tr><td>Android</td><td>Kotlin</td><td>Android System WebView</td><td>One androidx.webkit profile per profile</td></tr>
-          <tr><td>iPhone</td><td>Swift</td><td>WebKit</td><td>One WebKit data store per profile</td></tr>
-          <tr><td>Linux</td><td>Rust (tao, wry)</td><td>WebKitGTK</td><td>One data folder per profile (source builds only)</td></tr>
-        </tbody></table></div>
-    </div>
-  </section>
-
-  <section id="shortcuts" data-say="try Cmd+K or Ctrl+K.">
-    <div class="wrap">
-      <div class="label">Shortcuts</div>
-      <h2>Keyboard <em>first.</em></h2>
-      <p class="lead rv">These work on desktop from any page, not just from the sidebar. Use Ctrl on Windows and Linux, Cmd on Mac.</p>
-      <div class="tablewrap rv"><table>
-        <thead><tr><th>Action</th><th>Windows and Linux</th><th>Mac</th></tr></thead>
-        <tbody>
-          <tr><td>Switch profile (previous one preselected)</td><td><kbd>Ctrl</kbd> <kbd>K</kbd></td><td><kbd>Cmd</kbd> <kbd>K</kbd></td></tr>
-          <tr><td>Show awake profile 1 to 9</td><td><kbd>Ctrl</kbd> <kbd>1</kbd> to <kbd>9</kbd></td><td><kbd>Cmd</kbd> <kbd>1</kbd> to <kbd>9</kbd></td></tr>
-          <tr><td>Go to the address box</td><td><kbd>Ctrl</kbd> <kbd>L</kbd></td><td><kbd>Cmd</kbd> <kbd>L</kbd></td></tr>
-          <tr><td>Reload</td><td><kbd>Ctrl</kbd> <kbd>R</kbd></td><td><kbd>Cmd</kbd> <kbd>R</kbd></td></tr>
-          <tr><td>Back and forward</td><td><kbd>Alt</kbd> <kbd>&larr;</kbd> <kbd>&rarr;</kbd> or <kbd>Ctrl</kbd> <kbd>[</kbd> <kbd>]</kbd></td><td><kbd>Cmd</kbd> <kbd>[</kbd> <kbd>]</kbd>, or swipe</td></tr>
-          <tr><td>Zoom in, out, actual size</td><td><kbd>Ctrl</kbd> <kbd>+</kbd> <kbd>-</kbd> <kbd>0</kbd></td><td><kbd>Cmd</kbd> <kbd>=</kbd> <kbd>-</kbd> <kbd>0</kbd></td></tr>
-          <tr><td>Find in page</td><td><kbd>Ctrl</kbd> <kbd>F</kbd></td><td><kbd>Cmd</kbd> <kbd>F</kbd></td></tr>
-          <tr><td>Quit or close, saving every profile's page</td><td>Close the window</td><td><kbd>Cmd</kbd> <kbd>Q</kbd> or <kbd>Cmd</kbd> <kbd>W</kbd></td></tr>
-        </tbody></table></div>
-      <p class="note rv">Zoom is remembered per profile. In find in page, Enter goes to the next match, Shift+Enter to the previous one and Escape closes it. On Windows and Linux a site that uses Ctrl+K itself (Slack, Discord, GitHub) keeps it while its page has focus; on Mac the menu shortcuts always win.</p>
-    </div>
-  </section>
-
-  <section id="memory" data-say="i keep an eye on your RAM.">
-    <div class="wrap">
-      <div class="label">Memory</div>
-      <h2>How sleeping <em>works.</em></h2>
-      <div class="grid g3">
-        <div class="card rv tilt"><h3>Awake</h3><p>The page is loaded and running. It uses memory, keeps its scripts going and can play media. Only a limited number of profiles are awake at once.</p></div>
-        <div class="card rv tilt" style="--d:.06s"><h3>Asleep</h3><p>The page is unloaded. The profile's cookies, logins and storage stay on disk, along with the address it was on. It uses no memory.</p></div>
-        <div class="card rv tilt" style="--d:.12s"><h3>Waking</h3><p>Opening a sleeping profile reloads its last page. When wisp restores profiles at start-up, it wakes only a few at a time so your machine stays responsive.</p></div>
-      </div>
-      <div class="tablewrap rv"><table>
-        <thead><tr><th>What decides</th><th>How it works</th></tr></thead>
-        <tbody>
-          <tr><td>The limit</td><td>At most N profiles awake. Default 30 on desktop; set any number, or 0 for no limit.</td></tr>
-          <tr><td>The memory floor</td><td>wisp keeps free memory above a floor (2 GB by default on desktop). When free memory drops under it, profiles go to sleep, least recently used first.</td></tr>
-          <tr><td>Who is protected</td><td>The profile on screen, and any pinned profile, is never put to sleep automatically.</td></tr>
-          <tr><td>Quiet background</td><td>On Mac, a hidden profile pauses its media (calls keep playing), and a sleeping profile's cache is cleared so hundreds of profiles do not fill your disk. Logins stay.</td></tr>
-          <tr><td>On Android</td><td>No fixed limit by default: free RAM decides. A keeper notification keeps awake profiles running and has "Sleep all".</td></tr>
-          <tr><td>On iPhone</td><td>iOS decides when to close pages. Those profiles go to sleep and reload when tapped.</td></tr>
-        </tbody></table></div>
-    </div>
-  </section>
-
-  <section id="privacy" data-say="your data stays on your device.">
-    <div class="wrap">
-      <div class="label">Privacy</div>
-      <h2>Your profiles stay <em>yours.</em></h2>
-      <div class="grid g3">
-        <div class="card rv tilt"><h3>On your device only</h3><p>Profiles, logins and cookies are stored on the machine that made them, and are never uploaded anywhere. They are not in any backup either: moving to a new device means signing in again.</p></div>
-        <div class="card rv tilt" style="--d:.06s"><h3>No accounts, no sync, no analytics</h3><p>wisp has no sign-up, no cloud sync and no analytics or crash-reporting code in any of its apps. There is nobody to log in to but the sites you open.</p></div>
-        <div class="card rv tilt"><span class="status">Built</span><h3>Its own device look</h3><p>Every profile gets its own core count, memory, screen size and canvas, WebGL and audio signature, so two profiles do not look like the same machine to a site. Mac (0.3.1) and Android (0.1.5) have it now; Windows and iPhone are next. It cannot hide your network address, so pair it with a proxy.</p></div>
-        <div class="card rv tilt" style="--d:.12s"><h3>Delete means delete</h3><p>Deleting a profile removes its logins and site data. On Windows, if the engine still holds the files, they are removed at the next start.</p></div>
-      </div>
-      <p class="note rv">On Android the app lists camera and microphone permissions so pages that ask for them, such as video calls, can use them. Android backup is switched off on purpose. This download page is served by Cloudflare and sets no cookies and loads no analytics.</p>
-    </div>
-  </section>
-
-  <section id="roadmap" data-say="more coming.">
-    <div class="wrap">
-      <div class="label">Roadmap</div>
-      <h2>What is <em>next.</em></h2>
-      <p class="lead rv">Each one will ship for every platform that can support it, and where a platform cannot, the page will say so.</p>
-      <div class="grid g2">
-        <div class="card rv tilt"><span class="status">Built</span><h3>Proxy per profile</h3><p>Choose an HTTP or SOCKS5 proxy when you create a profile, with a login if it needs one. On Android you can paste the whole proxy and wisp works out whether it is SOCKS5 or HTTP. Available now on Mac and Android; Windows and iPhone are next.</p></div>
-        <div class="card rv tilt" style="--d:.06s"><span class="status">Planned</span><h3>Custom DNS</h3><p>Pick a DNS-over-HTTPS server per profile. No system lets a web view choose one directly, so wisp would run a tiny local resolver for each profile.</p></div>
-        <div class="card rv tilt"><span class="status">Planned</span><h3>Stronger blocking</h3><p>Community filter lists in the style of EasyList and EasyPrivacy, on top of today's built-in host list. Windows and Android can check every request; Mac and iPhone compile lists into WebKit's own block rules.</p></div>
-        <div class="card rv tilt" style="--d:.06s"><span class="status">Planned</span><h3>Userscripts</h3><p>Run your own JavaScript on the sites you choose, in the style of Greasemonkey and the Via browser. Every platform's web view can inject a script, so this one fits everywhere.</p></div>
-        <div class="card rv tilt"><span class="status">Planned</span><h3>Extensions</h3><p>WebKit's extension support on Mac and iPhone, and WebView2's on Windows. Android's system WebView has no extension support at all, so userscripts are the answer there.</p></div>
-        <div class="card rv tilt" style="--d:.06s"><span class="status">Decided</span><h3>Stay on each system's engine</h3><p>wisp will not bundle Chromium. iPhone must use WebKit, Mac stays on WebKit to keep memory per profile low, and Windows and Android are already Chromium through WebView2 and System WebView.</p></div>
-      </div>
-    </div>
-  </section>
-
-  <section id="changelog" data-say="fresh builds.">
-    <div class="wrap">
-      <div class="label">Changelog</div>
-      <h2>Release <em>notes.</em></h2>
-{{CHANGELOG}}
-    </div>
-  </section>
-
-  <section id="download" data-say="pick yours!">
-    <div class="wrap">
-      <div class="label">Download</div>
-      <h2>Get <em>wisp.</em></h2>
-      <p class="lead rv">Early builds, free to try. Each file is checked against the SHA-256 shown with it.</p>
-      <div class="grid g2">
+<div class="day-body">
+  <div class="wrap">
+    <section id="download" aria-labelledby="h-dl">
+      <h2 id="h-dl">Download wisp</h2>
+      <p>Two apps with the same idea of a profile. Both use the web engine your system already has and keeps up to date, which is why they are so small.</p>
+      <div class="get" data-first>
 {{CARDS}}
       </div>
-      <p class="note rv"><b>These builds are not signed.</b> Your system may warn you the first time you open one; each card says what to click. To check a download, compare its SHA-256 with the line under the button: <code>shasum -a 256 file</code> on Mac and Linux, <code>Get-FileHash file</code> in Windows PowerShell. Every version and hash is also in <a href="/releases.json">releases.json</a>.</p>
-      <div class="tablewrap rv"><table>
-        <thead><tr><th>Platform</th><th>Needs</th><th>Download</th></tr></thead>
-        <tbody>
-          <tr><td>Mac</td><td>macOS 14 or newer, Apple Silicon</td><td>.zip with wisp.app</td></tr>
-          <tr><td>Windows</td><td>Windows 10 or 11, 64-bit; WebView2 runtime (already included)</td><td>.zip with wisp.exe and WebView2Loader.dll</td></tr>
-          <tr><td>Android</td><td>Android 8.0 or newer; an up-to-date System WebView</td><td>.apk, installed over older versions</td></tr>
-          <tr><td>iPhone</td><td>iOS 17 or newer, an Apple ID</td><td>.ipa for iloader or SideStore (not published yet)</td></tr>
-        </tbody></table></div>
-    </div>
-  </section>
+{{OLDER}}
+    </section>
 
-  <section id="faq" class="faq" data-say="ask away.">
-    <div class="wrap">
-      <div class="label">FAQ</div>
-      <h2>Questions, <em>answered.</em></h2>
+    <section id="functions" aria-labelledby="h-fn">
+      <h2 id="h-fn">Everything it does</h2>
+      <p>The complete list, and which app does it.</p>
+      <form class="tools" role="search">
+        <label class="sr" for="find">Search the functions</label>
+        <input type="search" id="find" placeholder="Search: proxy, cookies, keyboard..." autocomplete="off">
+        <fieldset class="seg" style="border:0"><legend class="sr">Show functions of</legend>
+          <label><input class="sr" type="radio" name="on" value="" checked><span>Both</span></label>
+          <label><input class="sr" type="radio" name="on" value="w"><span>Windows</span></label>
+          <label><input class="sr" type="radio" name="on" value="a"><span>Android</span></label>
+        </fieldset>
+        <span class="count" id="count" role="status"></span>
+      </form>
+{{FUNCTIONS}}
+      <p class="none" id="none" hidden>Nothing matches. Try a shorter word, or set the switch to Both.</p>
+    </section>
+
+    <section id="limits" aria-labelledby="h-li">
+      <h2 id="h-li">What it does not do</h2>
+      <p>Better to know before you download.</p>
+      <ul class="limits">
+        <li><b>It does not make you anonymous.</b> Without a proxy, sites see your internet address. The engine is still Chromium, and fonts are your system's own.</li>
+        <li><b>A shared link cannot be taken back once opened.</b> To end it, sign out of all devices on the sites themselves.</li>
+        <li><b>Some sites ask you to sign in again after sharing.</b> Those that tie a login to one device, or keep it in a kind of storage wisp does not copy (IndexedDB).</li>
+        <li><b>No browser extensions yet.</b> Userscripts cover part of what they do.</li>
+        <li><b>No DNS setting yet.</b> Names are looked up by your system, or by the proxy.</li>
+        <li><b>One page per profile.</b> There are no tabs inside a profile: a link that wants a new window opens in the same one.</li>
+        <li><b>No sync and no backup.</b> Lose the device and its profiles are gone.</li>
+        <li><b>The apps are not signed by a store.</b> Windows and Android ask you to confirm the first time. Each download shows its checksum.</li>
+      </ul>
+    </section>
+
+    <section id="changes" aria-labelledby="h-ch">
+      <h2 id="h-ch">What changed</h2>
+{{CHANGELOG}}
+    </section>
+
+    <section id="questions" aria-labelledby="h-q">
+      <h2 id="h-q">Questions</h2>
       <div class="faq">
-        <details class="rv"><summary>What is a profile?</summary><p>A separate browser session: its own cookies, logins, local storage and cache. Two profiles can be signed in to the same site as different people without ever meeting.</p></details>
-        <details class="rv"><summary>What does asleep mean?</summary><p>The profile's page is unloaded, so it uses no memory. Its logins and the address it was on stay on disk, and opening it reloads that page.</p></details>
-        <details class="rv"><summary>How many profiles can I have?</summary><p>As many as you like; the list stays fast with thousands. What is limited is how many are awake at once, which depends on your memory. wisp manages that for you.</p></details>
-        <details class="rv"><summary>Why does my system warn me about the download?</summary><p>The builds are early and not signed or notarized yet, so macOS, Windows and Android each ask for confirmation. The cards above say what to click. You can check the SHA-256 to make sure the file is the one published here.</p></details>
-        <details class="rv"><summary>Where is my data kept?</summary><p>On your device: <code>~/Library/Application Support/wisp</code> on Mac, <code>%LOCALAPPDATA%\wisp</code> on Windows, and wisp's own app storage on Android and iPhone. Nothing is uploaded.</p></details>
-        <details class="rv"><summary>Can I move my profiles to another device?</summary><p>Not yet. Profiles hold logins, so they stay on the device that made them. On a new device you sign in again.</p></details>
-        <details class="rv"><summary>Why does wisp not use Chrome or Chromium everywhere?</summary><p>wisp uses each system's own web engine, which keeps it tiny. iPhone requires WebKit for every browser. Windows (WebView2) and Android (System WebView) are Chromium-based already, and Mac uses WebKit.</p></details>
-        <details class="rv"><summary>Can I use a proxy, a custom DNS or extensions?</summary><p>Each profile also gets its own device look (core count, screen, canvas noise) on Mac and Android today, with Windows and iPhone next; the network address needs a proxy. A proxy per profile works on Mac and Android today (HTTP or SOCKS5, with a login). Windows and iPhone are next. Custom DNS and extensions are planned; see the roadmap above.</p></details>
-        <details class="rv"><summary>Does a sleeping profile still get notifications?</summary><p>No. A sleeping profile is unloaded and cannot receive anything. On Android, awake profiles keep running in the background; on desktop, pin the ones you need.</p></details>
-        <details class="rv"><summary>How do I update?</summary><p>Download the newer file and install it over the old one. Your profiles stay: they live outside the app. On Android, installing over an older version keeps them as long as the new file is signed with the same key.</p></details>
-        <details class="rv"><summary>A site misbehaves on Android. What should I check?</summary><p>Update Android System WebView (or Chrome) in the Play Store first. An old WebView is the most common cause. wisp also tells you if your WebView cannot keep profiles apart.</p></details>
-        <details class="rv"><summary>Is wisp open source?</summary><p>The source is private for now.</p></details>
+        <details><summary>What is a profile?</summary><p>A browser of its own inside wisp: its own cookies, logins, site data, history and, if you want, its own proxy. Two profiles can be signed in to the same site as different people.</p></details>
+        <details><summary>How many can I have?</summary><p>As many as you like. What counts is how many are awake at once, and wisp keeps that within the memory you have.</p></details>
+        <details><summary>Can the server read a profile I share?</summary><p>No. It is encrypted on your device, and the key is the part of the link after the #, which browsers never send to a server. Anyone who has the whole link can open it, so treat it like a password.</p></details>
+        <details><summary>My proxy says it is down, but it works elsewhere. Why?</summary><p>Open the profile's proxy settings and press Test: the answer says what went wrong. The usual reasons are the wrong type (HTTP instead of SOCKS5), an expired login, or a proxy that only accepts addresses you have registered with its seller.</p></details>
+        <details><summary>Why does Windows or Android warn me?</summary><p>The apps come from this page and not from a store, and the Windows file has no paid signature. The install steps under each download say what to click.</p></details>
+        <details><summary>Does an update keep my profiles?</summary><p>Yes. On Windows, replace the old folder. On Android, install over the old app; do not uninstall first, since that deletes the profiles.</p></details>
+        <details><summary>What about Mac and iPhone?</summary><p>Work on those has stopped. The last Mac version is still here to download, and there is no iPhone app.</p></details>
       </div>
-    </div>
-  </section>
-
-  <section class="cta" data-say="see you inside.">
-    <div class="wrap">
-      <h2 class="rv">Ready for a profile <em>per login?</em></h2>
-      <div class="cta-row rv"><a class="btn" href="#download"><svg class="ic" aria-hidden="true"><use href="#i-down"/></svg>Download wisp</a><a class="btn ghost" href="#how">How it works</a></div>
-    </div>
-  </section>
-</main>
-
-<footer>
-  <div class="wrap"><span>wisp. Early builds, v{{VERSION}}. {{BUILT}}</span><span><a href="#download">Download</a> &nbsp; <a href="#faq">FAQ</a> &nbsp; <a href="/releases.json">releases.json</a></span></div>
-</footer>
-
-<script>
-(function () {
-  var root = document.documentElement;
-  root.classList.add('js');
-  var reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
-  var fine = matchMedia('(hover: hover) and (pointer: fine)').matches;
-  var $ = function (s, c) { return (c || document).querySelector(s); };
-  var $$ = function (s, c) { return Array.prototype.slice.call((c || document).querySelectorAll(s)); };
-  var clamp = function (v, a, b) { return Math.min(b, Math.max(a, v)); };
-
-  // The visitor's own platform first in the download list.
-  var ua = navigator.userAgent || '', pf = navigator.platform || '';
-  var mine = /iPhone|iPad|iPod/.test(ua) ? 'ios' : /Android/.test(ua) ? 'android' : /Win/.test(pf) ? 'windows' : /Mac/.test(pf) ? 'macos' : '';
-  var mycard = mine && document.getElementById('card-' + mine);
-  if (mycard) { mycard.classList.add('yours'); mycard.parentNode.insertBefore(mycard, mycard.parentNode.firstChild); }
-
-  // Reveal on scroll, and count-up numbers.
-  var seen = new IntersectionObserver(function (es) {
-    es.forEach(function (e) {
-      if (!e.isIntersecting) return;
-      e.target.classList.add('in'); seen.unobserve(e.target);
-      $$('[data-count]', e.target).concat(e.target.hasAttribute('data-count') ? [e.target] : []).forEach(count);
-    });
-  }, { threshold: 0.14 });
-  $$('.rv').forEach(function (el) { if (reduce) el.classList.add('in'); else seen.observe(el); });
-  function count(el) {
-    var to = +el.getAttribute('data-count'); if (reduce || !to) { el.textContent = to; return; }
-    var t0 = performance.now();
-    (function tick(t) { var k = clamp((t - t0) / 1100, 0, 1); el.textContent = Math.round(to * (1 - Math.pow(1 - k, 3))); if (k < 1) requestAnimationFrame(tick); })(t0);
-  }
-
-  // Card tilt toward the pointer.
-  if (fine && !reduce) {
-    $$('.tilt').forEach(function (c) {
-      c.addEventListener('pointermove', function (e) {
-        var r = c.getBoundingClientRect(), x = (e.clientX - r.left) / r.width, y = (e.clientY - r.top) / r.height;
-        c.style.setProperty('--ry', ((x - .5) * 12).toFixed(2) + 'deg'); c.style.setProperty('--rx', ((.5 - y) * 10).toFixed(2) + 'deg');
-        c.style.setProperty('--gx', (x * 100).toFixed(1) + '%'); c.style.setProperty('--gy', (y * 100).toFixed(1) + '%'); c.style.setProperty('--go', 1);
-      });
-      c.addEventListener('pointerleave', function () { c.style.setProperty('--rx', '0deg'); c.style.setProperty('--ry', '0deg'); c.style.setProperty('--go', 0); });
-    });
-  }
-
-  // Hero scene follows the pointer.
-  var stack = $('#stack'), mx = 0, my = 0;
-  if (fine && !reduce && stack) addEventListener('pointermove', function (e) {
-    stack.style.setProperty('--px', ((e.clientX / innerWidth - .5) * 2).toFixed(3)); stack.style.setProperty('--py', ((e.clientY / innerHeight - .5) * 2).toFixed(3));
-  }, { passive: true });
-
-  // Floating shards drift at their own depth as you scroll.
-  var shards = $$('.shard').map(function (s) { return { el: s, x: +s.dataset.x, y: +s.dataset.y, d: +s.dataset.d }; });
-
-  // The robot hops to whatever you are reading and shines its light on it. It hangs from its
-  // antenna like a pendulum on springs: it overshoots, sways, and flutters when you scroll fast.
-  var bot = $('#bot'), eye = $('#eye'), beam = $('#beam'), say = $('#say');
-  var SEL = '.card, .tablewrap, .rel, .faq details, .scene, .pool';
-  var small = function () { return innerWidth < 820; };
-  var px = innerWidth * .5, py = innerHeight * .5;
-  var rx = innerWidth - 110, ry = 110, rvx = 0, rvy = 0, rot = 0, rotv = 0;
-  var tx = rx, ty = ry, aimX = innerWidth * .4, aimY = innerHeight * .5, aimA = 0, aimv = 0, bw = 600, bh = 300;
-  var cur = null, running = false, lastT = 0, nextPick = 0, svel = 0, lastY = scrollY, t0 = performance.now();
-
-  function pickTarget() {
-    var vh = innerHeight, cx = innerWidth * .5, cy = vh * .46, best = null, bd = 1e9, els = document.querySelectorAll(SEL);
-    for (var i = 0; i < els.length; i++) {
-      var r = els[i].getBoundingClientRect();
-      if (r.bottom < 90 || r.top > vh - 40 || r.height < 24) continue;
-      var ox = clamp(cx, r.left, r.right), oy = clamp(cy, r.top, r.bottom);
-      var d = Math.hypot(cx - ox, (cy - oy) * 1.4) + (r.height > vh ? 80 : 0);
-      if (els[i] === cur) d -= 70;
-      if (d < bd) { bd = d; best = els[i]; }
-    }
-    return best;
-  }
-  function place(el) {
-    var r = el.getBoundingClientRect(), vw = innerWidth, vh = innerHeight, w = small() ? 64 : 92;
-    var wrapR = vw / 2 + Math.min(1120, vw) / 2 - 22, gutter = Math.min(vw - 52, wrapR + 62);
-    var x = (el.closest('.grid, .tablewrap, .faq') || r.right > wrapR - 220) ? gutter : Math.min(r.right + 84, gutter);
-    var y = clamp(r.top + Math.min(r.height * .3, 90), 100, vh - 170);
-    if (small()) { x = vw - 44; y = vh - 150; }
-    tx = x - w / 2; ty = y - 30;
-    aimX = clamp(r.left + r.width * .5, 10, vw - 10); aimY = clamp(r.top + Math.min(r.height * .4, 170), 90, vh - 20);
-  }
-  function tick(now) {
-    running = false;
-    if (document.hidden) { lastT = 0; return; }
-    var dt = lastT ? Math.min(.034, (now - lastT) / 1000) : .016; lastT = now;
-    var y = scrollY; svel += ((y - lastY) / dt - svel) * Math.min(1, dt * 7); lastY = y;
-    if (now >= nextPick || !cur) { var t = pickTarget(); if (t) cur = t; nextPick = now + 140; }
-    if (cur) place(cur);
-    var s = (now - t0) / 1000, sv = clamp(svel, -3000, 3000), fast = clamp(Math.abs(sv) / 500, 0, 1);
-    // Where it wants to be: its spot, a slow drift, a flutter that grows with scroll speed, and a pull back against the scroll.
-    var gx = tx, gy = ty;
-    if (!reduce) {
-      gx += Math.sin(s * .9) * 9 + Math.sin(s * 1.9) * 4 + Math.sin(s * 7) * 16 * fast;
-      gy += Math.sin(s * 1.2) * 8 + Math.sin(s * 2.3) * 3 - sv * .035 + Math.cos(s * 6) * 8 * fast;
-      gy = clamp(gy, 44, innerHeight - 112);
-      rvx += (74 * (gx - rx) - 8.2 * rvx) * dt; rvy += (74 * (gy - ry) - 8.2 * rvy) * dt;
-      rx += rvx * dt; ry += rvy * dt;
-      var want = clamp(-rvx * .04 + sv * .0045 + Math.sin(s * 5.3) * 9 * fast, -26, 26);
-      rotv += (95 * (want - rot) - 6.5 * rotv) * dt; rot += rotv * dt;
-    } else { rx = gx; ry = gy; rot = 0; }
-    bot.style.transform = 'translate3d(' + rx.toFixed(1) + 'px,' + ry.toFixed(1) + 'px,0) rotate(' + rot.toFixed(2) + 'deg)';
-    // The light comes out of the visor, which swings with the robot; it trails behind with a spring of its own.
-    var sc = small() ? 64 / 92 : 1, rad = rot * Math.PI / 180;
-    var ex = rx + 46 * sc - 32 * sc * Math.sin(rad), ey = ry + 9 * sc + 32 * sc * Math.cos(rad);
-    var dx = aimX - ex, dy = aimY - ey, len = Math.hypot(dx, dy), wantA = Math.atan2(-dy, -dx) * 180 / Math.PI;
-    var delta = ((wantA - aimA + 540) % 360) - 180;
-    if (!reduce) { aimv += (55 * delta - 7 * aimv) * dt; aimA += aimv * dt; } else { aimA += delta; }
-    bw += (clamp(len * 1.06, 180, 980) - bw) * Math.min(1, dt * 6); bh += (clamp(len * .62, 150, 520) - bh) * Math.min(1, dt * 6);
-    beam.style.width = bw.toFixed(0) + 'px'; beam.style.height = bh.toFixed(0) + 'px';
-    beam.style.transform = 'translate(' + (ex - bw).toFixed(1) + 'px,' + (ey - bh / 2).toFixed(1) + 'px) rotate(' + aimA.toFixed(2) + 'deg)';
-    eye.style.transform = 'translate(' + (clamp((px - ex) / 180, -1, 1) * 3).toFixed(1) + 'px,' + (clamp((py - ey) / 180, -1, 1) * 2).toFixed(1) + 'px)';
-    // Keep going while it moves, and always when it floats (it never sits still); reduced motion stops once it has arrived.
-    if (!reduce || Math.abs(aimA - wantA) > .2) { running = true; requestAnimationFrame(tick); }
-  }
-  function kick() { if (!running) { running = true; requestAnimationFrame(tick); } }
-  addEventListener('scroll', kick, { passive: true }); addEventListener('resize', kick);
-  addEventListener('pointermove', function (e) { px = e.clientX; py = e.clientY; kick(); }, { passive: true });
-  document.addEventListener('visibilitychange', function () { if (!document.hidden) kick(); });
-  kick();
-
-  // A ring that trails the pointer and a dot that does not.
-  var ring = $('#cring'), dot = $('#cdot'), cx = -100, cy = -100, rgx = -100, rgy = -100, cbusy = false, shown = false;
-  if (fine) {
-    root.classList.add('cc');
-    var cframe = function () {
-      cbusy = false; var k = reduce ? 1 : .22;
-      rgx += (cx - rgx) * k; rgy += (cy - rgy) * k;
-      ring.style.transform = 'translate3d(' + rgx.toFixed(1) + 'px,' + rgy.toFixed(1) + 'px,0)';
-      if (Math.abs(cx - rgx) + Math.abs(cy - rgy) > .3) { cbusy = true; requestAnimationFrame(cframe); }
-    };
-    addEventListener('pointermove', function (e) {
-      cx = e.clientX; cy = e.clientY;
-      dot.style.transform = 'translate3d(' + cx + 'px,' + cy + 'px,0)';
-      if (!shown) { shown = true; rgx = cx; rgy = cy; ring.classList.add('cur-on'); dot.classList.add('cur-on'); }
-      ring.classList.toggle('hot', !!(e.target.closest && e.target.closest('a, button, summary, [data-go], .scene, .bot svg')));
-      if (!cbusy) { cbusy = true; requestAnimationFrame(cframe); }
-    }, { passive: true });
-    document.addEventListener('mouseout', function (e) { if (!e.relatedTarget) { ring.classList.remove('cur-on'); dot.classList.remove('cur-on'); shown = false; } });
-  }
-
-  // Clicking a platform card, the hero scene or the robot goes to the downloads, and lights up the right one.
-  function goDownload(id) {
-    var dl = document.getElementById('download'); if (!dl) return;
-    var card = id && document.getElementById('card-' + id);
-    (card || dl).scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: card ? 'center' : 'start' });
-    if (card) setTimeout(function () { card.classList.remove('flash'); void card.offsetWidth; card.classList.add('flash'); setTimeout(function () { card.classList.remove('flash'); }, 1900); }, reduce ? 0 : 650);
-  }
-  $$('.plat[data-go]').forEach(function (c) {
-    c.addEventListener('click', function (e) {
-      if (e.target.closest('a, button, summary')) return;
-      if (String(getSelection())) return;
-      goDownload(c.getAttribute('data-go'));
-    });
-  });
-  var scene = $('#scene'); if (scene) scene.addEventListener('click', function () { goDownload(mine); });
-  $('#bot svg').addEventListener('click', function () { goDownload(mine); });
-
-  // Steps rail fills as you read; nav highlights the section in view; the robot says something per section.
-  var steps = $('#steps'), stepEls = $$('.step');
-  if (steps) steps.classList.add('live');
-  var links = $$('.links a'), secs = $$('main > section');
-  function onScroll() {
-    if (steps) {
-      var r = steps.getBoundingClientRect(), line = innerHeight * .62;
-      steps.style.setProperty('--fill', clamp((line - r.top) / r.height, 0, 1).toFixed(3));
-      stepEls.forEach(function (s) { s.classList.toggle('on', s.getBoundingClientRect().top < line); });
-    }
-    var mid = innerHeight * .4, cur = null;
-    secs.forEach(function (s) { var b = s.getBoundingClientRect(); if (b.top < mid && b.bottom > mid) cur = s; });
-    links.forEach(function (a) { a.classList.toggle('on', !!cur && a.getAttribute('href') === '#' + cur.id); });
-    if (cur && cur.dataset.say && say.textContent !== cur.dataset.say) { say.style.setProperty('--so', 0); setTimeout(function () { say.textContent = cur.dataset.say; say.style.setProperty('--so', 1); }, 160); }
-  }
-  addEventListener('scroll', onScroll, { passive: true }); onScroll();
-})();
-</script>
+    </section>
+  </div>
+  <footer><div class="wrap"><p>This page sets no cookies and loads nothing from other companies. It is served by Cloudflare. {{BUILT}}</p><p><a href="/releases.json">Versions and checksums</a></p></div></footer>
+</div>
+<script type="module" src="/static/film.js"></script>
+<script type="module" src="/static/page.js"></script>
 </body>
 </html>
