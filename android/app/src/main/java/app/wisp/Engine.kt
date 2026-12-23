@@ -13,6 +13,7 @@ import android.view.View
 import android.webkit.HttpAuthHandler
 import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.ServiceWorkerClient
 import android.webkit.SslErrorHandler
 import android.webkit.ValueCallback
 import android.webkit.JsPromptResult
@@ -49,6 +50,8 @@ interface PageEvents {
     fun onBadCertificate(profile: String, host: String)
     fun onDied(profile: String, crashed: Boolean)
     fun onExternal(profile: String, uri: Uri)
+    /** The page leads to a shared profile (see SharedProfile): wisp asks about it instead of loading it. */
+    fun onShareLink(profile: String, url: String)
     fun onFileChooser(profile: String, callback: ValueCallback<Array<Uri>>, params: WebChromeClient.FileChooserParams): Boolean
     fun onPermission(profile: String, request: PermissionRequest)
     fun onFullscreen(profile: String, view: View?, callback: WebChromeClient.CustomViewCallback?)
@@ -229,6 +232,12 @@ object Engine {
         // Before anything else uses the view. If the profile cannot be set, the view must not live on.
         try { WebViewCompat.setProfile(view, engineId) } catch (e: Throwable) { view.destroy(); throw e }
         val page = Page(view).also { it.lite = lite }
+        // A site's background worker makes its own requests, which the page's filter never sees: the same rules for those.
+        guarded("service worker rules") {
+            WebViewCompat.getProfile(view).serviceWorkerController.setServiceWorkerClient(object : ServiceWorkerClient() {
+                override fun shouldInterceptRequest(request: WebResourceRequest): WebResourceResponse? = if (rules.blocked(request.url.toString())) blockedReply() else null
+            })
+        }
         // This profile's own device look (see Fingerprint). At document start in every frame where WebView can do it;
         // otherwise it runs when a page starts loading (top page only, and after the page's first scripts may have begun).
         val fpScript = Fingerprint.script(fpSeed, desktop = Persona.isDesktop(look.ua)) +
@@ -298,6 +307,7 @@ object Engine {
 
             override fun shouldOverrideUrlLoading(v: WebView, request: WebResourceRequest): Boolean {
                 val scheme = request.url.scheme ?: return false
+                if (request.isForMainFrame && SharedProfile.parseLink(request.url.toString()) != null) { guarded("onShareLink") { events.onShareLink(profile, request.url.toString()) }; return true }
                 if (scheme in setOf("http", "https", "about", "data", "blob", "javascript", "file")) return false
                 // tel:, mailto:, intent:, app links: only from a tap in the top page, never from a script or frame
                 if (request.isForMainFrame && request.hasGesture()) guarded("onExternal") { events.onExternal(profile, request.url) }

@@ -81,6 +81,8 @@ import kotlinx.coroutines.withContext
 @Composable
 fun SwitcherScreen(hub: Hub, s: HubState, onOpen: (String) -> Unit, onClose: (() -> Unit)?, onExport: (String) -> Unit, onImport: () -> Unit) {
     var query by remember { mutableStateOf("") }
+    var importing by remember { mutableStateOf(false) }
+    if (importing) ImportDialog(hub, onFile = onImport) { importing = false }
     val q = query.trim().lowercase()
     fun site(n: String) = hostOf(s.sites[n].orEmpty())?.removePrefix("www.").orEmpty()
     val hits = s.all.filter { it.lowercase().contains(q) || (q.isNotEmpty() && (site(it).contains(q) || s.titles[it]?.lowercase()?.contains(q) == true)) }
@@ -113,7 +115,7 @@ fun SwitcherScreen(hub: Hub, s: HubState, onOpen: (String) -> Unit, onClose: (()
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            TextButton(onClick = onImport) { Text("Import") }
+            TextButton(onClick = { importing = true }) { Text("Import") }
             if (s.live.size > 1) TextButton(onClick = { hub.sleepAll() }) { Text("Sleep all") }
             if (onClose != null) IconButton(onClick = onClose) { Icon(Icons.Filled.Close, "Back to the page") }
         }
@@ -203,6 +205,7 @@ private fun ProfileCard(hub: Hub, s: HubState, n: String, site: String, onOpen: 
     var identity by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
     var clearing by remember { mutableStateOf(false) }
+    var cookies by remember { mutableStateOf(false) }
     val swipe = rememberSwipeToDismissBoxState(confirmValueChange = { v ->
         if (v != SwipeToDismissBoxValue.Settled && awake) hub.sleep(n)
         false // the card stays; it moves to Asleep
@@ -252,6 +255,8 @@ private fun ProfileCard(hub: Hub, s: HubState, n: String, site: String, onOpen: 
                 if (awake) DropdownMenuItem(text = { Text("Put to sleep") }, onClick = { menu = false; hub.sleep(n) })
                 DropdownMenuItem(text = { Text("Network") }, onClick = { menu = false; network = true })
                 DropdownMenuItem(text = { Text("Identity") }, onClick = { menu = false; identity = true })
+                DropdownMenuItem(text = { Text("Share profile") }, onClick = { menu = false; hub.sharing.start(n) })
+                DropdownMenuItem(text = { Text("Import cookies") }, onClick = { menu = false; cookies = true })
                 DropdownMenuItem(text = { Text("Export to a file") }, onClick = { menu = false; onExport(n) })
                 DropdownMenuItem(text = { Text("Rename") }, onClick = { menu = false; renaming = true })
                 DropdownMenuItem(text = { Text("Clear data") }, onClick = { menu = false; clearing = true })
@@ -259,6 +264,7 @@ private fun ProfileCard(hub: Hub, s: HubState, n: String, site: String, onOpen: 
             }
         }
     }
+    if (cookies) CookiesDialog(hub, n, s.sites[n].orEmpty()) { cookies = false }
     if (identity) LookDialog(hub, n) { identity = false }
     if (network) ProxyDialog(hub, n, hub.proxyOf(n), { hub.setProxy(n, it) }) { network = false }
     if (renaming) {

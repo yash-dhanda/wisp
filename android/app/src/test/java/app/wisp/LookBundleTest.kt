@@ -80,6 +80,17 @@ class LookBundleTest {
         return ByteArrayInputStream(out.toByteArray())
     }
 
+    @Test fun aProfileThatNeverWentDirectIsStillLockedAfterAMove() {
+        p.create("work"); p.setFlag("work", PROXY_LOCK, true)
+        val out = ByteArrayOutputStream().also { ProfileBundle.export(p, "work", ProxySpec(), it) } // its proxy settings were lost
+        val other = Profiles(Files.createTempDirectory("wisp-other").toFile())
+        ProfileBundle.import(other, ByteArrayInputStream(out.toByteArray()))
+        assertTrue(other.flag("work", PROXY_LOCK))
+        // A proxy that cannot be read, and a file from before the lock existed: both stay off the open network.
+        for (line in listOf("socks5\tbad host\t1\t", "http\t10.0.0.1\t8080\t")) assertTrue(line, p.flag(ProfileBundle.import(p, zip("name" to "n".toByteArray(), "proxy" to line.toByteArray())).name, PROXY_LOCK))
+        assertFalse(p.flag(ProfileBundle.import(p, zip("name" to "free".toByteArray())).name, PROXY_LOCK))
+    }
+
     @Test fun importIgnoresHostileEntriesAndRefusesNonBundles() {
         val sneaky = File(root.parentFile, "wisp-evil.txt").also { it.delete() }
         val got = ProfileBundle.import(p, zip(

@@ -65,6 +65,9 @@ class Profiles(val root: File) {
         return "w$hex"
     }
 
+    /** The next wake makes a new, empty WebView profile. Throws when the old id cannot be forgotten. */
+    fun forgetEngineId(name: String) { Files.deleteIfExists(File(dir(name), "engine_id").toPath()) }
+
     /**
      * The profile's look-alike seed (see Fingerprint): 16 random bytes made once and kept in `fp_seed` in the
      * profile's folder, so a rename keeps it and deleting the profile removes it. Same file as desktop.

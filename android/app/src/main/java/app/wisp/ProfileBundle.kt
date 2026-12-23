@@ -13,7 +13,7 @@ import java.util.zip.ZipOutputStream
  * The proxy password is left out too. Entry names are looked up in a fixed list, never used as paths.
  */
 object ProfileBundle {
-    private val FILES = listOf("fp_seed", "last_url", "history", "zoom", "ua", "lang", "tz", "tz_auto", "rtc", "geo", Profiles.PINNED, Profiles.LITE)
+    private val FILES = listOf("fp_seed", "last_url", "history", "zoom", "ua", "lang", "tz", "tz_auto", "rtc", "geo", Profiles.PINNED, Profiles.LITE, PROXY_LOCK)
     private const val MAX_BYTES = 1 shl 20
     private const val MAX_ENTRIES = 32
 
@@ -37,38 +37,48 @@ object ProfileBundle {
             while (true) {
                 val e = zip.nextEntry ?: break
                 if (got.size >= MAX_ENTRIES) throw IOException("This is not a wisp profile file.")
-                val bytes = zip.readNBytes(MAX_BYTES + 1)
+                val bytes = zip.upTo(MAX_BYTES + 1)
                 if (bytes.size > MAX_BYTES) throw IOException("This is not a wisp profile file.")
                 got[e.name] = bytes
             }
         }
         if ("fp_seed" !in got && "name" !in got) throw IOException("This is not a wisp profile file.")
-        val want = got["name"]?.toString(Charsets.UTF_8)?.trim()?.takeIf { validName(it) } ?: "imported"
-        val name = generateSequence(1) { it + 1 }.map { if (it == 1) want else "${want.take(60)}-$it" }.first { !p.exists(it) }
+        val name = freeName(p, got["name"]?.toString(Charsets.UTF_8)?.trim()?.takeIf { validName(it) } ?: "imported")
         p.create(name)
         try {
             fun text(f: String) = got[f]?.toString(Charsets.UTF_8)?.trim().orEmpty()
+            // First: a profile that never went direct must not start to, even when its proxy cannot be set here.
+            if (PROXY_LOCK in got || "proxy" in got) p.setFlag(name, PROXY_LOCK, true)
             got["fp_seed"]?.takeIf { it.size == Fingerprint.SEED_BYTES }?.let { p.fileOf(name, "fp_seed").writeBytes(it) }
-            p.setLastUrl(name, text("last_url"))
             got["history"]?.let { h ->
                 val f = p.fileOf(name, "history")
                 f.writeBytes(h)
                 p.saveHistory(name, p.history(name).take(200)) // re-written through the same parser, which drops bad lines
             }
-            p.setLook(name, Look(
-                zoom = text("zoom").toIntOrNull()?.takeIf { it in 50..300 } ?: 100,
-                ua = text("ua").takeIf { it in UserAgents.keys } ?: UserAgents.DEFAULT,
-                lang = text("lang").takeIf { validLang(it) } ?: "",
-                tz = text("tz").takeIf { validTz(it) } ?: "",
-                tzAuto = text("tz_auto").takeIf { validZone(it) } ?: "",
-                rtc = text("rtc").takeIf { it == "off" } ?: "",
-                geo = text("geo").takeIf { validGeo(it) } ?: "",
-            ))
-            for (flag in listOf(Profiles.PINNED, Profiles.LITE)) if (flag in got) p.setFlag(name, flag, true)
+            applySettings(p, name, got.keys, ::text)
             return Imported(name, proxyOf(text("proxy")))
         } catch (e: Throwable) {
             p.delete(name); throw e
         }
+    }
+
+    /** `want`, or the same with -2, -3 and so on when a profile has that name. */
+    fun freeName(p: Profiles, want: String): String =
+        generateSequence(1) { it + 1 }.map { if (it == 1) want else "${want.take(60)}-$it" }.first { !p.exists(it) }
+
+    /** A profile's small settings files from somewhere else: each value is checked, and one that does not fit is left out. */
+    fun applySettings(p: Profiles, name: String, have: Set<String>, text: (String) -> String) {
+        p.setLastUrl(name, text("last_url"))
+        p.setLook(name, Look(
+            zoom = text("zoom").toIntOrNull()?.takeIf { it in 50..300 } ?: 100,
+            ua = text("ua").takeIf { it in UserAgents.keys } ?: UserAgents.DEFAULT,
+            lang = text("lang").takeIf { validLang(it) } ?: "",
+            tz = text("tz").takeIf { validTz(it) } ?: "",
+            tzAuto = text("tz_auto").takeIf { validZone(it) } ?: "",
+            rtc = text("rtc").takeIf { it == "off" } ?: "",
+            geo = text("geo").takeIf { validGeo(it) } ?: "",
+        ))
+        for (flag in listOf(Profiles.PINNED, Profiles.LITE)) if (flag in have) p.setFlag(name, flag, true)
     }
 
     private fun proxyOf(line: String): ProxySpec {

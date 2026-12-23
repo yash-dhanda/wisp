@@ -27,6 +27,14 @@ class ProfilesTest {
         assertFalse(File(root.parentFile, "x").exists())
     }
 
+    @Test fun forgettingTheEngineIdMakesANewOne() {
+        p.create("fresh")
+        val id = p.engineId("fresh")
+        p.forgetEngineId("fresh"); p.forgetEngineId("fresh")
+        assertNull(p.existingEngineId("fresh"))
+        assertNotEquals(id, p.engineId("fresh"))
+    }
+
     @Test fun engineIdIsStablePerProfileAndSurvivesRename() {
         p.create("a"); p.create("b")
         val id = p.engineId("a")

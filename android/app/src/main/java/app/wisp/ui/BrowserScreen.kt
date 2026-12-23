@@ -216,6 +216,7 @@ private fun Menu(hub: Hub, s: HubState, onFind: () -> Unit, onBattery: () -> Uni
     var proxyOpen by remember { mutableStateOf(false) }
     var lookOpen by remember { mutableStateOf(false) }
     var dataOpen by remember { mutableStateOf(false) }
+    var cookiesOpen by remember { mutableStateOf(false) }
     var scriptsOpen by remember { mutableStateOf(false) }
     val active = s.active
     Box {
@@ -238,6 +239,8 @@ private fun Menu(hub: Hub, s: HubState, onFind: () -> Unit, onBattery: () -> Uni
                 item("Text size: ${s.zoom}% (tap to change)") { hub.cycleZoom() }()
                 item("Identity (browser, language)") { lookOpen = true }()
                 item("Data: ${formatBytes(s.dataSession[active] ?: 0)} this run (tap for sites)") { dataOpen = true }()
+                item("Share this profile") { hub.sharing.start(active) }()
+                item("Import cookies") { cookiesOpen = true }()
                 item("Put to sleep") { hub.sleep(active) }()
             }
             item("Downloads", enabled = true) { onDownloads() }()
@@ -256,6 +259,7 @@ private fun Menu(hub: Hub, s: HubState, onFind: () -> Unit, onBattery: () -> Uni
         }
         if (scriptsOpen) ScriptsScreen(hub, s) { scriptsOpen = false }
         if (dataOpen && active != null) DataDialog(hub, s, active) { dataOpen = false }
+        if (cookiesOpen && active != null) CookiesDialog(hub, active, s.sites[active].orEmpty()) { cookiesOpen = false }
         if (lookOpen && active != null) LookDialog(hub, active) { lookOpen = false }
         if (proxyOpen && active != null) ProxyDialog(hub, active, hub.proxyOf(active), { hub.setProxy(active, it) }) { proxyOpen = false }
     }

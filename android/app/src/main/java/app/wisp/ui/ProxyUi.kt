@@ -138,7 +138,7 @@ fun ProxyDialog(hub: Hub, name: String?, initial: ProxySpec, onSave: (ProxySpec)
                 Text(
                     "Only this profile uses this proxy. wisp routes its pages through a small helper inside the app that dials the proxy. " +
                         "Saving puts an awake profile to sleep and wakes it again. " +
-                        "Downloads are fetched by Android's download manager and do not go through it. " +
+                        "Its downloads go through it too. " +
                         "Secure sites need WebView to answer the helper's login; if pages fail with a proxy error, this WebView may not do that.",
                     style = MaterialTheme.typography.bodySmall,
                 )

@@ -36,6 +36,7 @@ private const val HEALTH_MS = 300_000L
 private const val TEST_GAP_MS = 1_500L // between the tests of two profiles
 private const val RETEST_MS = 20_000L // a failed test is tried again this much later
 private const val DATA_MS = 5_000L
+private const val NO_PROXY_HERE = "it uses a proxy, and this phone's Android System WebView cannot. Update it from the Play Store."
 private const val UPDATE_MS = 12 * 60 * 60 * 1000L
 
 /** The activity's side of things the Hub cannot do alone. */
@@ -120,6 +121,9 @@ data class HubState(
     val update: String? = null,
     val updating: Boolean = false,
     val updateChecks: Boolean = true,
+    /** The Share sheet, and a shared profile that someone sent. */
+    val shareOut: ShareOut? = null,
+    val shareIn: ShareIn? = null,
 )
 
 /**
@@ -162,7 +166,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
             if (profiles.flag(n, PROXY_LOCK) || proxies.containsKey(n)) s.add(n)
         }
     }
-    private fun isProxied(name: String) = proxies.containsKey(name) || name in locked
+    internal fun isProxied(name: String) = proxies.containsKey(name) || name in locked
     private val health = ConcurrentHashMap<String, Boolean>()
     private val strikes = HashMap<String, Int>() // failed proxy tests in a row (main thread only)
     private val bytesAtTest = HashMap<String, Long>() // a profile's traffic when its last test started (main thread only)
@@ -206,6 +210,8 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
             if (i.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L) == downloadId) finishDownload()
         }
     }
+    /** Sending a profile to someone, and taking one in. */
+    val sharing = Sharing(app, context, this)
     private val _state = MutableStateFlow(HubState())
     val state: StateFlow<HubState> = _state
     var host: HubHost? = null
@@ -319,10 +325,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
         profiles.delete(name)
         scripts.forgetProfile(name)
         forgetProxy(name)
-        // WebView may still hold the profile for a moment after its last page is destroyed: retry once later.
-        if (runCatching { ProfileStore.getInstance().deleteProfile(id) }.isFailure) {
-            main.postDelayed({ runCatching { ProfileStore.getInstance().deleteProfile(id) } }, 2000)
-        }
+        deleteEngine(id)
         publish()
     }
 
@@ -405,7 +408,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
 
     /** Write profile `name` as a zip file to `out`, closing it. */
     fun exportProfile(name: String, out: java.io.OutputStream) {
-        message = runCatching { ProfileBundle.export(profiles, name, proxyOf(name), out); "Saved $name as a file. It holds settings and history, not logins." }
+        message = runCatching { ProfileBundle.export(profiles, name, proxyOf(name), out); "Saved $name as a file. It holds settings and history, not logins. To send the logins too, use Share profile." }
             .getOrElse { "Could not save $name: ${it.message}" }
         publish()
     }
@@ -414,12 +417,58 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
     fun importProfile(input: java.io.InputStream) {
         val got = runCatching { input.use { ProfileBundle.import(profiles, it) } }.getOrElse { message = "Could not import: ${it.message}"; return publish() }
         val n = got.name
-        if (profiles.flag(n, Profiles.PINNED)) pinned.add(n)
-        if (profiles.flag(n, Profiles.LITE)) lite.add(n)
-        profiles.lastUrl(n)?.let { lastUrls[n] = it }
+        if (profiles.flag(n, PROXY_LOCK) && !ProxyNet.supported()) { profiles.delete(n); return say("Not imported: $NO_PROXY_HERE") }
+        noticeNew(n)
         val err = if (got.proxy.kind != ProxyKind.None) setProxy(n, got.proxy) else null
         message = "Imported as $n. It starts signed out." + (if (got.proxy.kind != ProxyKind.None && err == null) " Its proxy needs the password again (Network)." else "") + (err?.let { " Proxy not set: $it" } ?: "")
         publish()
+    }
+
+    /** A profile's folder was filled in from a file or a share: pick up its flags. The proxy lock first of all. */
+    private fun noticeNew(n: String) {
+        if (profiles.flag(n, PROXY_LOCK)) { locked.add(n); if (!overrideOn) applyOverride() }
+        if (profiles.flag(n, Profiles.PINNED)) pinned.add(n)
+        if (profiles.flag(n, Profiles.LITE)) lite.add(n)
+        profiles.lastUrl(n)?.let { lastUrls[n] = it }
+    }
+
+    /** The proxy with its password: only for the profile's own connections and for a share the user asked for. */
+    internal fun secretProxyOf(name: String): ProxySpec = proxies[name] ?: ProxySpec()
+
+    internal fun historyOf(name: String): List<Bookmark> = live[name]?.history?.toList() ?: profiles.history(name)
+
+    internal fun say(text: String) { message = text; publish() }
+
+    /**
+     * Make a profile from one that was shared, without its logins yet and without loading anything. Returns its name. The lock is
+     * on before the proxy is tried: if the proxy cannot be set here, the profile loads nothing instead of going direct.
+     */
+    internal fun adopt(got: SharedProfile): String {
+        check(!got.locked || ProxyNet.supported()) { NO_PROXY_HERE } // else its lock would stop every other profile here too
+        val n = ProfileBundle.freeName(profiles, got.name)
+        try {
+            profiles.create(n)
+            if (got.locked) profiles.setFlag(n, PROXY_LOCK, true)
+            got.seed?.let { profiles.fileOf(n, "fp_seed").writeBytes(it) }
+            ProfileBundle.applySettings(profiles, n, got.files.keys) { got.files[it].orEmpty() }
+            profiles.saveHistory(n, got.history)
+        } catch (e: Exception) { profiles.delete(n); throw e }
+        noticeNew(n)
+        if (got.proxy.kind != ProxyKind.None) setProxy(n, got.proxy)?.let { message = "$n: its proxy could not be set, so it loads nothing. $it" }
+        return n
+    }
+
+    /** Cookies the user pasted, into profile `name`: from a cookie extension, a cookies.txt, or a plain "a=1; b=2" line for `site`. Returns why not, or null. */
+    fun importCookies(name: String, text: String, site: String): String? {
+        val host = hostOf(if ("://" in site) site else "https://${site.trim()}")?.takeIf { '.' in it }
+        val list = parseCookieText(text, host, System.currentTimeMillis() / 1000)
+        if (list.isEmpty()) return "wisp found no cookies in that. It reads the JSON a cookie extension exports, a cookies.txt file, or name=value pairs with the site filled in."
+        val cm = try { ProfileStore.getInstance().getOrCreateProfile(profiles.engineId(name)).cookieManager } catch (e: Throwable) { return "Could not open the profile: ${e.message}" }
+        ProfileData.putCookies(cm, list) { n ->
+            live[name]?.page?.view?.reload()
+            say(if (n == list.size) "Added $n cookies to $name." else "Added $n of ${list.size} cookies to $name. WebView refused the others.")
+        }
+        return null
     }
 
     fun setLite(name: String, on: Boolean) {
@@ -435,7 +484,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
 
     private fun google() = profiles.setting("google") == 1L
     fun setGoogle(on: Boolean) { profiles.setSetting("google", if (on) 1 else null); publish() }
-    fun go(input: String) { addressOf(input, google())?.let { current()?.loadUrl(it) } }
+    fun go(input: String) { if (!sharing.offer(input)) addressOf(input, google())?.let { current()?.loadUrl(it) } }
     fun reload() { current()?.reload() }
     fun forward() { current()?.takeIf { it.canGoForward() }?.goForward() }
     fun currentUrl(): String? = current()?.url?.takeIf { it.startsWith("http") }
@@ -452,7 +501,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
     fun openPrevious() { previous?.takeIf { profiles.exists(it) }?.let { open(it) } }
 
     /** Hold a link until the user picks the profile to open it in. `null` forgets it. */
-    fun setPending(url: String?) { pending = url?.takeIf { it.startsWith("http://") || it.startsWith("https://") }; publish() }
+    fun setPending(url: String?) { if (url != null && sharing.offer(url)) return; pending = url?.takeIf { it.startsWith("http://") || it.startsWith("https://") }; publish() }
 
     /** Save the page on screen, or forget it when it is saved already. */
     fun toggleBookmark() {
@@ -475,30 +524,34 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
     fun setHome(url: String?) { profiles.setHome(url); publish() }
 
     /**
-     * Sign a profile out of every site: its cookies, site storage and cache go. The profile, its name
-     * and its last address stay.
+     * Sign a profile out of every site. It gets a new, empty WebView profile, so nothing can be left behind: not cookies, site
+     * storage or cache, and not a site's background workers either. Its name, settings and last address stay.
      */
     fun clearData(name: String) {
         if (!profiles.exists(name)) return
-        val l = live[name]
-        runCatching {
-            // Asleep: delete the engine's whole profile, which is made again empty on the next wake.
-            val gone = l == null && profiles.existingEngineId(name)?.let { id -> runCatching { ProfileStore.getInstance().deleteProfile(id) }.getOrDefault(false) } != false
-            if (!gone) {
-                // shortcut: an awake profile's service workers and cache storage are not cleared, put it to sleep first for a full wipe
-                val p = ProfileStore.getInstance().getOrCreateProfile(profiles.engineId(name))
-                p.cookieManager.removeAllCookies(null)
-                p.cookieManager.flush()
-                p.webStorage.deleteAllData()
-                l?.page?.view?.let { it.clearCache(true); it.clearHistory(); it.reload() }
+        val wasAwake = live.containsKey(name)
+        val wasActive = active == name
+        if (wasAwake) sleep(name)
+        val note = runCatching {
+            profiles.existingEngineId(name)?.let { old ->
+                profiles.forgetEngineId(name)
+                // The old one is emptied now and deleted as soon as WebView lets go of it (at the latest when wisp next starts).
+                guarded("empty the old data") { ProfileStore.getInstance().getProfile(old)?.let { it.cookieManager.removeAllCookies(null); it.cookieManager.flush(); it.webStorage.deleteAllData() } }
+                deleteEngine(old)
             }
-            l?.history?.clear()
             profiles.saveHistory(name, emptyList())
             profiles.snapshot(name).delete(); snapshots++
-            message = "Cleared $name: it is signed out of every site."
-        }.onFailure { message = "Could not clear $name: ${it.message}" }
-        publish()
+            "Cleared $name: it is signed out of every site."
+        }.getOrElse { "Could not clear $name: ${it.message}" }
+        if (wasActive) open(name) else if (wasAwake) guarded("wake after clear") { wake(name) }
+        say(note)
     }
+
+    /** WebView may still hold a profile for a moment after its last page is destroyed: retry once later. */
+    private fun deleteEngine(id: String) {
+        if (runCatching { ProfileStore.getInstance().deleteProfile(id) }.isFailure) main.postDelayed({ runCatching { ProfileStore.getInstance().deleteProfile(id) } }, 2000)
+    }
+
     fun canGoBack(): Boolean = current()?.canGoBack() == true
     fun back(): Boolean = current()?.takeIf { it.canGoBack() }?.let { it.goBack(); true } ?: false
     fun find(text: String, forward: Boolean) {
@@ -683,6 +736,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
     private val resetDied = Runnable { died = 0 }
 
     override fun onExternal(profile: String, uri: Uri) { host?.openExternal(uri) }
+    override fun onShareLink(profile: String, url: String) { if (profile == active) sharing.offer(url) }
     override fun onFileChooser(profile: String, callback: ValueCallback<Array<Uri>>, params: WebChromeClient.FileChooserParams) =
         host?.chooseFiles(callback, params) ?: false
     override fun onPermission(profile: String, request: PermissionRequest) {
@@ -696,12 +750,19 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
         else callback?.onCustomViewHidden()
     }
     override fun onDownload(profile: String, url: String, userAgent: String, contentDisposition: String, mimeType: String) {
-        // Android's downloader fetches the file itself, from the phone's own address: never for a profile with a proxy.
-        if (isProxied(profile)) {
-            message = "$profile: downloads are off in profiles with a proxy, because Android's downloader would fetch the file without the proxy."
-            return publish()
-        }
-        host?.download(profile, profiles.engineId(profile), url, userAgent, contentDisposition, mimeType)
+        val data = url.startsWith("data:")
+        if (!data && !url.startsWith("http://") && !url.startsWith("https://")) return say("$profile: this kind of download is not supported yet.")
+        // Android's downloader fetches a file from the phone's own address: never for a profile with a proxy. wisp does that one itself.
+        if (!data && !isProxied(profile)) { host?.download(profile, profiles.engineId(profile), url, userAgent, contentDisposition, mimeType); return }
+        val cm = runCatching { ProfileStore.getInstance().getProfile(profiles.engineId(profile))?.cookieManager }.getOrNull()
+        if (!data) say("$profile: downloading through its proxy...")
+        Thread {
+            val done = runCatching {
+                if (data) Downloads.saveData(app, url)
+                else Downloads.fetch(app, url, { at -> listOfNotNull("User-Agent" to userAgent, "Accept" to "*/*", cm?.getCookie(at)?.let { "Cookie" to it }) }, contentDisposition, mimeType, { routeOf(profile) }) { h, n -> traffic.add(profile, h, n) }
+            }
+            main.post { say(done.fold({ "$profile: saved $it to Downloads." }, { "$profile: the download failed. " + if (it is Exception) ProxyNet.explain(it, secretProxyOf(profile)) else it.toString() })) }
+        }.apply { isDaemon = true }.start()
     }
 
     fun dismissMessage() { message = null; publish() }
@@ -709,7 +770,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
     // ---- proxy ----
 
     /** The forwarder's answer for a profile: never direct for an unknown profile or unusable settings. Runs on forwarder threads. */
-    private fun routeOf(id: String): Route = chooseRoute(profiles.exists(id), proxies[id], id in locked)
+    internal fun routeOf(id: String): Route = chooseRoute(profiles.exists(id), proxies[id], id in locked)
 
     private fun reportProxy(profile: String, text: String) = main.post {
         val m = "$profile: $text"
@@ -1170,6 +1231,8 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
             update = release?.version?.takeIf { it != dismissedUpdate && updatesOn() },
             updating = updating,
             updateChecks = updatesOn(),
+            shareOut = sharing.out,
+            shareIn = sharing.incoming,
             zoom = active?.let { lookOf(it).zoom } ?: 100,
             proxies = proxies.mapNotNull { (n, sp) -> proxyLabel(sp)?.let { n to it } }.toMap() + locked.filter { !proxies.containsKey(it) }.associateWith { "settings lost" },
         )

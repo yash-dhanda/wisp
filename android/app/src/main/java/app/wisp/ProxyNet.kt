@@ -102,7 +102,7 @@ object ProxyNet {
             ssl.startHandshake()
             // HTTP/1.0 so the answer is not chunked.
             ssl.getOutputStream().apply { write("GET / HTTP/1.0\r\nHost: $EXIT_HOST\r\nAccept: application/json\r\nUser-Agent: wisp\r\n\r\n".toByteArray()); flush() }
-            val body = ssl.getInputStream().readNBytes(16_384).toString(Charsets.UTF_8)
+            val body = ssl.getInputStream().upTo(16_384).toString(Charsets.UTF_8)
             parseExit(body)?.let { it to "" } ?: (null to "The address service gave no timezone for this proxy.")
         } catch (e: Exception) {
             null to explain(e, spec)

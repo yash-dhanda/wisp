@@ -14,6 +14,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.PersistableBundle
 import android.os.PowerManager
 import android.provider.Settings
 import android.view.View
@@ -48,6 +49,8 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.webkit.ProfileStore
 import app.wisp.ui.BrowserScreen
+import app.wisp.ui.ShareDialog
+import app.wisp.ui.SharedDialog
 import app.wisp.ui.SwitcherScreen
 import app.wisp.ui.WispTheme
 
@@ -114,6 +117,8 @@ class MainActivity : ComponentActivity(), HubHost {
                             onExport = { exporting = it; saveFile.launch("wisp-$it.zip") }, onImport = { openFile.launch(arrayOf("application/zip", "application/octet-stream")) },
                         )
                     }
+                    s.shareOut?.let { ShareDialog(hub, it, onCopy = ::copySecret, onSend = ::share) }
+                    s.shareIn?.let { SharedDialog(hub, it) }
                     fullscreen?.let { (v, _) -> AndroidView({ v }, Modifier.fillMaxSize().background(Color.Black)) }
                 }
             }
@@ -136,6 +141,14 @@ class MainActivity : ComponentActivity(), HubHost {
         if (Build.VERSION.SDK_INT < 33) Toast.makeText(this, "Copied.", Toast.LENGTH_SHORT).show() // Android 13+ shows its own
     }
 
+    /** A share link opens someone's accounts: Android 13 and later then hide it in the clipboard preview. */
+    private fun copySecret(text: String) {
+        val clip = ClipData.newPlainText("link", text)
+        clip.description.extras = PersistableBundle().apply { putBoolean("android.content.extra.IS_SENSITIVE", true) }
+        getSystemService(ClipboardManager::class.java).setPrimaryClip(clip)
+        if (Build.VERSION.SDK_INT < 33) Toast.makeText(this, "Copied.", Toast.LENGTH_SHORT).show()
+    }
+
     private fun anotherProfile(url: String) { hub.setPending(url); if (hub.state.value.pending != null) openSwitcher() }
 
     private fun downloads() {
@@ -156,7 +169,8 @@ class MainActivity : ComponentActivity(), HubHost {
                 add("Share link" to { share(link) })
             }
             if (image != null) {
-                add("Save image" to { download(profile, hub.profiles.engineId(profile), image, WebSettings.getDefaultUserAgent(this@MainActivity), "", "") })
+                // Through the hub, never straight to download(): a profile with a proxy must not fetch the picture from the phone's own address.
+                add("Save image" to { hub.onDownload(profile, image, hub.pageOf(profile)?.settings?.userAgentString ?: WebSettings.getDefaultUserAgent(this@MainActivity), "", "") })
                 add("Copy image address" to { copy(image) })
             }
         }
