@@ -391,16 +391,18 @@ mod tests {
                         s.read_exact(&mut ask)?;
                         assert_eq!(ask[3], 1);
                         let port = u16::from_be_bytes([ask[8], ask[9]]);
+                        let to = format!("127.0.0.1:{port}");
+                        log.lock().unwrap().push(to.clone()); // before the answer: a test looks as soon as it has that
                         s.write_all(&[5, 0, 0, 3, 3, b'a', b'b', b'c', 0, 9])?; // an answer with a name in it
-                        format!("127.0.0.1:{port}")
+                        to
                     } else {
                         let head = head(&mut s)?;
                         if !head.contains(&format!("Proxy-Authorization: {}\r\n", network::basic(user, pass))) {
                             return s.write_all(b"HTTP/1.1 407 No\r\nProxy-Authenticate: Basic realm=\"up\"\r\n\r\n");
                         }
                         let what = head.split(' ').nth(1).unwrap().to_string();
+                        log.lock().unwrap().push(what.clone());
                         if let Some(rest) = what.strip_prefix("http://") {
-                            log.lock().unwrap().push(what.clone());
                             let mut site = TcpStream::connect(rest.split('/').next().unwrap())?;
                             site.write_all(head.as_bytes())?;
                             copy(&mut site, &mut s, &AtomicU64::new(0));
@@ -409,7 +411,6 @@ mod tests {
                         s.write_all(b"HTTP/1.1 200 OK\r\nX: y\r\n\r\n")?;
                         what
                     };
-                    log.lock().unwrap().push(to.clone());
                     join(s, TcpStream::connect(to)?, &Arc::default())
                 });
             }
