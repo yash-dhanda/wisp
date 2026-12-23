@@ -175,9 +175,43 @@ pub fn blank(view: &wry::WebView) -> windows_core::Result<()> {
     }
 }
 
-/// Every cookie of this webview's profile. Not through wry, whose cookie type cannot tell a cookie
-/// of one host from one for its subdomains too.
-pub fn cookies(view: &wry::WebView) -> Result<Vec<crate::share::Cookie>, String> {
+/// Run this thread's message loop until `rx` has an answer: WebView2 gives its answers there. None
+/// when there is none within `limit`, which a browser that has just died never gives.
+fn wait<T>(rx: &std::sync::mpsc::Receiver<T>, limit: std::time::Duration) -> Option<T> {
+    use std::{sync::mpsc::TryRecvError, time::Instant};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        DispatchMessageW, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW, PostQuitMessage, QS_ALLINPUT, TranslateMessage, WM_QUIT,
+    };
+    let end = Instant::now() + limit;
+    loop {
+        match rx.try_recv() {
+            Ok(got) => return Some(got),
+            Err(TryRecvError::Disconnected) => return None,
+            Err(TryRecvError::Empty) => {}
+        }
+        let left = end.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return None;
+        }
+        // SAFETY: the usual message loop, on this thread's own queue, with a valid out-pointer.
+        unsafe {
+            MsgWaitForMultipleObjectsEx(None, left.as_millis() as u32 + 1, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+            let mut msg = MSG::default();
+            if PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                if msg.message == WM_QUIT {
+                    PostQuitMessage(msg.wParam.0 as i32); // for the app's own loop
+                    return None;
+                }
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+    }
+}
+
+/// Every cookie of this webview's profile, read within `limit`. Not through wry, whose cookie type
+/// cannot tell a cookie of one host from one for its subdomains too.
+pub fn cookies(view: &wry::WebView, limit: std::time::Duration) -> Result<Vec<crate::share::Cookie>, String> {
     use crate::share::Cookie;
     use webview2_com::{GetCookiesCompletedHandler, Microsoft::Web::WebView2::Win32::*, take_pwstr};
     use windows_core::{BOOL, Interface, PCWSTR, PWSTR};
@@ -236,8 +270,16 @@ pub fn cookies(view: &wry::WebView) -> Result<Vec<crate::share::Cookie>, String>
         )
     };
     ask().map_err(|e| format!("Could not read the cookies: {e}"))?;
-    // Runs the message loop until the answer is there, as wry does for its own.
-    webview2_com::wait_with_pump(rx).map_err(|e| format!("Could not read the cookies: {e:?}"))?.map_err(|e| format!("Could not read the cookies: {e}"))
+    wait(&rx, limit).ok_or("Could not read the cookies: the browser did not answer.")?.map_err(|e| format!("Could not read the cookies: {e}"))
+}
+
+/// Remove every cookie of this webview's profile.
+pub fn drop_cookies(view: &wry::WebView) -> windows_core::Result<()> {
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_2;
+    use windows_core::Interface;
+    use wry::WebViewExtWindows;
+    // SAFETY: COM calls on the thread that made the webview.
+    unsafe { view.webview().cast::<ICoreWebView2_2>()?.CookieManager()?.DeleteAllCookies() }
 }
 
 /// Put one cookie into this webview's profile.

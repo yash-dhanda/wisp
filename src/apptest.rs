@@ -279,6 +279,17 @@ impl Lab {
                 lab.asked("/in?again", &["sid=secret1"], from)?;
                 lab.asked("/saw?store=kept", &["sid=secret1"], from)
             })?;
+            if cfg!(windows) {
+                self.check(&format!("a page behind a {name} proxy reaches this PC only through it"), |lab| {
+                    let from = lab.site.seen().len();
+                    lab.say(&format!("go:http://{FAR}/local"))?;
+                    lab.asked("/local", &[], from)?;
+                    lab.idle(1500);
+                    let reached = lab.site.seen()[from..].iter().filter(|(p, _)| p == "/leak").count();
+                    let through = mock.asked().iter().filter(|a| a.contains(&format!("127.0.0.1:{}", lab.site.port))).count();
+                    ensure(reached <= through, &format!("{reached} requests, {through} of them through the proxy"))
+                })?;
+            }
             self.check(&format!("a {name} proxy that says no loads nothing, and says why"), |lab| {
                 lab.say(&format!("netset:{name}\t{name}\t127.0.0.1\t{port}\talice\twrong"))?;
                 let from = lab.site.seen().len();
@@ -374,7 +385,9 @@ fn answer(mut s: TcpStream, seen: &Mutex<Vec<(String, String)>>, shares: &Mutex<
     let head = String::from_utf8_lossy(&got[..end]).into_owned();
     let header = |name: &str| head.lines().find_map(|l| l.split_once(": ").filter(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, v)| v.to_string())).unwrap_or_default();
     let mut words = head.split(' ');
-    let (method, path) = (words.next()?, words.next()?.trim_start_matches(&format!("http://{FAR}")).to_string());
+    let (method, path) = (words.next()?, words.next()?);
+    // Through an HTTP proxy the whole address is asked for: from its first `/` on it is the path.
+    let path = path.strip_prefix("http://").map_or(path, |rest| rest.find('/').map_or("/", |at| &rest[at..])).to_string();
     let (mut status, mut more, mut body) = ("200 OK", String::new(), Vec::new());
     if let Some(rest) = path.strip_prefix("/api/share") {
         let len: usize = header("content-length").parse().unwrap_or(0);
@@ -403,6 +416,10 @@ fn answer(mut s: TcpStream, seen: &Mutex<Vec<(String, String)>>, shares: &Mutex<
         }
     } else {
         seen.lock().unwrap().push((path.clone(), header("cookie")));
+        if path.starts_with("/local") {
+            more = "Content-Type: text/html\r\n".to_string();
+            body = format!("<link rel=icon href='data:,'><script>new Image().src='http://127.0.0.1:{}/leak'</script>", s.local_addr().ok()?.port()).into_bytes();
+        }
         if path.starts_with("/in") {
             more = "Content-Type: text/html\r\nSet-Cookie: sid=secret1; Path=/; HttpOnly; Max-Age=3600\r\nSet-Cookie: seen=1; Path=/; Max-Age=3600\r\n".to_string();
             body = b"<link rel=icon href='data:,'><p>in</p><script>fetch('/saw?store='+(localStorage.getItem('k')||'none'));localStorage.setItem('k','kept')</script>".to_vec();

@@ -210,8 +210,8 @@ enum Msg {
     Update(String),
     /// A page linked to a shared profile: the address (see `sharing`).
     Offer(String),
-    /// The webview that moves site data is on a page, or its page answered: (which job, answer).
-    PorterAt(u64),
+    /// The webview that moves site data is on a page, or its page answered: (which job, address or answer).
+    PorterAt(u64, String),
     PorterSaid(u64, String),
     /// A background thread of `sharing` is done.
     Share(u64, sharing::Answer),
@@ -675,8 +675,11 @@ impl App {
         let (proxy, owner) = (self.proxy.clone(), name.to_string());
         let (keys, asker) = (self.proxy.clone(), name.to_string());
         let (links, reading, who) = (self.proxy.clone(), self.hub.reading.clone(), name.to_string());
-        let builder = WebViewBuilder::new_with_web_context(&mut ctx)
-            .with_url(url)
+        // Cookies WebView2 forgot while the profile slept. They must be in place before its page is asked
+        // for, so then the page comes last, below.
+        let session = self.sharing.session.get(name).cloned().unwrap_or_default();
+        let builder = WebViewBuilder::new_with_web_context(&mut ctx);
+        let builder = if session.is_empty() { builder.with_url(url) } else { builder }
             .with_visible(false)
             .with_autoplay(self.bench)
             .with_bounds(self.host.rects(false).1)
@@ -805,6 +808,11 @@ impl App {
         if (zoom - 1.0).abs() > 0.01 {
             view.zoom(zoom)?;
         }
+        if !session.is_empty() {
+            let _ = sharing::put_cookies(&view, &session); // one it refuses is no reason not to open
+            view.load_url(url)?;
+            self.sharing.session.remove(name);
+        }
         self.live.insert(name.to_string(), Profile { view, _ctx: ctx, used: 0, loading: Some(Instant::now()), zoom });
         self.estimate(true);
         Ok(())
@@ -836,6 +844,15 @@ impl App {
     /// Put a profile to sleep, or stop it from waking if it is queued. Its data stays on disk,
     /// and so does the address it was on, so waking it again lands on the same page.
     fn close(&mut self, name: &str) {
+        if let Some(p) = self.live.remove(name) {
+            self.keep_session(name, &p.view);
+            self.live.insert(name.to_string(), p);
+        }
+        self.shut(name);
+    }
+
+    /// `close` for good, when wisp ends or the profile's data goes: nothing is kept for its next waking.
+    fn shut(&mut self, name: &str) {
         self.queue.retain(|n| n != name);
         if let Some(p) = self.live.remove(name) {
             // Only web addresses: a page that has not got far enough to have one keeps the last.
@@ -898,7 +915,7 @@ impl App {
     fn close_all(&mut self) {
         self.queue.clear();
         for name in self.live.keys().cloned().collect::<Vec<_>>() {
-            self.close(&name);
+            self.shut(&name);
         }
     }
 
@@ -1178,7 +1195,8 @@ impl App {
                 if self.sharing.moving(arg) {
                     return Err(format!("{arg}'s logins are still being put in place. One moment.").into());
                 }
-                self.close(arg);
+                self.shut(arg);
+                self.sharing.session.remove(arg);
                 #[cfg(windows)]
                 if let Some(relay) = &mut self.relay {
                     relay.dismiss(arg);
@@ -1226,6 +1244,9 @@ impl App {
                 }
                 fs::rename(self.root.join(old), self.root.join(new))?;
                 self.watch_ghost(old);
+                if let Some(list) = self.sharing.session.remove(old) {
+                    self.sharing.session.insert(new.to_string(), list);
+                }
                 if self.previous.as_deref() == Some(old) {
                     self.previous = Some(new.to_string());
                 }
@@ -1451,7 +1472,7 @@ impl App {
                 self.share_offer(&url);
                 return;
             }
-            Msg::PorterAt(id) => self.porter_at(id),
+            Msg::PorterAt(id, url) => self.porter_at(id, &url),
             Msg::PorterSaid(id, raw) => self.porter_said(id, &raw),
             Msg::Share(id, answer) => self.share_answer(id, answer),
             Msg::Update(version) => {

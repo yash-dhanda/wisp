@@ -18,7 +18,7 @@ use crate::{
     userscripts::js_string,
 };
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     fs,
     path::Path,
     time::{Duration, Instant},
@@ -28,12 +28,22 @@ use wry::{PageLoadEvent, WebContext, WebView, WebViewBuilder};
 const API: &str = "https://browser.yashnas.xyz/api/share";
 /// Site storage in one share, in bytes. The server takes 6 MB in all.
 const STORAGE_MAX: usize = 4_000_000;
-/// Sites looked at for storage, and how long one may take.
+/// Sites looked at for storage, how long one may take, and how long all of them.
 const SITES_MAX: usize = 200;
 const SITE_LIMIT: Duration = Duration::from_secs(4);
+const JOB_LIMIT: Duration = Duration::from_secs(90);
+/// How long the porter's browser may take to start.
+const START_LIMIT: Duration = Duration::from_secs(10);
+/// How long reading a profile's cookies may take, for the user and when it goes to sleep.
+#[cfg(windows)]
+const COOKIES_LIMIT: Duration = Duration::from_secs(10);
+#[cfg(windows)]
+const SESSION_LIMIT: Duration = Duration::from_secs(2);
 
-const READ_SITE: &str = "(()=>{try{const o=[];for(let i=0;i<localStorage.length;i++){const k=localStorage.key(i);o.push([k,localStorage.getItem(k)])}\
-                         return JSON.stringify([location.origin,o])}catch(e){return '[]'}})()";
+/// Both scripts answer `[origin of the page, answer]`: a page that comes late must not be taken for
+/// the one asked for now.
+const READ_SITE: &str = "(()=>{const o=[];try{for(let i=0;i<localStorage.length;i++){const k=localStorage.key(i);o.push([k,localStorage.getItem(k)])}}catch(e){}\
+                         return JSON.stringify([location.origin,o])})()";
 
 /// What came back from a background thread.
 pub enum Answer {
@@ -68,7 +78,7 @@ enum Then {
     Move { cookies: Vec<Cookie>, wake: bool, seen: bool },
     /// Moved: wake it again if it was awake.
     #[cfg(windows)]
-    Moved { wake: bool, seen: bool },
+    Moved { wake: bool, seen: bool, lost: Vec<String> },
 }
 
 struct Job {
@@ -78,9 +88,13 @@ struct Job {
     /// Sites still to visit. Writing: with what to store there.
     todo: VecDeque<(String, Vec<(String, String)>)>,
     at: Option<(String, Vec<(String, String)>)>,
+    /// Sites that did not answer in time. Each gets a second try after the others; those still here
+    /// at the end were left out, and the user is told.
+    missed: Vec<String>,
     writing: bool,
     got: Storage,
     limit: Instant,
+    end: Instant,
     then: Then,
 }
 
@@ -99,6 +113,10 @@ pub struct Sharing {
     /// The link someone sent, waiting for the user's yes; then what was in it, waiting for another.
     link: Option<(String, [u8; 32])>,
     got: Option<Box<Shared>>,
+    /// Cookies without an end date, of profiles that are asleep. WebView2 forgets them with the last
+    /// view of a profile, which would sign the user out of many sites each time it sleeps. In memory
+    /// only: like in any browser they end when wisp does. Never filled on other systems.
+    pub session: HashMap<String, Vec<Cookie>>,
     /// The server to use instead of `API` (self-test only).
     pub server: Option<String>,
 }
@@ -125,6 +143,13 @@ fn now() -> i64 {
 
 fn plural(n: usize, one: &str) -> String {
     format!("{n} {one}{}", if n == 1 { "" } else { "s" })
+}
+
+/// Some sites by name, the rest by number.
+fn some_sites(origins: &[String]) -> String {
+    let names: Vec<&str> = origins.iter().take(3).map(|o| o.split_once("://").map_or(o.as_str(), |(_, host)| host)).collect();
+    let more = origins.len() - names.len();
+    names.join(", ") + &if more > 0 { format!(" and {more} more") } else { String::new() }
 }
 
 /// The server's JSON answer, or its reason in words.
@@ -195,14 +220,14 @@ fn sites(place: Option<&str>, cookies: &[Cookie], data: &str) -> Vec<String> {
 /// All cookies of the view's profile.
 pub fn cookies(view: &WebView) -> Res<Vec<Cookie>> {
     #[cfg(windows)]
-    let all = crate::win::cookies(view)?;
+    let all = crate::win::cookies(view, COOKIES_LIMIT)?;
     #[cfg(not(windows))]
     let all: Vec<Cookie> = view.cookies()?.iter().filter_map(Cookie::from_view).collect();
     Ok(all.into_iter().take(share::COOKIES_MAX).collect())
 }
 
 /// Put `list` into the view's profile. How many the browser really kept.
-fn put_cookies(view: &WebView, list: &[Cookie]) -> Res<usize> {
+pub fn put_cookies(view: &WebView, list: &[Cookie]) -> Res<usize> {
     for c in list {
         #[cfg(windows)]
         let put = crate::win::set_cookie(view, c);
@@ -245,8 +270,8 @@ impl App {
             .with_autoplay(self.bench)
             .with_javascript_disabled()
             .with_on_page_load_handler(move |event, url| {
-                if matches!(event, PageLoadEvent::Finished) && url.starts_with("http") {
-                    let _ = tx.send_event(Msg::PorterAt(id));
+                if matches!(event, PageLoadEvent::Finished) {
+                    let _ = tx.send_event(Msg::PorterAt(id, url));
                 }
             });
         #[cfg(target_os = "macos")]
@@ -266,22 +291,58 @@ impl App {
         let view = self.host.attach(builder)?;
         #[cfg(windows)]
         crate::win::blank(&view).and_then(|()| crate::win::remember_data(&view, &dir)).map_err(|e| format!("This WebView2 is too old for that ({e}). Update Microsoft Edge WebView2 Runtime."))?;
+        // A sleeping profile's session cookies are wisp's to bring back.
+        if let Some(list) = self.sharing.session.get(name) {
+            put_cookies(&view, list)?;
+        }
         Ok(Porter { view, _ctx: ctx })
     }
 
-    /// Start sending the porter to `todo`, or finish at once when there is nowhere to go.
-    fn begin(&mut self, id: u64, name: &str, porter: Porter, todo: Storage, writing: bool, then: Then) -> Res {
-        self.sharing.job = Some(Job { id, name: name.to_string(), porter, todo: if cfg!(windows) { todo.into() } else { VecDeque::new() }, at: None, writing, got: Vec::new(), limit: Instant::now(), then });
-        self.share_step()
+    /// `view` is the last one of `name` and is about to close: keep the cookies that would go with it.
+    pub fn keep_session(&mut self, name: &str, view: &WebView) {
+        #[cfg(windows)]
+        if let Ok(mut list) = crate::win::cookies(view, SESSION_LIMIT) {
+            list.retain(|c| c.expires == 0);
+            if list.is_empty() {
+                self.sharing.session.remove(name);
+            } else {
+                self.sharing.session.insert(name.to_string(), list);
+            }
+        }
+        #[cfg(not(windows))]
+        let _ = (name, view);
     }
 
-    /// On to the next site, or to what comes after the last. Also run at `Sharing::due`: a site that
-    /// did not answer is left out.
+    /// Send the porter to `todo`, or finish at once when there is nowhere to go. The first site waits
+    /// until the porter's own empty page is up (`porter_at`): one asked for before that can be lost.
+    fn begin(&mut self, id: u64, name: &str, porter: Porter, todo: Storage, writing: bool, then: Then) -> Res {
+        let todo: VecDeque<_> = if cfg!(windows) { todo.into() } else { VecDeque::new() };
+        let (idle, now) = (todo.is_empty(), Instant::now());
+        self.sharing.job = Some(Job { id, name: name.to_string(), porter, todo, at: None, missed: Vec::new(), writing, got: Vec::new(), limit: now + START_LIMIT, end: now + JOB_LIMIT, then });
+        if idle { self.share_step() } else { Ok(()) }
+    }
+
+    /// On to the next site, or to what comes after the last. Also run at `Sharing::due`, when a site
+    /// has not answered.
     pub fn share_step(&mut self) -> Res {
         while let Some(job) = &mut self.sharing.job {
+            if let Some(site) = job.at.take()
+                && !job.missed.contains(&site.0)
+            {
+                job.missed.push(site.0.clone());
+                job.todo.push_back(site);
+            }
+            let now = Instant::now();
+            if now > job.end {
+                for (origin, _) in job.todo.drain(..) {
+                    if !job.missed.contains(&origin) {
+                        job.missed.push(origin);
+                    }
+                }
+            }
             job.at = job.todo.pop_front();
             let Some((origin, _)) = &job.at else { return self.share_done() };
-            job.limit = Instant::now() + SITE_LIMIT;
+            job.limit = now + SITE_LIMIT;
             if job.porter.view.load_url(&format!("{origin}/")).is_ok() {
                 return Ok(());
             }
@@ -289,15 +350,28 @@ impl App {
         Ok(())
     }
 
-    /// The porter is on a page: read or write that site's storage.
-    pub fn porter_at(&mut self, id: u64) -> Res {
+    /// The porter's page is up: its first, empty one, or a site, whose storage is now read or written.
+    pub fn porter_at(&mut self, id: u64, url: &str) -> Res {
         let tx = self.proxy.clone();
         let Some(job) = self.sharing.job.as_mut().filter(|j| j.id == id) else { return Ok(()) };
-        let Some((origin, items)) = &job.at else { return Ok(()) };
+        let Some((origin, items)) = &job.at else { return self.share_step() };
+        match share::origin_of(url) {
+            Some(here) if here == *origin => {}
+            // A site that was given up a moment ago, or no site at all.
+            None => return Ok(()),
+            Some(here) if job.missed.contains(&here) => return Ok(()),
+            // The browser goes to this site's https address by itself: no page can use what the http
+            // one stored.
+            Some(_) => {
+                let gone = job.at.take().filter(|_| job.writing);
+                job.missed.extend(gone.map(|(origin, _)| origin).filter(|o| !job.missed.contains(o)).into_iter().collect::<Vec<_>>());
+                return self.share_step();
+            }
+        }
         let js = if job.writing {
             let items: Vec<String> = items.iter().map(|(k, v)| format!("[{},{}]", js_string(k), js_string(v))).collect();
             // Only on the site it belongs to, whatever page came up.
-            format!("(o=>{{try{{if(location.origin!=={})return 'other';for(const [k,v] of o)localStorage.setItem(k,v)}}catch(e){{return 'full'}}return 'ok'}})([{}])", js_string(origin), items.join(","))
+            format!("(o=>{{let r='ok';try{{if(location.origin==={})for(const [k,v] of o)localStorage.setItem(k,v)}}catch(e){{r='full'}}return JSON.stringify([location.origin,r])}})([{}])", js_string(origin), items.join(","))
         } else {
             READ_SITE.to_string()
         };
@@ -310,14 +384,19 @@ impl App {
     /// What the page answered.
     pub fn porter_said(&mut self, id: u64, raw: &str) -> Res {
         let Some(job) = self.sharing.job.as_mut().filter(|j| j.id == id) else { return Ok(()) };
-        if !job.writing
-            && let Some(found) = json::parse(raw).and_then(|v| json::parse(v.str()?))
-            && let Some([origin, items]) = found.arr()
-            && let Some(origin) = origin.str().filter(|o| share::valid_origin(o))
-        {
-            let items = share::pairs(items);
-            if !items.is_empty() && !job.got.iter().any(|(o, _)| o == origin) {
-                job.got.push((origin.to_string(), items));
+        let Some(found) = json::parse(raw).and_then(|v| json::parse(v.str()?)) else { return Ok(()) };
+        let Some([from, said]) = found.arr() else { return Ok(()) };
+        // Only from the site asked for now. Anything else: its time runs out, and it is tried again.
+        let Some((origin, _)) = job.at.take_if(|(origin, _)| from.str() == Some(origin)) else { return Ok(()) };
+        job.missed.retain(|o| *o != origin);
+        if job.writing {
+            if said.str() != Some("ok") {
+                job.missed.push(origin); // the browser refused it; a second try would end the same
+            }
+        } else {
+            let items = share::pairs(said);
+            if !items.is_empty() && !job.got.iter().any(|(o, _)| *o == origin) {
+                job.got.push((origin, items));
             }
         }
         self.share_step()
@@ -326,11 +405,18 @@ impl App {
     /// Every site has been visited.
     fn share_done(&mut self) -> Res {
         let Some(job) = self.sharing.job.take() else { return Ok(()) };
-        let Job { id, name, porter, got, then, .. } = job;
+        let Job { id, name, porter, got, then, missed, .. } = job;
+        // Cookies were put in: those without an end date must outlive the porter.
+        if !matches!(then, Then::Send { .. }) {
+            self.keep_session(&name, &porter.view);
+        }
         drop(porter);
         match then {
-            Then::Send { choice, cookies } => self.share_send(id, &name, &choice, cookies, got),
-            Then::Settle { note } => {
+            Then::Send { choice, cookies } => self.share_send(id, &name, &choice, cookies, got, &missed),
+            Then::Settle { mut note } => {
+                if !missed.is_empty() {
+                    note.push_str(&format!(" What {} had saved could not be put in place.", some_sites(&missed)));
+                }
                 self.share_ui("sharein", &[("done", js_string(&note))]);
                 // One whose proxy stayed behind cannot open yet; the note says so.
                 if self.net.contains_key(&name) || !self.root.join(&name).join(network::LOCK).exists() { self.open(&name, None) } else { Ok(()) }
@@ -339,15 +425,21 @@ impl App {
             Then::Move { cookies, wake, seen } => {
                 let id = self.share_turn();
                 let porter = self.porter(&name, id, self.net.contains_key(&name))?;
+                // It may have been in this folder before: a login it has left since must not come back.
+                let _ = crate::win::drop_cookies(&porter.view);
                 put_cookies(&porter.view, &cookies)?;
-                self.begin(id, &name, porter, got, true, Then::Moved { wake, seen })
+                self.begin(id, &name, porter, got, true, Then::Moved { wake, seen, lost: missed })
             }
             #[cfg(windows)]
-            Then::Moved { wake, seen } => match (wake, seen) {
-                (true, true) => self.open(&name, None),
-                (true, false) => self.load(&name, None),
-                _ => Ok(()),
-            },
+            Then::Moved { wake, seen, mut lost } => {
+                match (wake, seen) {
+                    (true, true) => self.open(&name, None)?,
+                    (true, false) => self.load(&name, None)?,
+                    _ => {}
+                }
+                lost.extend(missed);
+                if lost.is_empty() { Ok(()) } else { Err(format!("{name} kept its cookies, but what {} had saved could not be brought along.", some_sites(&lost)).into()) }
+            }
         }
     }
 
@@ -397,7 +489,7 @@ impl App {
             let _ = fs::write(self.root.join(name).join("last_url"), url);
         }
         if !choice.logins {
-            return self.share_send(id, name, &choice, Vec::new(), Vec::new());
+            return self.share_send(id, name, &choice, Vec::new(), Vec::new(), &[]);
         }
         self.share_busy("shareout", &format!("Collecting {name}'s logins…"));
         let porter = self.porter(name, id, self.net.contains_key(name))?;
@@ -406,7 +498,7 @@ impl App {
         self.begin(id, name, porter, todo, false, Then::Send { choice, cookies: list })
     }
 
-    fn share_send(&mut self, id: u64, name: &str, choice: &Choice, cookies: Vec<Cookie>, mut storage: Storage) -> Res {
+    fn share_send(&mut self, id: u64, name: &str, choice: &Choice, cookies: Vec<Cookie>, mut storage: Storage, missed: &[String]) -> Res {
         let dir = self.root.join(name);
         let proxy = network::load_checked(&dir)?; // the upload goes through it, or not at all
         // Small ones first, so one huge site does not keep the others out.
@@ -444,6 +536,9 @@ impl App {
         }
         if dropped > 0 {
             parts.push(format!("without the saved data of {}, which was too big", plural(dropped, "site")));
+        }
+        if !missed.is_empty() {
+            parts.push(format!("without what {} saved, which could not be read", some_sites(missed)));
         }
         self.share_ui("shareout", &[("busy", js_string("Encrypting and uploading…")), ("summary", js_string(&parts.join(", ")))]);
         let (tx, api, hours) = (self.proxy.clone(), self.sharing.api(), choice.hours);
@@ -629,7 +724,9 @@ impl App {
                 }
                 let id = self.share_turn();
                 let porter = self.porter(name, id, self.net.contains_key(name))?;
-                put_cookies(&porter.view, &list)?
+                let kept = put_cookies(&porter.view, &list)?;
+                self.keep_session(name, &porter.view);
+                kept
             }
         };
         let note = if kept == list.len() { format!("Added {} to {name}.", plural(kept, "cookie")) } else { format!("Added {kept} of {} to {name}. The browser refused the others.", plural(list.len(), "cookie")) };
