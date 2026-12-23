@@ -5,6 +5,9 @@ import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
+/** "1 cookie", "2 cookies". */
+fun plural(n: Int, what: String) = "$n $what" + if (n == 1) "" else "s"
+
 // Cookies as text: what WebView says about its own, what cookie files hold, and what WebView is told. No Android classes here.
 
 /** `domain` has no leading dot; `hostOnly` cookies go to that host alone, others to its subdomains too. `expires` is in seconds, 0 for a session cookie. */
@@ -18,6 +21,7 @@ data class WebCookie(
 }
 
 private val HOST = Regex("(?=.{1,253}$)[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?(\\.[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?)*")
+private val IP = Regex("[0-9.]+|.*:.*")
 const val COOKIES_MAX = 5000
 
 /** A cookie from someone else's file is checked before WebView sees it: no control characters, no `;` that would add attributes. */
@@ -68,9 +72,11 @@ fun cookieLine(c: WebCookie): String = buildString {
 
 /**
  * Cookies the user pasted: JSON from a cookie extension (Cookie-Editor, EditThisCookie, a Playwright storage state), a Netscape
- * cookies.txt, or a plain `a=1; b=2` line, which belongs to `host`. Expired and broken ones are left out.
+ * cookies.txt, or a plain `a=1; b=2` line, which belongs to `site` ("https://www.example.com"). Such a line does not say more, so
+ * its cookies go to the whole site, with and without www, and to a http:// site as they are. Expired and broken ones are left out.
  */
-fun parseCookieText(text: String, host: String?, now: Long): List<WebCookie> {
+fun parseCookieText(text: String, site: String?, now: Long): List<WebCookie> {
+    val host = site?.let(::hostOf)?.lowercase()
     val t = text.trim()
     val got = when {
         t.isEmpty() -> emptyList()
@@ -78,7 +84,10 @@ fun parseCookieText(text: String, host: String?, now: Long): List<WebCookie> {
         t.lineSequence().any { it.count { c -> c == '\t' } >= 6 } -> t.lineSequence().mapNotNull(::fromNetscape).toList()
         host != null && '=' in t -> t.removePrefix("Cookie:").split(';', '\n').mapNotNull { p ->
             val i = p.indexOf('=').takeIf { it > 0 } ?: return@mapNotNull null
-            WebCookie(p.substring(0, i).trim(), p.substring(i + 1).trim(), host.lowercase(), true, secure = true)
+            val name = p.substring(0, i).trim()
+            val alone = name.startsWith("__Host-") || IP.matches(host) // the browser takes these for one host only
+            val whole = host.removePrefix("www.").takeIf { '.' in it && !alone } ?: host
+            WebCookie(name, p.substring(i + 1).trim(), whole, alone, secure = !site.startsWith("http://", true) || name.startsWith("__"))
         }
         else -> emptyList()
     }

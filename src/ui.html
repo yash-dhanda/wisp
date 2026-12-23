@@ -737,6 +737,14 @@
     } catch { return ''; }
   }
 
+  // Whose cookies a pasted name=value line holds: the page's own host, and http:// when it is not a secure page.
+  function cookieSite(n) {
+    try {
+      const u = new URL(S.sites[n] || '');
+      return u.protocol === 'https:' ? u.hostname : u.protocol === 'http:' ? 'http://' + u.hostname : '';
+    } catch { return ''; }
+  }
+
   // Last state pushed by Rust, plus what is being edited locally.
   let S = { all: [], live: [], active: '', address: '', max: 0, pinned: [], lite: [], loading: [], sites: {}, proxied: {}, wispMB: 0, freeMB: 0, floorMB: 0, pull: true, updates: true, update: '', busy: '' };
   let P = new Set(), L = new Set(), LD = new Set();
@@ -1559,7 +1567,7 @@
   $('x-take').onclick = () => { shareErr(''); shareBusy('Opening…'); post('share_take'); };
   $('x-throw').onclick = shareClose;
   $('x-accept').onclick = () => { shareErr(''); shareBusy('Adding…'); post('share_accept'); };
-  $('x-to-cookies').onclick = () => { $('x-site').value = site(X.name) || ''; shareView('cookies'); };
+  $('x-to-cookies').onclick = () => { $('x-site').value = cookieSite(X.name); shareView('cookies'); };
   $('x-file').onchange = async () => { const f = $('x-file').files[0]; if (f && f.size < 8e6) $('x-text').value = await f.text(); else if (f) shareErr('That file is too big for cookies.'); };
   $('x-cookies-view').onsubmit = () => {
     shareErr('');

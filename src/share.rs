@@ -406,8 +406,10 @@ pub fn parse_link(text: &str) -> Option<(String, [u8; 32])> {
 
 /// Cookies the user pasted: JSON from a cookie extension (Cookie-Editor, EditThisCookie, a
 /// Playwright storage state), a Netscape cookies.txt, or a plain `a=1; b=2` line, which belongs to
-/// `host`. Expired and broken ones are left out.
-pub fn parse_cookies(text: &str, host: Option<&str>, now: i64) -> Vec<Cookie> {
+/// `site`, an origin like `https://www.example.com`. Such a line does not say more, so its cookies
+/// go to the whole site, with and without www, and to an http:// site as they are. Expired and
+/// broken ones are left out.
+pub fn parse_cookies(text: &str, site: Option<&str>, now: i64) -> Vec<Cookie> {
     let text = text.trim().trim_start_matches('\u{feff}');
     let got: Vec<Cookie> = if text.starts_with(['[', '{']) {
         let root = json::parse(text);
@@ -415,16 +417,20 @@ pub fn parse_cookies(text: &str, host: Option<&str>, now: i64) -> Vec<Cookie> {
         items.unwrap_or_default().iter().filter_map(from_extension).collect()
     } else if text.lines().any(|l| l.matches('\t').count() >= 6) {
         text.lines().filter_map(from_netscape).collect()
-    } else if let Some(host) = host {
+    } else if let Some((scheme, at)) = site.and_then(|s| s.split_once("://")) {
+        let host = at.split(':').next().unwrap_or(at).to_ascii_lowercase();
+        let ip = host.parse::<std::net::Ipv4Addr>().is_ok();
+        let whole = host.strip_prefix("www.").filter(|h| h.contains('.')).unwrap_or(&host);
         let one = |pair: &str| {
-            let (name, value) = pair.split_once('=').filter(|(n, _)| !n.trim().is_empty())?;
+            let (name, value) = pair.split_once('=').map(|(n, v)| (n.trim(), v.trim())).filter(|(n, _)| !n.is_empty())?;
+            let alone = ip || name.starts_with("__Host-"); // the browser takes these for one host only
             Some(Cookie {
-                name: name.trim().to_string(),
-                value: value.trim().to_string(),
-                domain: host.to_ascii_lowercase(),
-                host_only: true,
+                name: name.to_string(),
+                value: value.to_string(),
+                domain: if alone { host.clone() } else { whole.to_string() },
+                host_only: alone,
                 path: "/".to_string(),
-                secure: true,
+                secure: scheme != "http" || name.starts_with("__"),
                 ..Cookie::default()
             })
         };
@@ -581,9 +587,15 @@ mod tests {
         let got = parse_cookies(txt, None, now);
         assert_eq!(got[0], Cookie { expires: 1_900_000_000, secure: true, ..cookie("sid", "v", "example.com") });
         assert_eq!(got[1], Cookie { host_only: true, http_only: true, path: "/x".into(), ..cookie("b", "2", "e.com") });
-        let line = parse_cookies("Cookie: a=1; b=x=y; a=2; =z", Some("Shop.example.com"), now);
+        let line = parse_cookies("Cookie: a=1; b=x=y; a=2; =z", Some("https://Shop.example.com"), now);
         assert_eq!(line.iter().map(|c| (c.name.as_str(), c.value.as_str())).collect::<Vec<_>>(), [("a", "1"), ("b", "x=y")]);
-        assert!(line.iter().all(|c| c.secure && c.host_only && c.domain == "shop.example.com"));
+        assert!(line.iter().all(|c| c.secure && !c.host_only && c.domain == "shop.example.com"));
+        // Pasted for www, a login must reach the site with and without it; a __Host- cookie belongs to the one host; http stays http.
+        let www = parse_cookies("a=1; __Host-b=2", Some("https://www.example.com"), now);
+        assert_eq!(www[0], Cookie { secure: true, ..cookie("a", "1", "example.com") });
+        assert_eq!(www[1], Cookie { secure: true, host_only: true, ..cookie("__Host-b", "2", "www.example.com") });
+        assert_eq!(parse_cookies("a=1", Some("http://10.0.0.7:8080"), now), [Cookie { host_only: true, ..cookie("a", "1", "10.0.0.7") }]);
+        assert_eq!(parse_cookies("a=1", Some("https://www.com"), now)[0].domain, "www.com");
         for nothing in ["", "a=1", "[", "{}", "hello"] {
             assert_eq!(parse_cookies(nothing, None, now), [], "{nothing:?}");
         }

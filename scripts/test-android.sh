@@ -58,7 +58,7 @@ if [ $release = 1 ]; then
   a shell pm grant app.wisp android.permission.POST_NOTIFICATIONS 2>/dev/null || true
   a shell am start -W -n app.wisp/.MainActivity > /dev/null; sleep 3
   a exec-out screencap -p > "$out/release-1-first.png"
-  a shell input tap 540 420; sleep 1; a shell input text first; a shell input keyevent 66; sleep 6
+  a shell input tap 540 420; sleep 1; a shell input text first; a shell input keyevent 66; sleep 12
   a exec-out screencap -p > "$out/release-2-profile.png"
   a shell am start -W -a android.intent.action.VIEW -d "https://example.com" app.wisp > /dev/null; sleep 3
   a exec-out screencap -p > "$out/release-3-link.png"

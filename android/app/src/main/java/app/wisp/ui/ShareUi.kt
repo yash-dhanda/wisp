@@ -39,6 +39,7 @@ import app.wisp.ShareChoice
 import app.wisp.ShareIn
 import app.wisp.ShareOut
 import app.wisp.hostOf
+import app.wisp.plural
 
 @Composable
 private fun Warning(text: String) {
@@ -136,7 +137,7 @@ fun SharedDialog(hub: Hub, i: ShareIn) {
                     val sites = got.sites()
                     if (sites.isNotEmpty()) {
                         Warning("You will be signed in as the person who sent this. They can see what you do in these accounts, so do not enter your own passwords or cards there.")
-                        Text("${got.cookies.size} cookies for ${sites.size} sites: " + sites.take(8).joinToString() + if (sites.size > 8) " and ${sites.size - 8} more" else "")
+                        Text("${plural(got.cookies.size, "cookie")} for ${plural(sites.size, "site")}: " + sites.take(8).joinToString() + if (sites.size > 8) " and ${sites.size - 8} more" else "")
                     } else Text("It has no logins in it.")
                     if (got.history.isNotEmpty()) Text("${got.history.size} pages of history")
                     if (got.proxy.kind != ProxyKind.None) Text("Its pages go through the sender's proxy, ${got.proxy.host}. Whoever runs it sees which sites you open.")
@@ -163,7 +164,7 @@ fun SharedDialog(hub: Hub, i: ShareIn) {
 @Composable
 fun CookiesDialog(hub: Hub, name: String, here: String, onDone: () -> Unit) {
     var text by remember { mutableStateOf("") }
-    var site by remember { mutableStateOf(hostOf(here)?.removePrefix("www.").orEmpty()) }
+    var site by remember { mutableStateOf(hostOf(here)?.let { if (here.startsWith("http://")) "http://$it" else it }.orEmpty()) }
     var error by remember { mutableStateOf<String?>(null) }
     val plain = text.trim().let { it.isNotEmpty() && it[0] != '[' && it[0] != '{' && '\t' !in it }
     AlertDialog(

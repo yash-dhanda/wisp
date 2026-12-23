@@ -57,7 +57,7 @@ class AppTest {
         while (!ok()) {
             if (SystemClock.uptimeMillis() > end) {
                 shot("failed-" + what.filter { it.isLetterOrDigit() || it == ' ' }.replace(' ', '-').take(50))
-                throw AssertionError("timed out waiting for $what\n  message: ${state.message}\n  awake: ${state.live}, on screen: ${state.active}\n  site: ${synchronized(stage.asks) { stage.asks.takeLast(12) }}\n  proxies: ${synchronized(stage.tunnels) { stage.tunnels.takeLast(8) }} strangers: ${stage.strangers.size}\n  screen: ${labels().take(40)}")
+                throw AssertionError("timed out waiting for $what\n  message: ${state.message}\n  awake: ${state.live}, on screen: ${state.active}\n  site: ${synchronized(stage.asks) { stage.asks.takeLast(12) }}\n  proxies: ${synchronized(stage.tunnels) { stage.tunnels.takeLast(8) }} strangers: ${stage.strangers.size}\n  screen: ${labels().take(80)}")
             }
             SystemClock.sleep(60)
         }
@@ -69,8 +69,9 @@ class AppTest {
         File(app.filesDir, "shots").apply { mkdirs() }.let { File(it, "$name.png") }.outputStream().use { pic.compress(Bitmap.CompressFormat.PNG, 90, it) }
     }
 
-    /** What is on the screen, the top window first. */
+    /** What is on the screen, the top window first. UiAutomation answers from a copy that misses changes, so that is thrown away first. */
     private fun nodes(topOnly: Boolean = false): List<AccessibilityNodeInfo> {
+        if (Build.VERSION.SDK_INT >= 34) ui.clearCache() else ui.serviceInfo = ui.serviceInfo
         val out = ArrayList<AccessibilityNodeInfo>()
         fun walk(n: AccessibilityNodeInfo?) { n ?: return; out.add(n); for (i in 0 until n.childCount) walk(n.getChild(i)) }
         val windows = ui.windows.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }.sortedByDescending { it.layer }
@@ -209,7 +210,7 @@ class AppTest {
     @Test fun b_aWholeProfileIsSharedOnceAndOnlyOnce() {
         fresh("giver", "/in"); waitFor("giver to sign in") { stage.saw("/saw?ck=tmp%3D2&ls=t0k3n").isNotEmpty() }
         fresh("other", "/page-other")
-        main { assertNull(hub.importCookies("other", "private=zzz", stage.address)) }
+        main { assertNull(hub.importCookies("other", "private=zzz", stage.near(""))) }
         waitFor("other's cookie") { stage.saw("/page-other").any { it.cookie == "private=zzz" } }
         main { hub.open("giver"); hub.dismissMessage() }
 
@@ -225,7 +226,7 @@ class AppTest {
         }
         val link = make()
         shot("11-share-link")
-        assertTrue(state.shareOut!!.summary, state.shareOut!!.summary.startsWith("2 cookies from 1 sites, 1 pages of history"))
+        assertTrue(state.shareOut!!.summary, state.shareOut!!.summary.startsWith("2 cookies from 1 site, 1 page of history"))
         val sealed = String(stage.shares.values.single(), Charsets.ISO_8859_1)
         for (secret in listOf("secret1", "t0k3n", "giver", stage.address)) assertFalse("the server can read $secret", sealed.contains(secret))
         val key = link.substringAfterLast('.')
@@ -281,7 +282,7 @@ class AppTest {
         waitFor("cook's page") { stage.saw("/page-cook").isNotEmpty() }
         menu("Import cookies")
         type(0, "sid=typed; theme=dark")
-        waitFor("the site is filled in") { nodes(true).any { it.isEditable && it.label() == stage.address } }
+        waitFor("the site is filled in") { nodes(true).any { it.isEditable && it.label() == "http://${stage.address}" } }
         shot("20-import-cookies")
         tap("Import")
         waitFor("the page to come back with them") { stage.saw("/page-cook").any { it.cookie.split("; ").toSet() == setOf("sid=typed", "theme=dark") } }
@@ -291,7 +292,7 @@ class AppTest {
             hub.sleep("cook")
             assertNull(hub.importCookies("cook", "[{\"name\":\"sid\",\"value\":\"json\",\"domain\":\"${stage.address}\",\"hostOnly\":true,\"httpOnly\":true,\"expirationDate\":$later},{\"name\":\"old\",\"value\":\"x\",\"domain\":\"${stage.address}\",\"expirationDate\":1000}]", ""))
         }
-        waitFor("them to be stored") { state.message?.startsWith("Added 1 cookies to cook") == true }
+        waitFor("them to be stored") { state.message?.startsWith("Added 1 cookie to cook") == true }
         val n = stage.saw("/page-cook").size
         main { hub.open("cook") }
         waitFor("cook to wake") { stage.saw("/page-cook").size > n }
@@ -433,6 +434,23 @@ class AppTest {
         drag(.25f, .80f); SystemClock.sleep(1_500)
         assertEquals("switched off, it does nothing", 2, stage.saw("/long").size)
         main { hub.setPull(true) }
+    }
+
+    /** A site asks "light or dark?": the answer is the phone's own setting, also when it changes while a page is open. */
+    @Test fun i_pagesAreToldThePhonesLightOrDark() {
+        fun phone(dark: Boolean) = ui.executeShellCommand("cmd uimode night " + if (dark) "yes" else "no").close()
+        fun told(name: String) = js(name, "matchMedia('(prefers-color-scheme: dark)').matches")
+        try {
+            phone(false); SystemClock.sleep(1_500)
+            fresh("lamp"); waitFor("lamp's page") { stage.saw("/page-lamp").isNotEmpty() && "lamp" !in state.loading }
+            assertEquals("light phone", "false", told("lamp"))
+            phone(true)
+            waitFor("the open page to turn dark") { told("lamp") == "true" }
+            SystemClock.sleep(800); tap("Menu"); shot("71-dark-menu"); ins.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            main { hub.sleep("lamp"); hub.open("lamp") }
+            waitFor("lamp again") { stage.saw("/page-lamp").size == 2 && "lamp" !in state.loading }
+            assertEquals("dark phone, new page", "true", told("lamp"))
+        } finally { phone(false); SystemClock.sleep(1_000) }
     }
 
     /** Pictures of the remaining screens, to look at. */

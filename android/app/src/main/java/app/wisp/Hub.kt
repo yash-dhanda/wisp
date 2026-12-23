@@ -465,13 +465,13 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
 
     /** Cookies the user pasted, into profile `name`: from a cookie extension, a cookies.txt, or a plain "a=1; b=2" line for `site`. Returns why not, or null. */
     fun importCookies(name: String, text: String, site: String): String? {
-        val host = hostOf(if ("://" in site) site else "https://${site.trim()}")?.takeIf { '.' in it }
-        val list = parseCookieText(text, host, System.currentTimeMillis() / 1000)
+        val at = site.trim().let { if ("://" in it) it else "https://$it" }.takeIf { '.' in hostOf(it).orEmpty() }
+        val list = parseCookieText(text, at, System.currentTimeMillis() / 1000)
         if (list.isEmpty()) return "wisp found no cookies in that. It reads the JSON a cookie extension exports, a cookies.txt file, or name=value pairs with the site filled in."
         val cm = try { ProfileStore.getInstance().getOrCreateProfile(profiles.engineId(name)).cookieManager } catch (e: Throwable) { return "Could not open the profile: ${e.message}" }
         ProfileData.putCookies(cm, list) { n ->
             live[name]?.page?.view?.reload()
-            say(if (n == list.size) "Added $n cookies to $name." else "Added $n of ${list.size} cookies to $name. WebView refused the others.")
+            say(if (n == list.size) "Added ${plural(n, "cookie")} to $name." else "Added $n of ${plural(list.size, "cookie")} to $name. WebView refused the others.")
         }
         return null
     }

@@ -80,15 +80,16 @@ object ProfileData {
         }
     }
 
-    private const val READ = "(function(){try{var o=[];for(var i=0;i<localStorage.length;i++){var k=localStorage.key(i);o.push([k,localStorage.getItem(k)])}return JSON.stringify(o)}catch(e){return '[]'}})()"
+    private const val READ = "(function(){try{var o=[];for(var i=0;i<localStorage.length;i++){var k=localStorage.key(i);o.push([k,localStorage.getItem(k)])}return JSON.stringify(o)}catch(e){return null}})()"
 
     /** `done` gets what the sites saved, and the sites that did not answer. */
     fun readStorage(context: Context, engineId: String, origins: List<String>, done: (Map<String, Map<String, String>>, List<String>) -> Unit) {
         val out = LinkedHashMap<String, Map<String, String>>()
         visit(context, engineId, origins, { READ }, { origin, raw ->
-            val rows = runCatching { Json.read(Json.read(raw.orEmpty()) as String) as List<*> }.getOrDefault(emptyList<Any>())
+            val rows = runCatching { Json.read(Json.read(raw.orEmpty()) as String) as List<*> }.getOrNull() ?: return@visit false
             val map = rows.mapNotNull { r -> (r as? List<*>)?.let { (it.getOrNull(0) as? String ?: return@let null) to (it.getOrNull(1) as? String ?: return@let null) } }.toMap()
             if (map.isNotEmpty()) out[origin] = map
+            true
         }) { missed -> done(out, missed) }
     }
 
@@ -97,17 +98,17 @@ object ProfileData {
         var ok = 0
         visit(context, engineId, storage.keys.toList(), { o ->
             "(function(d){try{d.forEach(function(e){localStorage.setItem(e[0],e[1])});return 1}catch(e){return 0}})(${Json.write(storage.getValue(o).map { listOf(it.key, it.value) })})"
-        }, { _, raw -> if (raw == "1") ok++ }) { done(ok) }
+        }, { _, raw -> (raw == "1").also { if (it) ok++ } }) { done(ok) }
     }
 
     /**
      * Run a script in an empty page of each origin, one after another, in a hidden view of the profile. A site that does not
-     * answer in time is tried once more at the end; `done` gets those that never did. The page is text handed
+     * answer in time, or whose answer `got` calls no good, is tried once more at the end; `done` gets those that never did. The page is text handed
      * to WebView with the origin as its address: the site's own code never runs, and every request the view might still make is
      * answered here with nothing, so a profile whose proxy is down stays silent. Main thread.
      */
     @SuppressLint("SetJavaScriptEnabled")
-    private fun visit(context: Context, engineId: String, origins: List<String>, js: (String) -> String, got: (String, String?) -> Unit, done: (List<String>) -> Unit) {
+    private fun visit(context: Context, engineId: String, origins: List<String>, js: (String) -> String, got: (String, String?) -> Boolean, done: (List<String>) -> Unit) {
         if (origins.isEmpty()) return done(emptyList())
         val main = Handler(Looper.getMainLooper())
         val view = WebView(context)
@@ -118,6 +119,7 @@ object ProfileData {
         var at = -1
         var asked = false
         var over = false
+        fun missedOne() { if (missed.add(todo[at])) todo.add(todo[at]) }
         fun next() {
             main.removeCallbacksAndMessages(null)
             if (over) return
@@ -125,21 +127,24 @@ object ProfileData {
             asked = false
             val here = at
             main.postDelayed({
-                if (here == at && !over) { // one stuck site must not hold up the rest
-                    if (missed.add(todo[here])) todo.add(todo[here])
-                    next()
-                }
+                if (here == at && !over) { missedOne(); next() } // one stuck site must not hold up the rest
             }, 4_000)
             view.loadDataWithBaseURL(todo[at] + "/", "<!doctype html><title>wisp</title>", "text/html", "utf-8", null)
         }
         view.webViewClient = object : WebViewClient() {
-            override fun shouldInterceptRequest(v: WebView, request: WebResourceRequest) =
-                WebResourceResponse("text/plain", "utf-8", 204, "Empty", emptyMap(), ByteArrayInputStream(ByteArray(0)))
+            // The empty page itself comes by here too, as a data: address. Answered with nothing, it would never open.
+            override fun shouldInterceptRequest(v: WebView, request: WebResourceRequest) = if (request.url.scheme == "data") null
+                else WebResourceResponse("text/plain", "utf-8", 204, "Empty", emptyMap(), ByteArrayInputStream(ByteArray(0)))
             override fun onPageFinished(v: WebView, url: String) {
                 val here = at
                 if (over || asked || here < 0 || !url.startsWith(todo[here] + "/")) return
                 asked = true
-                v.evaluateJavascript(js(todo[here])) { raw -> if (!over && here == at) { missed.remove(todo[here]); guarded("storage") { got(todo[here], raw) }; next() } }
+                v.evaluateJavascript(js(todo[here])) { raw ->
+                    if (over || here != at) return@evaluateJavascript
+                    if (runCatching { got(todo[here], raw) }.getOrDefault(false)) missed.remove(todo[here])
+                    else { android.util.Log.w("wisp", "a hidden page could not reach its site's storage"); missedOne() }
+                    next()
+                }
             }
             override fun onRenderProcessGone(v: WebView, detail: RenderProcessGoneDetail): Boolean {
                 if (!over) { over = true; main.removeCallbacksAndMessages(null); guarded("storage page") { v.destroy() }; done((missed + todo.drop(at.coerceAtLeast(0))).distinct()) }

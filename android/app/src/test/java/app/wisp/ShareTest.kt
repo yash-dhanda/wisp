@@ -81,7 +81,14 @@ class ShareTest {
             listOf(WebCookie("auth", "v1", "x.com", false, "/", 1_900_000_000, true, true), WebCookie("t", "3", "y.com", true, "/a")),
             parseCookieText("# Netscape HTTP Cookie File\n#HttpOnly_.x.com\tTRUE\t/\tTRUE\t1900000000\tauth\tv1\r\ny.com\tFALSE\t/a\tFALSE\t0\tt\t3\n", null, now),
         )
-        assertEquals(listOf("a" to "1", "b" to "x=y"), parseCookieText("Cookie: a=1; b=x=y", "z.com", now).map { it.name to it.value })
+        assertEquals(listOf("a" to "1", "b" to "x=y"), parseCookieText("Cookie: a=1; b=x=y", "https://z.com", now).map { it.name to it.value })
+        // Pasted for www.z.com, a login must reach z.com and www.z.com; a __Host- cookie belongs to the one host; http stays http.
+        assertEquals(
+            listOf(WebCookie("a", "1", "z.com", false, secure = true), WebCookie("__Host-b", "2", "www.z.com", true, secure = true)),
+            parseCookieText("a=1; __Host-b=2", "https://www.Z.com/x", now),
+        )
+        assertEquals(listOf(WebCookie("a", "1", "10.0.0.7", true)), parseCookieText("a=1", "http://10.0.0.7:8080/", now))
+        assertEquals("www.com", parseCookieText("a=1", "https://www.com", now).single().domain)
         for (none in listOf("", "hello", "{}", "[1,2", "a=1")) assertEquals(none, emptyList<WebCookie>(), parseCookieText(none, null, now))
     }
 

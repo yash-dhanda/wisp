@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
@@ -76,7 +77,7 @@ fun Menu(hub: Hub, s: HubState, onFind: () -> Unit, onBattery: () -> Unit, onSha
     }
 
     IconButton(onClick = { settings = false; open = true }) { Icon(Icons.Filled.MoreVert, "Menu") }
-    if (open) ModalBottomSheet(onDismissRequest = { open = false }, sheetState = sheet) {
+    if (open) ModalBottomSheet(onDismissRequest = { open = false }, modifier = Modifier.statusBarsPadding(), sheetState = sheet) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 12.dp).padding(bottom = 12.dp)) {
             if (settings) {
                 BackHandler { settings = false }

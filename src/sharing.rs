@@ -774,8 +774,7 @@ impl App {
         }
         let site = site.trim();
         let origin = share::origin_of(&if site.contains("://") { site.to_string() } else { format!("https://{site}") });
-        let host = origin.as_deref().and_then(|o| o.split("://").nth(1)?.split(':').next()).filter(|h| h.contains('.'));
-        let list = share::parse_cookies(text, host, now());
+        let list = share::parse_cookies(text, origin.as_deref().filter(|o| o.contains('.')), now());
         if list.is_empty() {
             return Err("wisp found no cookies in that. It reads the JSON a cookie extension exports, a cookies.txt file, or name=value pairs with the site filled in.".into());
         }

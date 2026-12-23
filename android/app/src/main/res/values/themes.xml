@@ -1,5 +1,6 @@
 <resources>
-    <style name="Theme.Wisp" parent="android:Theme.Material.NoActionBar">
-        <item name="android:windowBackground">@android:color/black</item>
+    <!-- Light by day, dark by night (values-night): WebView tells sites which one the phone wants by this theme. -->
+    <style name="Theme.Wisp" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@android:color/white</item>
     </style>
 </resources>

@@ -74,7 +74,7 @@ class Sharing(private val app: Application, private val context: Context, privat
                     if (me != gen) { cancel(up.id, up.revoke, name); return@post } // the sheet was closed meanwhile: nobody has this link
                     revoke = up.id to up.revoke
                     val parts = listOfNotNull(
-                        "${cookies.size} cookies from ${shared.sites().size} sites".takeIf { choice.logins }, "${history.size} pages of history".takeIf { choice.history },
+                        "${plural(cookies.size, "cookie")} from ${plural(shared.sites().size, "site")}".takeIf { choice.logins }, "${plural(history.size, "page")} of history".takeIf { choice.history },
                         "the proxy and its login".takeIf { shared.proxy.kind != ProxyKind.None }, "$dropped sites' saved data was too big and stayed out".takeIf { dropped > 0 },
                         "what ${silent.take(5).joinToString { hostOf(it) ?: it }} saved could not be read and stayed out".takeIf { silent.isNotEmpty() },
                     )
@@ -204,7 +204,7 @@ class Sharing(private val app: Application, private val context: Context, privat
             ProfileData.putCookies(ProfileStore.getInstance().getOrCreateProfile(engine).cookieManager, got.cookies) { n ->
                 ProfileData.writeStorage(context, engine, got.storage) { stored ->
                     val lost = got.storage.size - stored
-                    end("Added $name with $n of ${got.cookies.size} cookies" + (if (lost > 0) "; what $lost sites had saved could not be put in place" else "") + ". Sites that keep the login elsewhere will ask you to sign in.")
+                    end("Added $name with $n of ${plural(got.cookies.size, "cookie")}" + (if (lost > 0) "; what ${plural(lost, "site")} had saved could not be put in place" else "") + ". Sites that keep the login elsewhere will ask you to sign in.")
                 }
             }
         } catch (e: Throwable) { end("Added $name, but its logins could not be put in place: ${e.message}") }

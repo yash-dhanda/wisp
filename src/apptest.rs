@@ -251,7 +251,7 @@ impl Lab {
             lab.click("shareClose(); post('open:giver-2')")?;
             lab.until("the profile to wake", |app, _| app.live.contains_key("giver-2").then_some(()))?;
             let got = lab.cookies("giver-2");
-            for want in ["wide=1@example.com and below", if cfg!(windows) { "narrow=2@www.example.com" } else { "narrow=2@www.example.com and below" }, if cfg!(windows) { "a=1@shop.example.com" } else { "b=2@shop.example.com and below" }] {
+            for want in ["wide=1@example.com and below", if cfg!(windows) { "narrow=2@www.example.com" } else { "narrow=2@www.example.com and below" }, "b=2@shop.example.com and below"] {
                 ensure(got.iter().any(|c| c == want), &format!("no {want} in {got:?}"))?;
             }
             lab.click(&import("nothing here"))?;

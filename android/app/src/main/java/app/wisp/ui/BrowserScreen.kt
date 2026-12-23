@@ -62,7 +62,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import android.view.View
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import app.wisp.Bookmark
 import app.wisp.Hub
 import app.wisp.HubState
@@ -159,7 +164,7 @@ fun BrowserScreen(hub: Hub, s: HubState, onSwitcher: () -> Unit, onBattery: () -
                 Modifier.size(46.dp).combinedClickable(
                     onClick = onSwitcher, onClickLabel = "Profiles",
                     onLongClick = { hub.openPrevious() }, onLongClickLabel = "Previous profile",
-                ),
+                ).semantics { contentDescription = "Profiles"; stateDescription = "${s.live.size} awake"; role = Role.Button },
                 contentAlignment = Alignment.Center,
             ) {
                 Box(Modifier.size(26.dp).border(2.dp, MaterialTheme.colorScheme.onSurface, RoundedCornerShape(6.dp)), contentAlignment = Alignment.Center) {
