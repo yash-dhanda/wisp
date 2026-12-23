@@ -228,6 +228,11 @@ class AppTest {
         assertTrue("the key never leaves the phone", synchronized(stage.asks) { stage.asks.none { key in it.path } })
         tap("Done")
 
+        // What "Open in wisp" on the site does (site/static/p.js): Android must read the same link out of it.
+        val button = Intent.parseUri("intent://" + link.removePrefix("https://") + "#Intent;scheme=https;package=app.wisp;end", Intent.URI_INTENT_SCHEME)
+        assertEquals(link, button.dataString)
+        assertEquals("app.wisp.MainActivity", button.resolveActivity(app.packageManager)?.className)
+
         // The link comes in as a tap in another app does.
         fun follow() = app.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link)).setPackage(app.packageName).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         follow()

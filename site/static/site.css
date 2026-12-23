@@ -149,7 +149,7 @@ footer .wrap { display: flex; flex-wrap: wrap; gap: 10px 34px; }
 footer p { max-width: 46em; }
 
 /* ---- /p/: a shared profile ---- */
-.gift { min-height: 100vh; min-height: 100svh; background: var(--ink) url(../film/wide-5.webp) 60% 50% / cover; color: var(--fog); display: grid; align-content: end; padding: 110px var(--gut) 7vh; }
+.gift { min-height: 100vh; min-height: 100svh; background: var(--ink) url(../film/wide-gift.webp) 62% 50% / cover; color: var(--fog); display: grid; align-content: end; padding: 110px var(--gut) 7vh; }
 .gift main { max-width: 40rem; }
 .gift h1 { font-size: clamp(38px, 5.6vw, 72px); }
 .gift p { margin-top: 16px; font-size: 18px; }

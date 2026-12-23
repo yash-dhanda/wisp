@@ -23,6 +23,7 @@ SHOTS = ["idle", "1", "2", "3", "4", "5", "6"]
 # Width, WebP quality, and which frames to keep (phones get every second one and a slower connection).
 SETS = {"wide": (1600, 64, 1), "tall": (810, 58, 2)}
 STILL = {"idle": 0, "1": 60, "2": 8, "3": 36, "4": 70, "5": 30, "6": 80}
+GIFT = 71  # the frame of shot 5 behind the page a share link opens: the closed parcel, on its own
 
 
 def shrink(src, dst, width, quality):
@@ -49,6 +50,8 @@ def pack(frames, name, shot):
     with tempfile.TemporaryDirectory() as tmp, concurrent.futures.ThreadPoolExecutor(6) as pool:
         data = list(pool.map(lambda f: shrink(f, pathlib.Path(tmp) / f.name, width, quality), keep))
         shrink(files[min(STILL[shot], len(files) - 1)], OUT / f"{name}-{shot}.webp", width, quality)
+        if shot == "5":
+            shrink(files[min(GIFT, len(files) - 1)], OUT / f"{name}-gift.webp", width, quality)
     parts = [(i, data[i]) for i in order(len(keep))]
     head = b"WF1\0" + struct.pack(">HH", len(keep), len(parts)) + b"".join(struct.pack(">HI", i, len(d)) for i, d in parts)
     (OUT / f"{name}-{shot}.film").write_bytes(head + b"".join(d for _, d in parts))
