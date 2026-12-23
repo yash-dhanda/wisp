@@ -92,12 +92,12 @@ pub mod adblock {
 /// The WebView2 folder all profiles without a proxy share, inside wisp's profiles folder. Its dot
 /// keeps it out of the profile list.
 pub const SHARED: &str = ".webview2";
-/// Holds one WebView2 folder per proxy, named by `winproxy::env_folder` and shared by the profiles
-/// that use that proxy (see `environment`).
+/// Holds the WebView2 folder of the profiles with a proxy, `PROXIED/RELAY`: all on wisp's relay.
 const PROXIED: &str = ".webview2-proxy";
+const RELAY: &str = "relay";
 /// File in a profile's folder holding where WebView2 keeps that profile's site data, one folder
-/// per line: a profile has one in each WebView2 folder it has run in, and changing its proxy moves
-/// it to another (which starts empty, since a login lives in the folder it was made in).
+/// per line: a profile has one in each WebView2 folder it has run in, and getting a proxy, or losing
+/// it, moves it to the other (`App::share_move` brings its logins along).
 pub const DATA_FILE: &str = "webview2_data";
 /// Deleted profiles' site-data folders that WebView2 still held, one per line, for next start.
 const PENDING: &str = ".webview2_forget";
@@ -129,34 +129,146 @@ pub fn remember_data(view: &wry::WebView, dir: &std::path::Path) -> windows_core
 }
 
 /// Where a profile's WebView2 browser lives, and the arguments to start it with (None keeps wry's
-/// own). Without a proxy: the folder all such profiles share. With one: a folder of its own that
-/// the profiles on the same proxy share, and the arguments that carry `--proxy-server`. WebView2
-/// reads those once per folder and fails a webview that opens it with others (HRESULT
-/// 0x8007139F), so a proxy cannot be set on the shared folder.
-/// An error, to show the user, means the proxy cannot be used: the profile must then not open at
-/// all, never without its proxy. `autoplay` is the builder's, which wry adds to its own arguments
-/// only, so it is added here to ours.
-pub fn environment(root: &Path, proxy: &Proxy, autoplay: bool) -> Result<(PathBuf, Option<String>), String> {
-    if !proxy.is_on() {
-        return Ok((root.join(SHARED), None));
-    }
-    crate::winproxy::login_supported(proxy)?;
-    let mut args = crate::winproxy::browser_args(proxy)
-        .ok_or("The proxy host may only use letters, digits, dots and dashes, or be an IP address.")?;
+/// own). Without a proxy: the folder all such profiles share. With one, `relay` is what wisp's
+/// relay gave for it, and the folder is the one of all profiles on the relay. WebView2 reads the
+/// arguments once per folder and fails a webview that opens it with others (HRESULT 0x8007139F),
+/// so a proxy cannot be set on the shared folder, and all on the relay get the same ones.
+/// An error means the profile must not open at all, never without its proxy. `autoplay` is the
+/// builder's, which wry adds to its own arguments only, so it is added here to ours.
+pub fn environment(root: &Path, relay: Option<&Proxy>, autoplay: bool) -> Result<(PathBuf, Option<String>), String> {
+    let Some(relay) = relay else { return Ok((root.join(SHARED), None)) };
+    let mut args = crate::winproxy::browser_args(relay).ok_or("wisp's relay for proxies has no address.")?;
     if autoplay {
         args.push_str(" --autoplay-policy=no-user-gesture-required");
     }
-    let dir = root.join(PROXIED).join(crate::winproxy::env_folder(proxy));
-    std::fs::create_dir_all(&dir).map_err(|e| format!("Could not make the browser folder for this proxy: {e}"))?;
+    let dir = root.join(PROXIED).join(RELAY);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Could not make the browser folder for proxies: {e}"))?;
     Ok((dir, Some(args)))
 }
 
-/// Answer an HTTP proxy's login for this webview, with the profile's saved login. Nothing is done
-/// for a proxy without a login, and a SOCKS5 login cannot be used at all (`login_supported`). A
-/// login request is answered only if it names the proxy (for a proxy WebView2 gives the proxy's
-/// address, for a site the site's), and at most a few times in a few seconds, so a wrong password
-/// is not sent over and over. Any other login request is left alone, so WebView2 asks the user.
-/// An error means this WebView2 runtime cannot raise the event (older than 1.0.1150.38).
+/// Answer every request of this webview with an empty page, so it can stand on any site's address
+/// and reach what that site stored without anything leaving this PC. The page may load nothing
+/// either, not even an icon.
+pub fn blank(view: &wry::WebView) -> windows_core::Result<()> {
+    use webview2_com::{Microsoft::Web::WebView2::Win32::*, WebResourceRequestedEventHandler};
+    use windows_core::{HSTRING, Interface};
+    use wry::WebViewExtWindows;
+    let (webview, env) = (view.webview(), view.environment());
+    let every = HSTRING::from("*");
+    // SAFETY: COM calls on the thread that made the webview, as wry makes them.
+    unsafe {
+        match webview.cast::<ICoreWebView2_22>() {
+            Ok(newer) => newer.AddWebResourceRequestedFilterWithRequestSourceKinds(
+                &every,
+                COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+                COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
+            )?,
+            Err(_) => webview.AddWebResourceRequestedFilter(&every, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)?,
+        }
+        let handler = WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
+            let Some(args) = args else { return Ok(()) };
+            let headers = HSTRING::from("Content-Type: text/html\r\nCache-Control: no-store\r\nContent-Security-Policy: default-src 'none'");
+            args.SetResponse(&env.CreateWebResourceResponse(None, 200, &HSTRING::from("OK"), &headers)?)
+        }));
+        let mut token = 0;
+        webview.add_WebResourceRequested(&handler, &mut token)
+    }
+}
+
+/// Every cookie of this webview's profile. Not through wry, whose cookie type cannot tell a cookie
+/// of one host from one for its subdomains too.
+pub fn cookies(view: &wry::WebView) -> Result<Vec<crate::share::Cookie>, String> {
+    use crate::share::Cookie;
+    use webview2_com::{GetCookiesCompletedHandler, Microsoft::Web::WebView2::Win32::*, take_pwstr};
+    use windows_core::{BOOL, Interface, PCWSTR, PWSTR};
+    use wry::WebViewExtWindows;
+
+    // SAFETY (all of it): COM calls on the thread that made the webview, with valid out-pointers;
+    // each string is taken (and freed) once.
+    unsafe fn text(read: impl FnOnce(*mut PWSTR) -> windows_core::Result<()>) -> windows_core::Result<String> {
+        let mut out = PWSTR::null();
+        read(&mut out)?;
+        Ok(take_pwstr(out))
+    }
+    unsafe fn one(c: &ICoreWebView2Cookie) -> windows_core::Result<Cookie> {
+        unsafe {
+            let (mut secure, mut http_only, mut session, mut expires) = (BOOL::default(), BOOL::default(), BOOL::default(), 0.0);
+            let mut site = COREWEBVIEW2_COOKIE_SAME_SITE_KIND_LAX;
+            c.IsSecure(&mut secure)?;
+            c.IsHttpOnly(&mut http_only)?;
+            c.IsSession(&mut session)?;
+            c.Expires(&mut expires)?;
+            c.SameSite(&mut site)?;
+            let domain = text(|p| c.Domain(p))?.to_ascii_lowercase();
+            Ok(Cookie {
+                name: text(|p| c.Name(p))?,
+                value: text(|p| c.Value(p))?,
+                host_only: !domain.starts_with('.'),
+                domain: domain.trim_start_matches('.').to_string(),
+                path: text(|p| c.Path(p))?,
+                expires: if session.as_bool() || expires <= 0.0 { 0 } else { expires as i64 },
+                secure: secure.as_bool(),
+                http_only: http_only.as_bool(),
+                same_site: match site {
+                    COREWEBVIEW2_COOKIE_SAME_SITE_KIND_STRICT => "strict",
+                    COREWEBVIEW2_COOKIE_SAME_SITE_KIND_NONE if secure.as_bool() => "none",
+                    COREWEBVIEW2_COOKIE_SAME_SITE_KIND_NONE => "",
+                    _ => "lax",
+                },
+            })
+        }
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    let ask = || unsafe {
+        view.webview().cast::<ICoreWebView2_2>()?.CookieManager()?.GetCookies(
+            PCWSTR::null(),
+            &GetCookiesCompletedHandler::create(Box::new(move |error, list| {
+                let read = || -> windows_core::Result<Vec<Cookie>> {
+                    error?;
+                    let Some(list) = list else { return Ok(Vec::new()) };
+                    let mut count = 0;
+                    list.Count(&mut count)?;
+                    Ok((0..count).filter_map(|i| list.GetValueAtIndex(i).and_then(|c| one(&c)).ok()).filter(Cookie::valid).collect())
+                };
+                let _ = tx.send(read());
+                Ok(())
+            })),
+        )
+    };
+    ask().map_err(|e| format!("Could not read the cookies: {e}"))?;
+    // Runs the message loop until the answer is there, as wry does for its own.
+    webview2_com::wait_with_pump(rx).map_err(|e| format!("Could not read the cookies: {e:?}"))?.map_err(|e| format!("Could not read the cookies: {e}"))
+}
+
+/// Put one cookie into this webview's profile.
+pub fn set_cookie(view: &wry::WebView, c: &crate::share::Cookie) -> windows_core::Result<()> {
+    use webview2_com::Microsoft::Web::WebView2::Win32::*;
+    use windows_core::{HSTRING, Interface};
+    use wry::WebViewExtWindows;
+    let domain = if c.host_only { c.domain.clone() } else { format!(".{}", c.domain) };
+    // SAFETY: COM calls on the thread that made the webview, with strings that outlive them.
+    unsafe {
+        let manager = view.webview().cast::<ICoreWebView2_2>()?.CookieManager()?;
+        let cookie = manager.CreateCookie(&HSTRING::from(&c.name), &HSTRING::from(&c.value), &HSTRING::from(domain), &HSTRING::from(&c.path))?;
+        if c.expires > 0 {
+            cookie.SetExpires(c.expires as f64)?;
+        }
+        cookie.SetIsHttpOnly(c.http_only)?;
+        cookie.SetIsSecure(c.secure)?;
+        match c.same_site {
+            "lax" => cookie.SetSameSite(COREWEBVIEW2_COOKIE_SAME_SITE_KIND_LAX)?,
+            "strict" => cookie.SetSameSite(COREWEBVIEW2_COOKIE_SAME_SITE_KIND_STRICT)?,
+            "none" => cookie.SetSameSite(COREWEBVIEW2_COOKIE_SAME_SITE_KIND_NONE)?,
+            _ => {}
+        }
+        manager.AddOrUpdateCookie(&cookie)
+    }
+}
+
+/// Give wisp's relay the login that means this webview's profile. Nothing is done for a profile
+/// without a proxy. A login request is answered only if it names the relay (for a proxy WebView2
+/// gives the proxy's address, for a site the site's); any other is left alone, so WebView2 asks the
+/// user. An error means this WebView2 runtime cannot raise the event (older than 1.0.1150.38).
 pub fn proxy_login(view: &wry::WebView, proxy: &Proxy) -> windows_core::Result<()> {
     use crate::winproxy::{Throttle, uri_is_proxy};
     use std::{cell::RefCell, time::Instant};
@@ -219,9 +331,8 @@ pub fn forget_pending(root: &std::path::Path) {
 }
 
 /// WebView2 keeps a profile at `.webview2\EBWebView\<name>`, or at
-/// `.webview2-proxy\<proxy>\EBWebView\<name>` for a proxy's folder: at least two (three) levels
-/// down, so a damaged `webview2_data` naming `.webview2\EBWebView` or the proxy's `EBWebView`
-/// (every profile there) is refused.
+/// `.webview2-proxy\relay\EBWebView\<name>` for one with a proxy: at least two (three) levels
+/// down, so a damaged `webview2_data` naming either `EBWebView` (every profile there) is refused.
 fn ours(root: &Path, data: &Path) -> bool {
     crate::inside_at_depth(&root.join(SHARED), data, 2) || crate::inside_at_depth(&root.join(PROXIED), data, 3)
 }

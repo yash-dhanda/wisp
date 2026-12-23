@@ -1,0 +1,678 @@
+//! Sending a whole profile to someone, taking one in, and moving a profile's logins between
+//! WebView2 folders (Windows). The sealed format is `share.rs`; this is the app's side: sidebar
+//! commands, the hidden webview that reads and writes a profile's site data, and the upload.
+//!
+//! The site browser.yashnas.xyz holds the sealed bytes until they are fetched once, and never
+//! gets the key (it is in the link, after `#`). A profile with a proxy uploads through that proxy
+//! or not at all. Nothing is fetched or added before the user says so.
+//!
+//! **The porter.** Cookies and site storage can only be reached through a webview of the profile.
+//! `porter` makes one that is hidden, runs no page scripts, and on Windows has every request
+//! answered with an empty page by wisp itself (`win::blank`), so visiting `https://example.com`
+//! to read what that site stored never contacts it. Site storage is moved on Windows only.
+
+use super::{App, Msg, Res};
+use crate::{
+    http, json, network,
+    share::{self, Cookie, Shared, Storage},
+    userscripts::js_string,
+};
+use std::{
+    collections::VecDeque,
+    fs,
+    path::Path,
+    time::{Duration, Instant},
+};
+use wry::{PageLoadEvent, WebContext, WebView, WebViewBuilder};
+
+const API: &str = "https://browser.yashnas.xyz/api/share";
+/// Site storage in one share, in bytes. The server takes 6 MB in all.
+const STORAGE_MAX: usize = 4_000_000;
+/// Sites looked at for storage, and how long one may take.
+const SITES_MAX: usize = 200;
+const SITE_LIMIT: Duration = Duration::from_secs(4);
+
+const READ_SITE: &str = "(()=>{try{const o=[];for(let i=0;i<localStorage.length;i++){const k=localStorage.key(i);o.push([k,localStorage.getItem(k)])}\
+                         return JSON.stringify([location.origin,o])}catch(e){return '[]'}})()";
+
+/// What came back from a background thread.
+pub enum Answer {
+    /// Sent: the id, the word that cancels it, when it ends (ms since 1970) and the link.
+    Up(Result<Uploaded, String>),
+    Cancelled(Result<(), String>),
+    Got(Result<Box<Shared>, String>),
+}
+
+pub struct Uploaded {
+    id: String,
+    revoke: String,
+    expires: u64,
+    link: String,
+}
+
+/// What goes along when a profile is shared.
+struct Choice {
+    logins: bool,
+    place: bool,
+    proxy: bool,
+    hours: u32,
+}
+
+/// What to do once the porter has been to every site.
+enum Then {
+    Send { choice: Choice, cookies: Vec<Cookie> },
+    /// A shared profile is in place: open it and say so.
+    Settle { note: String },
+    /// (Windows) The profile's data was read from the folder it leaves; now write it to the other.
+    #[cfg(windows)]
+    Move { cookies: Vec<Cookie>, wake: bool, seen: bool },
+    /// Moved: wake it again if it was awake.
+    #[cfg(windows)]
+    Moved { wake: bool, seen: bool },
+}
+
+struct Job {
+    id: u64,
+    name: String,
+    porter: Porter,
+    /// Sites still to visit. Writing: with what to store there.
+    todo: VecDeque<(String, Vec<(String, String)>)>,
+    at: Option<(String, Vec<(String, String)>)>,
+    writing: bool,
+    got: Storage,
+    limit: Instant,
+    then: Then,
+}
+
+struct Porter {
+    view: WebView, // declared first so it drops before its context
+    _ctx: WebContext,
+}
+
+#[derive(Default)]
+pub struct Sharing {
+    /// Counts up with every start, close and cancel: an answer with an older number is stale.
+    turn: u64,
+    job: Option<Job>,
+    /// The profile being sent, and once it is up, what cancels its link.
+    out: Option<(String, Option<(String, String)>)>,
+    /// The link someone sent, waiting for the user's yes; then what was in it, waiting for another.
+    link: Option<(String, [u8; 32])>,
+    got: Option<Box<Shared>>,
+    /// The server to use instead of `API` (self-test only).
+    pub server: Option<String>,
+}
+
+impl Sharing {
+    fn api(&self) -> String {
+        self.server.clone().unwrap_or_else(|| API.to_string())
+    }
+
+    /// When `share_step` must run: a site that does not answer is skipped.
+    pub fn due(&self) -> Option<Instant> {
+        self.job.as_ref().map(|j| j.limit)
+    }
+
+    /// Whether `name`'s site data is being moved right now, so it must not open yet.
+    pub fn moving(&self, name: &str) -> bool {
+        self.job.as_ref().is_some_and(|j| j.name == name && !matches!(j.then, Then::Send { .. }))
+    }
+}
+
+fn now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |t| t.as_secs() as i64)
+}
+
+fn plural(n: usize, one: &str) -> String {
+    format!("{n} {one}{}", if n == 1 { "" } else { "s" })
+}
+
+/// The server's JSON answer, or its reason in words.
+fn answer(r: http::Reply) -> Result<json::Json, String> {
+    let body = json::parse(&String::from_utf8_lossy(&r.body)).unwrap_or(json::Json::Null);
+    if (200..300).contains(&r.status) {
+        return Ok(body);
+    }
+    Err(body.get("error").and_then(json::Json::str).map_or_else(|| format!("The server answered {}.", r.status), str::to_string))
+}
+
+fn upload(api: &str, proxy: &network::Proxy, shared: &Shared, hours: u32) -> Result<Uploaded, String> {
+    let key = share::new_key();
+    let sealed = shared.seal(&key)?;
+    if sealed.len() > share::MAX_BYTES {
+        return Err(format!("The profile is too big to share by link ({} MB). Clear some sites in it first.", sealed.len() / 1_000_000));
+    }
+    let hours = hours.to_string();
+    let headers = [("X-Wisp-Hours", hours.as_str()), ("Content-Type", "application/octet-stream")];
+    let got = answer(http::send(proxy, &http::Request { method: "POST", url: api, headers: &headers, body: &sealed, most: 65_536 })?)?;
+    let word = |k: &str| got.get(k).and_then(json::Json::str).unwrap_or_default().to_string();
+    let id = word("id");
+    let link = share::link(&id, &key);
+    share::parse_link(&link).ok_or("The server's answer made no sense.")?;
+    Ok(Uploaded { id, revoke: word("revoke"), expires: got.get("expires").and_then(json::Json::num).unwrap_or(0.0) as u64, link })
+}
+
+fn cancel(api: &str, proxy: &network::Proxy, id: &str, revoke: &str) -> Result<(), String> {
+    let headers = [("X-Wisp-Revoke", revoke)];
+    answer(http::send(proxy, &http::Request { method: "DELETE", url: &format!("{api}/{id}"), headers: &headers, body: b"", most: 65_536 })?).map(drop)
+}
+
+/// Fetches the sealed profile, which deletes it from the server, and opens it.
+fn take(api: &str, id: &str, key: &[u8; 32]) -> Result<Box<Shared>, String> {
+    // wisp's own request, like the update check: no profile is involved yet, so it goes straight out.
+    let r = http::send(&network::Proxy::default(), &http::Request { method: "POST", url: &format!("{api}/{id}/take"), headers: &[], body: b"", most: share::MAX_BYTES + 1024 })?;
+    if r.status != 200 {
+        return Err(answer(r).err().unwrap_or_else(|| "The server's answer made no sense.".to_string()));
+    }
+    Shared::open(&r.body, key).map(Box::new)
+}
+
+/// The sites whose storage is worth a look: where the profile is, every site with a cookie, and
+/// (Windows) those named in its storage files.
+fn sites(place: Option<&str>, cookies: &[Cookie], data: &str) -> Vec<String> {
+    let mut all: Vec<String> = place.and_then(share::origin_of).into_iter().collect();
+    for folder in data.lines().map(|l| Path::new(l.trim()).join("Local Storage").join("leveldb")) {
+        for file in fs::read_dir(folder).into_iter().flatten().flatten() {
+            if file.path().extension().is_some_and(|e| e == "ldb" || e == "log")
+                && let Ok(bytes) = fs::read(file.path())
+            {
+                all.extend(share::scan_origins(&bytes));
+            }
+        }
+    }
+    for c in cookies {
+        all.push(format!("https://{}", c.domain));
+        if !c.host_only && !c.domain.starts_with("www.") {
+            all.push(format!("https://www.{}", c.domain));
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    all.retain(|o| share::valid_origin(o) && seen.insert(o.clone()));
+    all.truncate(SITES_MAX);
+    all
+}
+
+/// All cookies of the view's profile.
+pub fn cookies(view: &WebView) -> Res<Vec<Cookie>> {
+    #[cfg(windows)]
+    let all = crate::win::cookies(view)?;
+    #[cfg(not(windows))]
+    let all: Vec<Cookie> = view.cookies()?.iter().filter_map(Cookie::from_view).collect();
+    Ok(all.into_iter().take(share::COOKIES_MAX).collect())
+}
+
+/// Put `list` into the view's profile. How many the browser really kept.
+fn put_cookies(view: &WebView, list: &[Cookie]) -> Res<usize> {
+    for c in list {
+        #[cfg(windows)]
+        let put = crate::win::set_cookie(view, c);
+        #[cfg(not(windows))]
+        let put = view.set_cookie(&c.to_view());
+        let _ = put; // one it refuses is seen missing below
+    }
+    let kept: std::collections::HashSet<_> = cookies(view)?.into_iter().map(|c| (c.name, c.domain, c.path)).collect();
+    Ok(list.iter().filter(|c| kept.contains(&(c.name.clone(), c.domain.clone(), c.path.clone()))).count())
+}
+
+impl App {
+    fn share_ui(&self, function: &str, fields: &[(&str, String)]) {
+        let fields: Vec<String> = fields.iter().map(|(k, v)| format!("{k}:{v}")).collect();
+        let _ = self.ui.evaluate_script(&format!("{function}({{{}}})", fields.join(",")));
+    }
+
+    fn share_busy(&self, function: &str, text: &str) {
+        self.share_ui(function, &[("busy", js_string(text))]);
+    }
+
+    /// A hidden webview of `name` that loads nothing from the network. `proxied` says which
+    /// WebView2 folder to open it in (Windows): the one of profiles with a proxy, or of those without.
+    fn porter(&mut self, name: &str, id: u64, proxied: bool) -> Res<Porter> {
+        let dir = self.root.join(name);
+        let _ = proxied;
+        #[cfg(not(windows))]
+        let mut ctx = WebContext::new(Some(dir.clone()));
+        #[cfg(windows)]
+        let (mut ctx, args) = {
+            let (env, args) = self.environment(name, proxied)?;
+            (WebContext::new(Some(env)), args)
+        };
+        let tx = self.proxy.clone();
+        let builder = WebViewBuilder::new_with_web_context(&mut ctx)
+            .with_url("about:blank")
+            .with_visible(false)
+            .with_javascript_disabled()
+            .with_on_page_load_handler(move |event, url| {
+                if matches!(event, PageLoadEvent::Finished) && url.starts_with("http") {
+                    let _ = tx.send_event(Msg::PorterAt(id));
+                }
+            });
+        #[cfg(target_os = "macos")]
+        let builder = {
+            use wry::WebViewBuilderExtDarwin;
+            builder.with_data_store_identifier(super::store_id(&dir)?)
+        };
+        #[cfg(windows)]
+        let builder = {
+            use wry::WebViewBuilderExtWindows;
+            let builder = builder.with_profile_name(super::webview2_name(&dir)?);
+            match args {
+                Some(args) => builder.with_additional_browser_args(args),
+                None => builder,
+            }
+        };
+        let view = self.host.attach(builder)?;
+        #[cfg(windows)]
+        crate::win::blank(&view).and_then(|()| crate::win::remember_data(&view, &dir)).map_err(|e| format!("This WebView2 is too old for that ({e}). Update Microsoft Edge WebView2 Runtime."))?;
+        Ok(Porter { view, _ctx: ctx })
+    }
+
+    /// Start sending the porter to `todo`, or finish at once when there is nowhere to go.
+    fn begin(&mut self, id: u64, name: &str, porter: Porter, todo: Storage, writing: bool, then: Then) -> Res {
+        self.sharing.job = Some(Job { id, name: name.to_string(), porter, todo: if cfg!(windows) { todo.into() } else { VecDeque::new() }, at: None, writing, got: Vec::new(), limit: Instant::now(), then });
+        self.share_step()
+    }
+
+    /// On to the next site, or to what comes after the last. Also run at `Sharing::due`: a site that
+    /// did not answer is left out.
+    pub fn share_step(&mut self) -> Res {
+        while let Some(job) = &mut self.sharing.job {
+            job.at = job.todo.pop_front();
+            let Some((origin, _)) = &job.at else { return self.share_done() };
+            job.limit = Instant::now() + SITE_LIMIT;
+            if job.porter.view.load_url(&format!("{origin}/")).is_ok() {
+                return Ok(());
+            }
+        }
+        Ok(())
+    }
+
+    /// The porter is on a page: read or write that site's storage.
+    pub fn porter_at(&mut self, id: u64) -> Res {
+        let tx = self.proxy.clone();
+        let Some(job) = self.sharing.job.as_mut().filter(|j| j.id == id) else { return Ok(()) };
+        let Some((origin, items)) = &job.at else { return Ok(()) };
+        let js = if job.writing {
+            let items: Vec<String> = items.iter().map(|(k, v)| format!("[{},{}]", js_string(k), js_string(v))).collect();
+            // Only on the site it belongs to, whatever page came up.
+            format!("(o=>{{try{{if(location.origin!=={})return 'other';for(const [k,v] of o)localStorage.setItem(k,v)}}catch(e){{return 'full'}}return 'ok'}})([{}])", js_string(origin), items.join(","))
+        } else {
+            READ_SITE.to_string()
+        };
+        job.porter.view.evaluate_script_with_callback(&js, move |raw| {
+            let _ = tx.send_event(Msg::PorterSaid(id, raw));
+        })?;
+        Ok(())
+    }
+
+    /// What the page answered.
+    pub fn porter_said(&mut self, id: u64, raw: &str) -> Res {
+        let Some(job) = self.sharing.job.as_mut().filter(|j| j.id == id) else { return Ok(()) };
+        if !job.writing
+            && let Some(found) = json::parse(raw).and_then(|v| json::parse(v.str()?))
+            && let Some([origin, items]) = found.arr()
+            && let Some(origin) = origin.str().filter(|o| share::valid_origin(o))
+        {
+            let items = share::pairs(items);
+            if !items.is_empty() && !job.got.iter().any(|(o, _)| o == origin) {
+                job.got.push((origin.to_string(), items));
+            }
+        }
+        self.share_step()
+    }
+
+    /// Every site has been visited.
+    fn share_done(&mut self) -> Res {
+        let Some(job) = self.sharing.job.take() else { return Ok(()) };
+        let Job { id, name, porter, got, then, .. } = job;
+        drop(porter);
+        match then {
+            Then::Send { choice, cookies } => self.share_send(id, &name, &choice, cookies, got),
+            Then::Settle { note } => {
+                self.share_ui("sharein", &[("done", js_string(&note))]);
+                // One whose proxy stayed behind cannot open yet; the note says so.
+                if self.net.contains_key(&name) || !self.root.join(&name).join(network::LOCK).exists() { self.open(&name, None) } else { Ok(()) }
+            }
+            #[cfg(windows)]
+            Then::Move { cookies, wake, seen } => {
+                let id = self.share_turn();
+                let porter = self.porter(&name, id, self.net.contains_key(&name))?;
+                put_cookies(&porter.view, &cookies)?;
+                self.begin(id, &name, porter, got, true, Then::Moved { wake, seen })
+            }
+            #[cfg(windows)]
+            Then::Moved { wake, seen } => match (wake, seen) {
+                (true, true) => self.open(&name, None),
+                (true, false) => self.load(&name, None),
+                _ => Ok(()),
+            },
+        }
+    }
+
+    fn share_turn(&mut self) -> u64 {
+        self.sharing.turn += 1;
+        self.sharing.turn
+    }
+
+    /// The profile's proxy, in changed folders, has its logins and site storage brought along
+    /// (Windows: profiles with a proxy and those without live in two WebView2 folders). Its new
+    /// settings are saved already, so whatever happens here it cannot open the old way.
+    #[cfg(windows)]
+    pub fn share_move(&mut self, name: &str, was_proxied: bool, wake: bool, seen: bool) -> Res {
+        let id = self.share_turn();
+        let porter = self.porter(name, id, was_proxied)?;
+        let list = cookies(&porter.view)?;
+        let todo = self.share_sites(name, &list);
+        self.begin(id, name, porter, todo, false, Then::Move { cookies: list, wake, seen })
+    }
+
+    fn share_sites(&self, name: &str, list: &[Cookie]) -> Storage {
+        let dir = self.root.join(name);
+        let place = fs::read_to_string(dir.join("last_url")).unwrap_or_default();
+        #[cfg(windows)]
+        let data = fs::read_to_string(dir.join(crate::win::DATA_FILE)).unwrap_or_default();
+        #[cfg(not(windows))]
+        let data = String::new();
+        sites(Some(place.trim()), list, &data).into_iter().map(|o| (o, Vec::new())).collect()
+    }
+
+    // ---- sending ----
+
+    fn share_make(&mut self, arg: &str) -> Res {
+        let [name, logins, place, proxy, hours] = arg.split('\t').collect::<Vec<_>>()[..] else { return Err("bad share".into()) };
+        let hours = hours.parse().ok().filter(|h| [1, 24, 168].contains(h)).ok_or("bad share")?;
+        if !super::valid_name(name) || !self.root.join(name).is_dir() {
+            return Err(format!("There is no profile named {name}.").into());
+        }
+        if self.sharing.job.is_some() {
+            return Err("wisp is still busy with another profile. Try again in a moment.".into());
+        }
+        let choice = Choice { logins: logins == "1", place: place == "1", proxy: proxy == "1", hours };
+        let id = self.share_turn();
+        self.sharing.out = Some((name.to_string(), None));
+        // An awake profile's address is newer than the one in its folder.
+        if let Some(url) = self.live.get(name).and_then(|p| p.view.url().ok()).filter(|u| u.starts_with("http")) {
+            let _ = fs::write(self.root.join(name).join("last_url"), url);
+        }
+        if !choice.logins {
+            return self.share_send(id, name, &choice, Vec::new(), Vec::new());
+        }
+        self.share_busy("shareout", &format!("Collecting {name}'s logins…"));
+        let porter = self.porter(name, id, self.net.contains_key(name))?;
+        let list = cookies(&porter.view)?;
+        let todo = self.share_sites(name, &list);
+        self.begin(id, name, porter, todo, false, Then::Send { choice, cookies: list })
+    }
+
+    fn share_send(&mut self, id: u64, name: &str, choice: &Choice, cookies: Vec<Cookie>, mut storage: Storage) -> Res {
+        let dir = self.root.join(name);
+        let proxy = network::load_checked(&dir)?; // the upload goes through it, or not at all
+        // Small ones first, so one huge site does not keep the others out.
+        let size = |items: &[(String, String)]| items.iter().map(|(k, v)| k.len() + v.len()).sum::<usize>();
+        storage.sort_by_key(|(_, items)| size(items));
+        let (all, mut room) = (storage.len(), STORAGE_MAX);
+        storage.retain(|(_, items)| room.checked_sub(size(items)).inspect(|left| room = *left).is_some());
+        let dropped = all - storage.len();
+        let text = |file: &str| fs::read_to_string(dir.join(file)).ok().map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+        let mut texts = std::collections::BTreeMap::new();
+        if let Some(url) = text("last_url").filter(|u| choice.place && u.starts_with("http")) {
+            texts.insert("last_url".to_string(), url);
+        }
+        if let Some(zoom) = text("zoom").and_then(|z| z.parse::<f64>().ok()) {
+            texts.insert("zoom".to_string(), format!("{:.0}", zoom * 100.0));
+        }
+        let shared = Shared {
+            name: name.to_string(),
+            texts,
+            pinned: self.pinned.contains(name),
+            lite: self.lite.contains(name),
+            seed: Some(crate::fingerprint::seed(&dir)),
+            proxy: if choice.proxy { proxy.clone() } else { network::Proxy::default() },
+            locked: proxy.is_on(),
+            cookies,
+            storage,
+            ..Shared::default()
+        };
+        let mut parts = Vec::new();
+        if choice.logins {
+            parts.push(format!("{} from {}", plural(shared.cookies.len(), "cookie"), plural(shared.sites().len(), "site")));
+        }
+        if shared.proxy.is_on() {
+            parts.push("the proxy and its login".to_string());
+        }
+        if dropped > 0 {
+            parts.push(format!("without the saved data of {}, which was too big", plural(dropped, "site")));
+        }
+        self.share_ui("shareout", &[("busy", js_string("Encrypting and uploading…")), ("summary", js_string(&parts.join(", ")))]);
+        let (tx, api, hours) = (self.proxy.clone(), self.sharing.api(), choice.hours);
+        std::thread::spawn(move || {
+            let _ = tx.send_event(Msg::Share(id, Answer::Up(upload(&api, &proxy, &shared, hours))));
+        });
+        Ok(())
+    }
+
+    /// Cancel a link on a thread of its own, through the profile's proxy like the upload.
+    fn share_revoke(&self, turn: u64, name: &str, id: String, revoke: String) {
+        let (tx, api) = (self.proxy.clone(), self.sharing.api());
+        let proxy = network::load_checked(&self.root.join(name));
+        std::thread::spawn(move || {
+            let done = proxy.and_then(|proxy| cancel(&api, &proxy, &id, &revoke));
+            let _ = tx.send_event(Msg::Share(turn, Answer::Cancelled(done)));
+        });
+    }
+
+    /// A background thread is done.
+    pub fn share_answer(&mut self, id: u64, answer: Answer) -> Res {
+        let current = id == self.sharing.turn;
+        match answer {
+            Answer::Up(up) => {
+                let Some((name, slot)) = self.sharing.out.as_mut().filter(|_| current) else {
+                    // The dialog was closed meanwhile: nobody has this link, so it goes.
+                    if let Ok(up) = up {
+                        let (api, id, revoke) = (self.sharing.api(), up.id, up.revoke);
+                        std::thread::spawn(move || cancel(&api, &network::Proxy::default(), &id, &revoke));
+                    }
+                    return Ok(());
+                };
+                match up {
+                    Ok(up) => {
+                        *slot = Some((up.id, up.revoke));
+                        self.share_ui("shareout", &[("link", js_string(&up.link)), ("expires", up.expires.to_string())]);
+                    }
+                    Err(why) => {
+                        let through = if self.net.contains_key(name) { format!("Through {name}'s proxy: ") } else { String::new() };
+                        self.share_ui("shareout", &[("error", js_string(&format!("Could not make the link. {through}{why}")))]);
+                    }
+                }
+            }
+            Answer::Cancelled(done) if current => match done {
+                Ok(()) => {
+                    self.sharing.out = None;
+                    self.share_ui("shareout", &[("cancelled", "true".to_string())]);
+                }
+                Err(why) => self.share_ui("shareout", &[("error", js_string(&format!("Could not cancel it: {why}")))]),
+            },
+            Answer::Got(got) if current => match got {
+                Ok(got) => {
+                    self.sharing.link = None;
+                    let sites: Vec<String> = got.sites().iter().take(200).map(|s| js_string(s)).collect();
+                    let facts = format!(
+                        "{{name:{},sites:[{}],cookies:{},proxy:{},locked:{}}}",
+                        js_string(&got.name),
+                        sites.join(","),
+                        got.cookies.len(),
+                        js_string(&if got.proxy.is_on() { got.proxy.label() } else { String::new() }),
+                        got.locked
+                    );
+                    self.sharing.got = Some(got);
+                    self.share_ui("sharein", &[("got", facts)]);
+                }
+                Err(why) => {
+                    self.sharing.link = None;
+                    self.share_ui("sharein", &[("error", js_string(&why))]);
+                }
+            },
+            Answer::Cancelled(_) | Answer::Got(_) => {}
+        }
+        Ok(())
+    }
+
+    // ---- taking one in ----
+
+    /// A share link was pasted or clicked. Nothing is fetched yet: opening it uses it up, so the
+    /// user is asked first. False when there is no link in `text`.
+    pub fn share_offer(&mut self, text: &str) -> bool {
+        let Some(link) = share::parse_link(text) else { return false };
+        self.share_turn();
+        (self.sharing.link, self.sharing.got) = (Some(link), None);
+        self.share_ui("sharein", &[("ask", "true".to_string())]);
+        true
+    }
+
+    fn share_take(&mut self) -> Res {
+        let (link_id, key) = self.sharing.link.clone().ok_or("There is no link to open.")?;
+        let id = self.share_turn();
+        self.share_busy("sharein", "Opening…");
+        let (tx, api) = (self.proxy.clone(), self.sharing.api());
+        std::thread::spawn(move || {
+            let _ = tx.send_event(Msg::Share(id, Answer::Got(take(&api, &link_id, &key))));
+        });
+        Ok(())
+    }
+
+    /// The user said add it. Its logins are in place before any page of it loads.
+    fn share_accept(&mut self) -> Res {
+        if self.sharing.job.is_some() {
+            return Err("wisp is still busy with another profile. Try again in a moment.".into());
+        }
+        let got = self.sharing.got.take().ok_or("There is no profile to add.")?;
+        self.share_busy("sharein", &format!("Adding {}…", got.name));
+        let name = self.share_adopt(&got)?;
+        let id = self.share_turn();
+        let porter = self.porter(&name, id, got.locked)?;
+        let kept = put_cookies(&porter.view, &got.cookies)?;
+        let mut note = format!("Added {name} with {kept} of {}. Sites that keep the login elsewhere will ask you to sign in.", plural(got.cookies.len(), "cookie"));
+        if got.locked && !got.proxy.is_on() {
+            note.push_str(" Its owner uses a proxy that did not come along, so it opens nothing until you set one in its Network settings, or choose None there.");
+        }
+        self.begin(id, &name, porter, got.storage, true, Then::Settle { note })
+    }
+
+    /// The new profile's folder, with everything but its site data.
+    fn share_adopt(&mut self, got: &Shared) -> Res<String> {
+        self.sweep_ghosts();
+        let name = (1..1000)
+            .map(|n| if n == 1 { got.name.clone() } else { format!("{}-{n}", got.name.chars().take(60).collect::<String>()) })
+            .find(|n| !self.root.join(n).exists())
+            .ok_or("There are too many profiles with that name.")?;
+        let dir = self.root.join(&name);
+        fs::create_dir_all(&dir)?;
+        let fill = || -> std::io::Result<()> {
+            if got.locked {
+                fs::write(dir.join(network::LOCK), "")?; // first: from here on it cannot open direct
+            }
+            if got.proxy.is_on() {
+                network::save(&dir, &got.proxy)?;
+            }
+            if let Some(seed) = got.seed {
+                fs::write(dir.join("fp_seed"), seed)?;
+            }
+            if let Some(url) = got.texts.get("last_url").filter(|u| share::origin_of(u).is_some()) {
+                fs::write(dir.join("last_url"), url)?;
+            }
+            if let Some(zoom) = got.texts.get("zoom").and_then(|z| z.parse::<f64>().ok()).map(|z| z / 100.0).filter(|z| (Self::ZOOM_MIN..=Self::ZOOM_MAX).contains(z)) {
+                fs::write(dir.join("zoom"), zoom.to_string())?;
+            }
+            Ok(())
+        };
+        if let Err(e) = fill() {
+            network::forget(&dir);
+            let _ = fs::remove_dir_all(&dir); // made a moment ago, nothing of the user's in it
+            return Err(format!("Could not add the profile: {e}").into());
+        }
+        self.remember_net(&name);
+        if got.pinned {
+            self.mark(&name, Self::PINNED, true)?;
+        }
+        if got.lite {
+            self.mark(&name, Self::LITE, true)?;
+        }
+        Ok(name)
+    }
+
+    // ---- cookies the user pasted ----
+
+    fn cookies_add(&mut self, arg: &str) -> Res {
+        let mut parts = arg.splitn(3, '\t');
+        let (Some(name), Some(site), Some(text)) = (parts.next(), parts.next(), parts.next()) else { return Err("bad cookies".into()) };
+        if !super::valid_name(name) || !self.root.join(name).is_dir() {
+            return Err(format!("There is no profile named {name}.").into());
+        }
+        let site = site.trim();
+        let origin = share::origin_of(&if site.contains("://") { site.to_string() } else { format!("https://{site}") });
+        let host = origin.as_deref().and_then(|o| o.split("://").nth(1)?.split(':').next()).filter(|h| h.contains('.'));
+        let list = share::parse_cookies(text, host, now());
+        if list.is_empty() {
+            return Err("wisp found no cookies in that. It reads the JSON a cookie extension exports, a cookies.txt file, or name=value pairs with the site filled in.".into());
+        }
+        let kept = match self.live.get(name) {
+            Some(p) => {
+                let kept = put_cookies(&p.view, &list)?;
+                p.view.reload()?;
+                kept
+            }
+            None => {
+                if self.sharing.job.is_some() {
+                    return Err("wisp is still busy with another profile. Try again in a moment.".into());
+                }
+                let id = self.share_turn();
+                let porter = self.porter(name, id, self.net.contains_key(name))?;
+                put_cookies(&porter.view, &list)?
+            }
+        };
+        let note = if kept == list.len() { format!("Added {} to {name}.", plural(kept, "cookie")) } else { format!("Added {kept} of {} to {name}. The browser refused the others.", plural(list.len(), "cookie")) };
+        self.share_ui("cookiesdone", &[("done", js_string(&note))]);
+        Ok(())
+    }
+
+    /// Sidebar commands of this file. False for a command that is not one of them. What goes wrong
+    /// is shown in the dialog that asked.
+    pub fn share_cmd(&mut self, cmd: &str, arg: &str) -> bool {
+        let (dialog, done) = match cmd {
+            "share_make" => ("shareout", self.share_make(arg)),
+            "share_revoke" => {
+                if let Some((name, Some((id, revoke)))) = &self.sharing.out {
+                    let (name, id, revoke) = (name.clone(), id.clone(), revoke.clone());
+                    let turn = self.share_turn();
+                    self.share_revoke(turn, &name, id, revoke);
+                }
+                ("shareout", Ok(()))
+            }
+            // The dialog is closed. A link that is up stays up; work still going on stops.
+            "share_close" => {
+                self.share_turn();
+                self.sharing.out = None;
+                if self.sharing.job.as_ref().is_some_and(|j| matches!(j.then, Then::Send { .. })) {
+                    self.sharing.job = None;
+                }
+                ("shareout", Ok(()))
+            }
+            "share_offer" => ("sharein", if self.share_offer(arg) { Ok(()) } else { Err("That is not a whole share link. Copy all of it, up to the last letter.".into()) }),
+            "share_take" => ("sharein", self.share_take()),
+            "share_accept" => ("sharein", self.share_accept()),
+            "share_drop" => {
+                self.share_turn();
+                (self.sharing.link, self.sharing.got) = (None, None);
+                ("sharein", Ok(()))
+            }
+            "cookies_add" => ("cookiesdone", self.cookies_add(arg)),
+            _ => return false,
+        };
+        if let Err(e) = done {
+            if self.sharing.job.as_ref().is_some_and(|j| j.id == self.sharing.turn) {
+                self.sharing.job = None;
+            }
+            self.share_ui(dialog, &[("error", js_string(&e.to_string()))]);
+        }
+        true
+    }
+}

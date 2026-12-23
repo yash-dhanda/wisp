@@ -41,6 +41,25 @@ Ctrl on macOS). Zoom is remembered per profile.
 Ctrl+F opens a find-in-page box in the sidebar: Enter for the next match, Shift+Enter for the
 previous one, Escape to close.
 
+## Share a profile, import cookies
+
+The share button on a profile's row (Windows; "Share" in a profile's menu on Android) makes a link to a
+copy of that profile: its cookies, so whoever opens it is signed in to the same accounts without a
+password, and if you leave them ticked the page it is on and its proxy with the proxy's login. On
+Windows and Android what sites keep in localStorage goes along too; IndexedDB does not, so a site that
+keeps its login there asks again. wisp says all this first and makes no link until you tick that you
+trust the person.
+
+The copy is encrypted on your PC (AES-256-GCM). `browser.yashnas.xyz` holds the sealed bytes; the key is
+in the part of the link after `#`, which browsers never send to a server. A link opens once, runs out
+after 1 hour, 1 day or 7 days, and can be cancelled until then. It cannot be taken back after it was
+opened: sign out of all devices on the sites themselves. To open one, paste it in the address box or in
+"Add a shared profile...". wisp shows what is inside before it adds anything. If the owner's proxy was
+left out, the copy opens nothing until it has a proxy of its own or is told to go without.
+
+"Import cookies" in the same place takes what cookie extensions export (JSON), a `cookies.txt` file, or
+`name=value; name=value` with the site they belong to.
+
 A profile is one page: a link or script that asks for a new window opens in that same page.
 Sign-in popups that report back to the page that opened them may not finish.
 
@@ -51,6 +70,12 @@ Sign-in popups that report back to the page that opened them may not finish.
 A few quick logic checks plus one that opens a real window against a local test site and proves
 the live pool, address restore, per-profile cookies, ad blocking, rename and delete. Needs a display.
 On macOS use the command in the macOS section.
+
+    cargo run -- --apptest
+
+On macOS and Windows: opens the real app and clicks through its sidebar against a site, a share server
+and proxies on this PC. It proves that a shared profile arrives signed in, that a link opens once, that
+cookies import, and that a profile with a proxy never reaches a site any other way. Takes about 10 s.
 
 The macOS code can be type-checked from Linux (`rustup target add aarch64-apple-darwin` once);
 `DOCS_RS=1` skips a small Objective-C helper that only Apple's compiler builds:
@@ -156,6 +181,13 @@ browser and GPU process instead of starting their own; each profile is a separat
 in it, which keeps cookies and site data apart. Deleting a profile removes its site data, or does
 so at the next start if WebView2 still holds it.
 
+Profiles with a proxy share a second folder (`profiles\.webview2-proxy`), whose browser sends everything
+to a small relay inside wisp on 127.0.0.1. The relay knows each profile by a random password and passes
+its traffic to that profile's own proxy, which is how SOCKS5 proxies with a login work and why
+changing a proxy keeps the profile signed in. It never connects to a site itself: when the proxy does not
+answer, the page fails and the sidebar says why. Only turning the proxy off in the profile's Network
+settings lets it go direct.
+
 Ad blocking on Windows checks each request against the host list as it is made. Profiles in the
 background ask WebView2 to use less memory. Both were written and type-checked on Linux and have
 not run on Windows yet. RAM numbers on Windows are private bytes of wisp and its WebView2
@@ -185,7 +217,8 @@ in full screen hides the system bars and turns with the phone.
 Bookmarks are one list for every profile: "Add bookmark" in the menu saves the page, and the list
 shows when you tap the address. "New profiles start on this page" picks where a new profile opens.
 "Clear data", on a hold of a profile's card, signs that profile out of every site and keeps the
-profile. "Downloads" opens the phone's download list. A page whose security certificate is not
+profile. Files are saved to the phone's Download folder, and "Downloads" opens the list. A profile with a
+proxy downloads through that proxy, or not at all. A page whose security certificate is not
 trusted is not loaded, and wisp says so.
 
 Each profile keeps its own history (the last 200 pages): it shows under the bookmarks when you tap
@@ -204,21 +237,21 @@ look like one device: Android Chrome, Windows Chrome or Linux Chrome (user-agent
 no touch, a plausible graphics card and PDF viewer for the desktop ones), a chosen language, a timezone and
 WebRTC handling. "Follow proxy" asks the proxy where it exits and sets the timezone (and the place a site
 gets if it asks for location, moved a little per profile) to match; it re-checks when the proxy changes.
-With a proxy WebRTC may only use relayed connections, so the phone's own address cannot leak; Off removes
-WebRTC. wisp also stops sending the `X-Requested-With` header that names the app. Limits: the TLS and
+With a proxy WebRTC is removed, so the phone's own address cannot leak; Off removes it without one too. wisp also stops sending the `X-Requested-With` header that names the app. Limits: the TLS and
 HTTP/2 fingerprint stays Chromium's (the same family as desktop Chrome), the language header the phone
 sends does not change, local-time setters use the phone's zone, and screen, fonts and WebGL limits stay
 phone-like. Address box: `!yt cats` style searches (`!g !ddg !gh !w !r !maps !amz !yt`); copied and shared
 links lose tracking parts (utm_*, fbclid, gclid...). Export to a file (long press
 a card) saves a profile's settings, history, device look and proxy address as a zip; Import on the
-profiles screen makes a profile from one. Logins and the proxy password are not in the file: WebView
-keeps them where only it can read them, so an imported profile starts signed out.
+profiles screen makes a profile from one. Logins and the proxy password are not in the
+file, so an imported profile starts signed out; "Share this profile" is the way to send those (see "Share a
+profile" above).
 
 Data: the menu shows how much data a profile's pages moved this run, and its card shows this run and every
 run; tap "Data" for the sites that took the most. It counts bytes on the wire (both directions, secure sites
 encrypted, as a proxy bills them) as they pass through wisp's local helper, so it covers profiles that have
-a proxy. "Count data for every profile" in the menu sends the others through the helper too. Downloads made
-by Android's download manager are not counted.
+a proxy, their downloads too. "Count data for every profile" in the menu sends the others through the helper
+too; a download in one of those is made by Android's download manager and is not counted.
 
 Battery: awake profiles keep their pages running, so many YouTube-style profiles cost battery.
 Keep few awake, or let the pool sleep them.

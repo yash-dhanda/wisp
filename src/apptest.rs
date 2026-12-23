@@ -1,0 +1,393 @@
+//! `wisp --apptest`: the real app in its real event loop, driven through its own sidebar buttons,
+//! against a site, a share server and proxies on this PC. Covers what `--selftest` cannot (its
+//! loop is not tao's): sharing a profile and adding it, cancelling a link, importing cookies, and
+//! on Windows the relay every proxied profile uses. Needs no internet. Prints `ok  <check>` per check.
+
+use crate::{App, Host, Msg, network::Kind, relay_test as relay};
+use std::{
+    collections::HashMap,
+    fs,
+    io::{Read, Write},
+    net::{TcpListener, TcpStream},
+    sync::{Arc, Mutex},
+    thread,
+    time::{Duration, Instant},
+};
+use tao::{
+    event::Event,
+    event_loop::{ControlFlow, EventLoop, EventLoopBuilder},
+    platform::run_return::EventLoopExtRunReturn,
+    window::WindowBuilder,
+};
+
+const LIMIT: Duration = Duration::from_secs(12);
+/// A host that exists nowhere: only a proxy that maps it to the local site can load it.
+const FAR: &str = "wisp-app-test.invalid";
+
+struct Lab {
+    el: EventLoop<Msg>,
+    app: App,
+    site: Site,
+    /// Questions put to the sidebar, so each has a number of its own.
+    asked: u64,
+}
+
+type Check = Result<(), String>;
+
+pub fn run() -> Check {
+    let site = Site::start().map_err(|e| format!("setup: {e}"))?;
+    let root = std::env::temp_dir().join(format!("wisp-apptest-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let el = EventLoopBuilder::<Msg>::with_user_event().build();
+    let window = WindowBuilder::new().with_title("wisp app test").build(&el).map_err(|e| e.to_string())?;
+    let mut app = App::new(Host::new(window), el.create_proxy(), root.clone()).map_err(|e| e.to_string())?;
+    app.sharing.server = Some(format!("{}/api/share", site.base()));
+    let mut lab = Lab { el, app, site, asked: 1 };
+    let result = lab.checks();
+    if result.is_err() {
+        eprintln!("site: {:#?}", lab.site.seen());
+        for (name, p) in &lab.app.live {
+            eprintln!("{name}: at {:?}, loading {}", p.view.url().ok(), p.loading.is_some());
+        }
+        eprintln!("sidebar: {:?}", lab.js("return $('xdlg').innerText+' | '+$('err').textContent"));
+    }
+    for name in lab.app.names() {
+        let _ = lab.app.on_ui(&format!("del:{name}"));
+    }
+    lab.idle(500);
+    drop(lab);
+    let _ = fs::remove_dir_all(&root);
+    result
+}
+
+impl Lab {
+    /// Run the app until `done` gives something.
+    fn until<T>(&mut self, what: &str, mut done: impl FnMut(&App, &Site) -> Option<T>) -> Result<T, String> {
+        let (app, site, end) = (&mut self.app, &self.site, Instant::now() + LIMIT);
+        let mut out = None;
+        // macOS can return early, from the stop that ended the run before.
+        while out.is_none() && Instant::now() < end {
+            self.el.run_return(|event, _, flow| {
+                if let Event::UserEvent(msg) = event {
+                    app.handle(msg);
+                }
+                *flow = ControlFlow::WaitUntil(app.tick().min(Instant::now() + Duration::from_millis(20)));
+                if out.is_none() {
+                    out = done(app, site);
+                }
+                if out.is_some() || Instant::now() >= end {
+                    *flow = ControlFlow::Exit;
+                }
+            });
+        }
+        out.ok_or_else(|| format!("timed out waiting for {what}"))
+    }
+
+    fn idle(&mut self, ms: u64) {
+        let end = Instant::now() + Duration::from_millis(ms);
+        let _ = self.until("nothing", |_, _| (Instant::now() >= end).then_some(()));
+    }
+
+    /// Run `code` in the sidebar and return its result as text.
+    fn js(&mut self, code: &str) -> Result<String, String> {
+        let slot = Arc::new(Mutex::new(None));
+        // Asked again now and then until answered: a question put before the page is up is lost.
+        // The page runs each question once.
+        let id = self.asked;
+        self.asked += 1;
+        let code = format!("String((()=>{{window.__q=window.__q||{{}};if(!('{id}' in __q))__q['{id}']=String((()=>{{{code}}})());return __q['{id}']}})())");
+        let end = Instant::now() + LIMIT;
+        while Instant::now() < end {
+            let put = slot.clone();
+            self.app.ui.evaluate_script_with_callback(&code, move |raw| *put.lock().unwrap() = Some(raw)).map_err(|e| e.to_string())?;
+            let again = Instant::now() + Duration::from_millis(900);
+            let got = self.until("the sidebar's answer", |_, _| slot.lock().unwrap().take().map(Some).or((Instant::now() >= again).then_some(None)))?;
+            if let Some(raw) = got.filter(|raw| !raw.is_empty()) {
+                return Ok(crate::json::parse(&raw).and_then(|v| v.str().map(str::to_string)).unwrap_or(raw));
+            }
+        }
+        Err("the sidebar does not answer".to_string())
+    }
+
+    /// Click through the sidebar: `code` is statements, with no result.
+    fn click(&mut self, code: &str) -> Check {
+        self.js(&format!("{code};return 'done'")).map(drop)
+    }
+
+    /// Wait until the sidebar's `code` (an expression) is `want`.
+    fn shows(&mut self, code: &str, want: &str) -> Check {
+        let end = Instant::now() + LIMIT;
+        loop {
+            let got = self.js(&format!("return {code}"))?;
+            if got == want {
+                return Ok(());
+            }
+            if Instant::now() >= end {
+                return Err(format!("{code} is {got:?}, expected {want:?}"));
+            }
+            self.idle(60);
+        }
+    }
+
+    fn holds(&mut self, code: &str) -> Check {
+        self.shows(&format!("({code}) ? 'yes' : 'no: ' + $('xdlg').innerText"), "yes")
+    }
+
+    /// Wait for a request to the site that `path` and `cookies` fit.
+    fn asked(&mut self, path: &str, cookies: &[&str], from: usize) -> Check {
+        self.until(&format!("{path} with {cookies:?}"), |_, site| site.seen()[from..].iter().any(|(p, c)| p.starts_with(path) && cookies.iter().all(|x| c.contains(x))).then_some(()))
+    }
+
+    fn cookies(&self, name: &str) -> Vec<String> {
+        let list = self.app.live.get(name).and_then(|p| crate::sharing::cookies(&p.view).ok()).unwrap_or_default();
+        list.iter().map(|c| format!("{}={}@{}{}", c.name, c.value, c.domain, if c.host_only { "" } else { " and below" })).collect()
+    }
+
+    fn check(&mut self, name: &str, body: impl FnOnce(&mut Lab) -> Check) -> Check {
+        body(self).map_err(|why| format!("{name}: {why}"))?;
+        println!("ok  {name}");
+        Ok(())
+    }
+
+    fn make_link(&mut self, name: &str) -> Result<String, String> {
+        self.click(&format!("shareOpen('{name}'); $('x-trust').click(); $('x-make').click()"))?;
+        self.shows("X.view", "link")?;
+        self.js("return $('x-link').value")
+    }
+
+    /// Paste `link` as someone who got it would, and agree to open it.
+    fn paste_link(&mut self, link: &str) -> Check {
+        self.click(&format!("$('o-add').click(); $('x-paste').value='{link}'; $('x-paste-go').click()"))?;
+        self.shows("X.view", "ask")?;
+        self.click("$('x-take').click()")
+    }
+
+    fn checks(&mut self) -> Check {
+        let page = format!("{}/in", self.site.base());
+        self.app.floor_mb = 0; // whatever RAM this PC has free, nothing goes to sleep here
+        self.shows("typeof shareOpen", "function")?;
+
+        self.check("a page signs a profile in", |lab| {
+            lab.app.open("giver", Some(&page)).map_err(|e| e.to_string())?;
+            lab.asked("/saw?store=none", &["sid=secret1", "seen=1"], 0)
+        })?;
+        let link = self.make_link("giver")?;
+        self.check("the link holds the key and the server only sealed bytes", |lab| {
+            let (id, key) = crate::share::parse_link(&link).ok_or(format!("not a link: {link}"))?;
+            let sealed = lab.site.shares.lock().unwrap().get(&id).cloned().ok_or("the server has no such share")?;
+            ensure(!sealed.windows(7).any(|w| w == b"secret1"), "the cookie is readable on the server")?;
+            let p = crate::share::Shared::open(&sealed, &key)?;
+            ensure(p.cookies.iter().any(|c| c.name == "sid" && c.value == "secret1" && c.http_only), "the HttpOnly login is missing")?;
+            if cfg!(windows) {
+                ensure(p.storage.iter().any(|(_, kv)| kv.iter().any(|(k, v)| k == "k" && v == "kept")), "the site's saved data is missing")?;
+            }
+            lab.holds("$('x-facts').textContent.includes('2 cookies from 1 site')")
+        })?;
+        self.check("the receiver sees what is inside, and adding it signs in", |lab| {
+            lab.click("shareClose()")?;
+            lab.paste_link(&link)?;
+            lab.shows("X.view", "got")?;
+            lab.holds("$('x-got').innerText.includes('127.0.0.1') && $('x-got').innerText.includes('giver')")?;
+            ensure(lab.app.names() == ["giver"], "added before the user said so")?;
+            let from = lab.site.seen().len();
+            lab.click("$('x-accept').click()")?;
+            lab.shows("X.view", "done")?;
+            lab.asked("/in", &["sid=secret1", "seen=1"], from)?;
+            lab.asked(if cfg!(windows) { "/saw?store=kept" } else { "/saw?store=none" }, &["sid=secret1"], from)?;
+            ensure(lab.app.active.as_deref() == Some("giver-2"), "the new profile is not on screen")?;
+            let seed = |n: &str| fs::read(lab.app.root.join(n).join("fp_seed")).ok();
+            ensure(seed("giver").is_some() && seed("giver") == seed("giver-2"), "it does not look like the same device")
+        })?;
+        self.check("a link opens once", |lab| {
+            lab.click("shareClose()")?;
+            lab.paste_link(&link)?;
+            lab.holds("$('x-err').textContent.includes('gone')")?;
+            lab.click("shareClose()")
+        })?;
+        self.check("a cancelled link opens nothing", |lab| {
+            let link = lab.make_link("giver")?;
+            lab.click("$('x-revoke').click()")?;
+            lab.shows("X.view", "done")?;
+            lab.click("shareClose()")?;
+            lab.paste_link(&link)?;
+            lab.holds("$('x-err').textContent.includes('gone')")?;
+            lab.click("shareClose()")
+        })?;
+        self.check("cookies are imported, awake and asleep", |lab| {
+            let import = |text: &str| format!("shareOpen('giver-2'); $('x-to-cookies').click(); $('x-text').value={}; $('x-site').value='shop.example.com'; $('x-import').click()", crate::userscripts::js_string(text));
+            lab.click(&import(r#"[{"domain":".example.com","name":"wide","value":"1","path":"/","secure":true,"expirationDate":1999999999},{"domain":"www.example.com","hostOnly":true,"name":"narrow","value":"2","path":"/","session":true}]"#))?;
+            lab.shows("X.view + $('x-done').textContent", "doneAdded 2 cookies to giver-2.")?;
+            lab.click("shareClose()")?;
+            lab.app.on_ui("close:giver-2").map_err(|e| e.to_string())?;
+            lab.click(&import("a=1; b=2"))?;
+            lab.shows("X.view + $('x-done').textContent", "doneAdded 2 cookies to giver-2.")?;
+            lab.click("shareClose(); post('open:giver-2')")?;
+            lab.until("the profile to wake", |app, _| app.live.contains_key("giver-2").then_some(()))?;
+            let got = lab.cookies("giver-2");
+            for want in ["wide=1@example.com and below", if cfg!(windows) { "narrow=2@www.example.com" } else { "narrow=2@www.example.com and below" }, if cfg!(windows) { "a=1@shop.example.com" } else { "b=2@shop.example.com and below" }] {
+                ensure(got.iter().any(|c| c == want), &format!("no {want} in {got:?}"))?;
+            }
+            lab.click(&import("nothing here"))?;
+            lab.holds("$('x-err').textContent.includes('found no cookies')")?;
+            lab.click("shareClose()")
+        })?;
+        self.proxies()
+    }
+
+    /// A profile with a proxy that needs a login: loading, sharing, a proxy that says no, and none.
+    fn proxies(&mut self) -> Check {
+        let far = format!("http://{FAR}/in");
+        let mocks = [Kind::Socks5, Kind::Http].map(|kind| (kind, relay::upstream(kind, self.site.port, "alice", "s3cret")));
+        for (kind, mock) in &mocks {
+            let (name, port) = (kind.word(), mock.port);
+            self.check(&format!("a {name} proxy with a login loads pages"), |lab| {
+                let from = lab.site.seen().len();
+                lab.app.on_ui(&format!("newprofile:{name}\t{name}\t127.0.0.1\t{port}\talice\ts3cret")).map_err(|e| e.to_string())?;
+                lab.app.on_ui(&format!("go:{far}")).map_err(|e| e.to_string())?;
+                lab.asked("/saw?store=none", &["sid=secret1"], from)?;
+                ensure(mock.asked().iter().any(|a| a.contains(FAR)), "the page did not come through the proxy")
+            })?;
+            self.check(&format!("a {name} profile's logins stay when its proxy goes and comes back"), |lab| {
+                for (proxy, on) in [("none\t\t\t\t".to_string(), false), (format!("{name}\t127.0.0.1\t{port}\talice\ts3cret"), true)] {
+                    lab.app.on_ui(&format!("netset:{name}\t{proxy}")).map_err(|e| e.to_string())?;
+                    lab.until("the profile to be back", |app, _| app.live.contains_key(name).then_some(()))?;
+                    let got = lab.cookies(name);
+                    ensure(got.iter().any(|c| c.starts_with(&format!("sid=secret1@{FAR}"))), &format!("proxy {on}: {got:?}"))?;
+                }
+                let from = lab.site.seen().len();
+                lab.app.on_ui(&format!("go:{far}?again")).map_err(|e| e.to_string())?;
+                lab.asked("/in?again", &["sid=secret1"], from)?;
+                lab.asked("/saw?store=kept", &["sid=secret1"], from)
+            })?;
+            self.check(&format!("a {name} proxy that says no loads nothing, and says why"), |lab| {
+                lab.app.on_ui(&format!("netset:{name}\t{name}\t127.0.0.1\t{port}\talice\twrong")).map_err(|e| e.to_string())?;
+                let from = lab.site.seen().len();
+                lab.app.on_ui(&format!("go:{far}?refused")).map_err(|e| e.to_string())?;
+                lab.app.on_ui(&format!("go:{}/in?direct", lab.site.base().replace("127.0.0.1", FAR))).map_err(|e| e.to_string())?;
+                if cfg!(windows) {
+                    lab.shows("$('err').textContent.includes('rejected the login') ? 'yes' : $('err').textContent", "yes")?;
+                }
+                lab.idle(1500);
+                let since = lab.site.seen()[from..].to_vec();
+                ensure(since.is_empty(), &format!("the site was reached: {since:?}"))
+            })?;
+        }
+        self.check("a shared profile whose proxy stayed behind opens nothing", |lab| {
+            lab.click("shareOpen('http'); $('x-proxy').click(); $('x-trust').click()")?;
+            lab.holds("!$('x-proxy-note').hidden")?;
+            // Through its own proxy, which must take the login again for the upload to work.
+            let from = lab.site.seen().len();
+            lab.app.on_ui(&format!("netset:http\thttp\t127.0.0.1\t{}\talice\ts3cret", mocks[1].1.port)).map_err(|e| e.to_string())?;
+            lab.asked("/saw", &["sid=secret1"], from)?; // its page is back
+            let before = mocks[1].1.asked().len();
+            lab.click("$('x-make').click()")?;
+            lab.shows("X.view", "link")?;
+            ensure(mocks[1].1.asked()[before..].iter().any(|a| a.contains(&format!("127.0.0.1:{}", lab.site.port))), "the upload went around the proxy")?;
+            let link = lab.js("return $('x-link').value")?;
+            lab.click("shareClose()")?;
+            lab.paste_link(&link)?;
+            lab.shows("X.view", "got")?;
+            let from = lab.site.seen().len();
+            lab.click("$('x-accept').click()")?;
+            lab.shows("X.view", "done")?;
+            lab.holds("$('x-done').textContent.includes('until you set one')")?;
+            lab.idle(800);
+            let since = lab.site.seen()[from..].to_vec();
+            lab.shows("$('err').textContent", "")?;
+            ensure(since.is_empty() && !lab.app.live.contains_key("http-2"), &format!("it opened: {since:?}"))?;
+            lab.click("shareClose()")?;
+            // Its proxy set, it is signed in.
+            lab.app.on_ui(&format!("netset:http-2\thttp\t127.0.0.1\t{}\talice\ts3cret", mocks[1].1.port)).map_err(|e| e.to_string())?;
+            lab.app.on_ui("open:http-2").map_err(|e| e.to_string())?;
+            lab.asked("/in", &["sid=secret1"], from)
+        })
+    }
+}
+
+fn ensure(holds: bool, why: &str) -> Check {
+    if holds { Ok(()) } else { Err(why.to_string()) }
+}
+
+/// The site a profile signs in to, and the share server's three answers, in one.
+struct Site {
+    port: u16,
+    seen: Arc<Mutex<Vec<(String, String)>>>,
+    shares: Arc<Mutex<HashMap<String, Vec<u8>>>>,
+}
+
+impl Site {
+    fn start() -> std::io::Result<Site> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let site = Site { port: listener.local_addr()?.port(), seen: Arc::default(), shares: Arc::default() };
+        let (seen, shares) = (site.seen.clone(), site.shares.clone());
+        thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let (seen, shares) = (seen.clone(), shares.clone());
+                thread::spawn(move || answer(stream, &seen, &shares));
+            }
+        });
+        Ok(site)
+    }
+
+    fn base(&self) -> String {
+        format!("http://127.0.0.1:{}", self.port)
+    }
+
+    /// Every request but the share server's: path and cookies.
+    fn seen(&self) -> Vec<(String, String)> {
+        self.seen.lock().unwrap().clone()
+    }
+}
+
+fn answer(mut s: TcpStream, seen: &Mutex<Vec<(String, String)>>, shares: &Mutex<HashMap<String, Vec<u8>>>) -> Option<()> {
+    let mut got = Vec::new();
+    let mut buf = [0u8; 16 * 1024];
+    let end = loop {
+        if let Some(end) = got.windows(4).position(|w| w == b"\r\n\r\n") {
+            break end + 4;
+        }
+        match s.read(&mut buf).ok()? {
+            0 => return None,
+            n => got.extend_from_slice(&buf[..n]),
+        }
+    };
+    let head = String::from_utf8_lossy(&got[..end]).into_owned();
+    let header = |name: &str| head.lines().find_map(|l| l.split_once(": ").filter(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, v)| v.to_string())).unwrap_or_default();
+    let mut words = head.split(' ');
+    let (method, path) = (words.next()?, words.next()?.trim_start_matches(&format!("http://{FAR}")).to_string());
+    let (mut status, mut more, mut body) = ("200 OK", String::new(), Vec::new());
+    if let Some(rest) = path.strip_prefix("/api/share") {
+        let len: usize = header("content-length").parse().unwrap_or(0);
+        while got.len() < end + len {
+            match s.read(&mut buf).ok()? {
+                0 => return None,
+                n => got.extend_from_slice(&buf[..n]),
+            }
+        }
+        let mut shares = shares.lock().unwrap();
+        let id = rest.trim_start_matches('/').trim_end_matches("/take").to_string();
+        let gone = br#"{"error":"This link was opened already, cancelled, or has run out, so the profile is gone."}"#.to_vec();
+        match method {
+            "POST" if rest.is_empty() => {
+                let id = format!("{:022}", shares.len() + 1000 + end);
+                body = format!(r#"{{"id":"{id}","revoke":"r{id}","expires":1893456000000}}"#).into_bytes();
+                shares.insert(id, got[end..].to_vec());
+                status = "201 Created";
+            }
+            "POST" => match shares.remove(&id) {
+                Some(sealed) => body = sealed,
+                None => (status, body) = ("404 Not Found", gone),
+            },
+            _ if header("x-wisp-revoke") == format!("r{id}") => drop(shares.remove(&id)),
+            _ => (status, body) = ("403 Forbidden", gone),
+        }
+    } else {
+        seen.lock().unwrap().push((path.clone(), header("cookie")));
+        if path.starts_with("/in") {
+            more = "Content-Type: text/html\r\nSet-Cookie: sid=secret1; Path=/; HttpOnly; Max-Age=3600\r\nSet-Cookie: seen=1; Path=/; Max-Age=3600\r\n".to_string();
+            body = b"<link rel=icon href='data:,'><p>in</p><script>fetch('/saw?store='+(localStorage.getItem('k')||'none'));localStorage.setItem('k','kept')</script>".to_vec();
+        }
+    }
+    s.write_all(format!("HTTP/1.1 {status}\r\n{more}Content-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes()).ok()?;
+    s.write_all(&body).ok()
+}

@@ -312,6 +312,7 @@
   .tx[aria-invalid="true"]:focus { box-shadow: inset 0 0 0 1.5px var(--danger), var(--field-focus); }
   .ferr { font-size: 12px; line-height: 1.45; color: var(--danger); overflow-wrap: anywhere; }
   .note { font-size: 12px; line-height: 1.45; color: var(--muted); }
+  .danger-note { font-size: 12.5px; line-height: 1.45; padding: 9px 10px; border-radius: var(--r); box-shadow: inset 0 0 0 1.5px var(--danger); overflow-wrap: anywhere; }
   .grp .note { margin-top: 6px; }
   .pw { position: relative; }
   .pw .tx { padding-right: 34px; }
@@ -463,6 +464,7 @@
     <label class="chk" title="wisp itself asks browser.yashnas.xyz, directly and not through any profile's proxy, whether a newer version exists. Nothing else is sent."><input type="checkbox" id="o-upd"> Check for updates</label>
     <p class="note" id="o-upd-note">Update checks are wisp's own traffic: they go direct to browser.yashnas.xyz, never through a profile's proxy.</p>
     <button class="btn" id="o-scripts" title="Userscripts: add, switch on and off, update">Scripts…</button>
+    <button class="btn" id="o-add" title="Add a profile someone sent you as a link">Add a shared profile…</button>
   </div>
 </section>
 
@@ -574,6 +576,94 @@
   </div>
 </div>
 
+<div id="xdlg" class="scrim" hidden>
+  <div class="dlg-drag" aria-hidden="true" onmousedown="if (event.button === 0) post('drag')"></div>
+  <div class="panel" role="dialog" aria-modal="true" aria-labelledby="x-title">
+    <h2 class="dlg-title" id="x-title" tabindex="-1"></h2>
+    <p class="ferr" id="x-err" role="alert" hidden></p>
+    <p class="note" id="x-busy" role="status" hidden></p>
+
+    <form class="stack" id="x-send-view" hidden onsubmit="return false">
+      <p class="danger-note">Whoever opens this link is signed in to your accounts as you, without needing your password. They can read, post and change things there.</p>
+      <label class="chk"><input type="checkbox" id="x-logins" checked> Logins (cookies and what sites saved)</label>
+      <label class="chk"><input type="checkbox" id="x-place" checked> The page it is on</label>
+      <label class="chk" id="x-proxy-row"><input type="checkbox" id="x-proxy" checked> Its proxy and the proxy's login</label>
+      <p class="note" id="x-proxy-note" hidden>Without it the copy opens nothing until they set a proxy of their own.</p>
+      <fieldset class="grp">
+        <legend class="lbl">The link works once, within</legend>
+        <div class="seg">
+          <label><input type="radio" name="x-hours" value="1"><span>1 hour</span></label>
+          <label><input type="radio" name="x-hours" value="24" checked><span>1 day</span></label>
+          <label><input type="radio" name="x-hours" value="168"><span>7 days</span></label>
+        </div>
+      </fieldset>
+      <label class="chk"><input type="checkbox" id="x-trust"> I trust the person who gets this link</label>
+      <div class="btns">
+        <button type="button" class="btn" data-x="close">Cancel</button>
+        <button type="button" class="btn primary" id="x-make" disabled>Make link</button>
+      </div>
+      <button type="button" class="link" id="x-to-cookies">Import cookies into this profile instead</button>
+    </form>
+
+    <div class="stack" id="x-link-view" hidden>
+      <input class="tx" id="x-link" readonly aria-label="Share link" onfocus="this.select()">
+      <p class="note" id="x-facts"></p>
+      <p class="note">Send it privately. It opens once, then it is gone from the server, which never sees what is inside. To take your logins back later, sign out of all devices on the sites themselves.</p>
+      <div class="btns">
+        <button type="button" class="btn danger" id="x-revoke">Cancel link</button>
+        <button type="button" class="btn primary" id="x-copy">Copy link</button>
+      </div>
+      <button type="button" class="link" data-x="close">Close</button>
+    </div>
+
+    <form class="stack" id="x-paste-view" hidden onsubmit="return false">
+      <label class="lbl" for="x-paste">Paste the link you were sent</label>
+      <input class="tx" id="x-paste" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://browser.yashnas.xyz/p/#…">
+      <div class="btns">
+        <button type="button" class="btn" data-x="close">Cancel</button>
+        <button type="submit" class="btn primary" id="x-paste-go">Continue</button>
+      </div>
+    </form>
+
+    <div class="stack" id="x-ask-view" hidden>
+      <p class="note">Someone sent you a wisp profile. The link works once: opening it here uses it up. You see what is inside before anything is added.</p>
+      <div class="btns">
+        <button type="button" class="btn" data-x="close">Not now</button>
+        <button type="button" class="btn primary" id="x-take">Open</button>
+      </div>
+    </div>
+
+    <div class="stack" id="x-got-view" hidden>
+      <p class="danger-note">You will be signed in as the person who sent this. They can see what you do in these accounts, and sign you out. Do not enter your own passwords or card in it.</p>
+      <dl class="kv" id="x-got"></dl>
+      <div class="btns">
+        <button type="button" class="btn" id="x-throw">Throw away</button>
+        <button type="button" class="btn primary" id="x-accept">Add profile</button>
+      </div>
+    </div>
+
+    <form class="stack" id="x-cookies-view" hidden onsubmit="return false">
+      <p class="danger-note">Cookies are logins. Only import ones that are yours or that you were given.</p>
+      <label class="lbl" for="x-text">Paste cookies, or choose a file</label>
+      <textarea class="tx" id="x-text" spellcheck="false" autocomplete="off" placeholder="JSON from a cookie extension, a cookies.txt, or name=value; name=value"></textarea>
+      <input type="file" id="x-file" accept=".json,.txt,text/plain,application/json" aria-label="Cookie file">
+      <div class="fld">
+        <label class="lbl" for="x-site">Site<span class="opt">only for name=value</span></label>
+        <input class="tx" id="x-site" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="example.com">
+      </div>
+      <div class="btns">
+        <button type="button" class="btn" data-x="close">Cancel</button>
+        <button type="submit" class="btn primary" id="x-import">Import</button>
+      </div>
+    </form>
+
+    <div class="stack" id="x-done-view" hidden>
+      <p class="note" id="x-done"></p>
+      <div class="btns"><button type="button" class="btn primary" data-x="close">Done</button></div>
+    </div>
+  </div>
+</div>
+
 <script>
   const $ = id => document.getElementById(id);
   const post = m => window.ipc && window.ipc.postMessage(m);
@@ -583,6 +673,7 @@
   // answer is shown in the dialog (where the person is looking), not under the list.
   const fail = msg => {
     const mine = !!msg && D.open && D.busy;
+    if (X.open && msg) shareErr(msg);
     if (SC.open) scriptErr(msg); // the scripts panel covers the line below the list
     $('err').textContent = mine ? '' : msg;
     if (mine) refuse(msg);
@@ -601,6 +692,7 @@
     check: '<path d="m3.5 8.5 3 3 6-7"/>',
     alert: '<circle cx="8" cy="8" r="5.75"/><path d="M8 5v3.6M8 11v.1"/>',
     eye: '<path d="M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8Z"/><circle cx="8" cy="8" r="2"/>',
+    share: '<path d="M8 9.5V2.5M5 5l3-3 3 3M4.5 7.5h-1v6h9v-6h-1"/>',
     eyeoff: '<path d="M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8Z"/><circle cx="8" cy="8" r="2"/><path d="m2.5 2.5 11 11"/>',
   };
   function icon(name) {
@@ -738,6 +830,7 @@
   // Cmd on macOS (where the menu bar usually takes these first), Ctrl elsewhere. Never Control on
   // a Mac: there Control+K and Control+F are text editing keys.
   document.addEventListener('keydown', e => {
+    if (X.open) return shareKey(e);
     if (SC.open) return scriptKey(e);
     if (D.open) return dialogKey(e); // the dialog traps Tab and closes on Escape; no shortcut reaches the page behind it
     const mod = (MAC() ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) && !e.altKey && !e.shiftKey;
@@ -874,6 +967,7 @@
       act('pin', 'Pin ' + n + ' (never put to sleep automatically)', () => post((pinned ? 'unpin:' : 'pin:') + n), 'pin:' + n, '', pinned),
       act('lite', 'Lite mode for ' + n + ' (no images, media, fonts or third-party scripts)', () => post((lite ? 'unlite:' : 'lite:') + n), 'lite:' + n, '', lite),
       act('globe', 'Network for ' + n + (px ? ' (' + px + ')' : ' (no proxy)'), e => openEdit(n, e.currentTarget), 'net:' + n),
+      act('share', 'Share ' + n + ' with someone, or import cookies', e => shareOpen(n, e.currentTarget), 'share:' + n),
       act('edit', 'Rename ' + n, () => { renaming = n; draft = n; draw(); }, 'ren:' + n),
       act('trash', 'Delete ' + n, () => { confirming = n; draw(); }, 'del:' + n, 'del')));
     rows.set(n, { li, open });
@@ -1389,6 +1483,123 @@
     $('s-inst-go').textContent = info.replaces === null ? 'Install' : 'Replace';
     $('s-inst-err').hidden = true;
     scriptView('inst');
+  }
+
+  // ---- sharing a profile, adding one, importing cookies. What comes from others is shown as text only.
+  const X = { open: false, view: '', name: '', from: null, summary: '', key: '' };
+  const TITLES = { send: n => 'Share ' + n, link: n => 'Link to ' + n, paste: () => 'Add a shared profile', ask: () => 'Open this profile?', got: () => 'What is inside', cookies: n => 'Import cookies into ' + n, done: () => 'Done' };
+  const shareErr = m => { $('x-err').hidden = !m; $('x-err').textContent = m || ''; };
+  // While Rust works the buttons that would start something else wait; Cancel always works.
+  function shareBusy(text) {
+    $('x-busy').hidden = !text; $('x-busy').textContent = text || '';
+    for (const id of ['x-revoke', 'x-take', 'x-accept', 'x-throw', 'x-import', 'x-paste-go']) $(id).disabled = !!text;
+    $('x-make').disabled = !!text || !$('x-trust').checked;
+  }
+  function shareView(v) {
+    X.view = v;
+    for (const n of Object.keys(TITLES)) $('x-' + n + '-view').hidden = n !== v;
+    $('x-title').textContent = TITLES[v](X.name);
+    shareErr(''); shareBusy('');
+    ($({ link: 'x-copy', paste: 'x-paste', cookies: 'x-text' }[v]) || $('x-title')).focus();
+  }
+  function shareShow(v, name, from) {
+    if (D.open) closeDialog(false);
+    if (SC.open) scriptClose();
+    if (!X.open) { X.open = true; X.from = from || document.activeElement; X.key = from && $('list').contains(from) ? from.getAttribute('data-k') || '' : ''; $('xdlg').hidden = false; }
+    X.name = name || '';
+    shareView(v);
+  }
+  function shareOpen(name, from) {
+    const px = !!S.proxied[name];
+    $('x-logins').checked = $('x-place').checked = $('x-proxy').checked = true;
+    $('x-trust').checked = false;
+    $('x-proxy-row').hidden = !px; $('x-proxy-note').hidden = true;
+    document.querySelector('input[name=x-hours][value="24"]').checked = true;
+    X.summary = '';
+    shareShow('send', name, from);
+  }
+  function shareClose() {
+    if (!X.open) return;
+    const { view, from, key } = X;
+    X.open = false; X.from = null; X.view = '';
+    $('xdlg').hidden = true;
+    for (const id of ['x-link', 'x-paste', 'x-text', 'x-site', 'x-file']) $(id).value = ''; // no login lingers in the page
+    $('x-got').replaceChildren();
+    if (view === 'send' || view === 'link') post('share_close');
+    if (view === 'ask' || view === 'got') post('share_drop');
+    if (key && refocus(key, false)) return;
+    if (from && from.isConnected) from.focus(); else $('find').focus();
+  }
+  function shareKey(e) {
+    if (e.isComposing) return;
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); return shareClose(); }
+    if (e.key !== 'Tab') return;
+    const t = [...$('xdlg').querySelectorAll('input, button, textarea')].filter(n => !n.disabled && n.offsetParent !== null);
+    const i = t.indexOf(document.activeElement);
+    if (!t.length) return e.preventDefault();
+    if (e.shiftKey ? i <= 0 : (i === -1 || i === t.length - 1)) { e.preventDefault(); t[e.shiftKey ? t.length - 1 : 0].focus(); }
+  }
+  for (const b of document.querySelectorAll('[data-x="close"]')) b.onclick = shareClose;
+  $('o-add').onclick = e => shareShow('paste', '', e.currentTarget);
+  $('x-trust').onchange = () => { $('x-make').disabled = !$('x-trust').checked || !$('x-busy').hidden; };
+  $('x-proxy').onchange = () => { $('x-proxy-note').hidden = $('x-proxy').checked; };
+  $('x-make').onclick = () => {
+    const on = id => $(id).checked ? 1 : 0;
+    shareErr(''); shareBusy('Starting…');
+    post('share_make:' + [X.name, on('x-logins'), on('x-place'), $('x-proxy-row').hidden ? 0 : on('x-proxy'), document.querySelector('input[name=x-hours]:checked').value].join('\t'));
+  };
+  $('x-copy').onclick = () => {
+    $('x-link').focus(); $('x-link').select();
+    const ok = document.execCommand('copy');
+    $('x-copy').textContent = ok ? 'Copied' : 'Press Ctrl+C';
+    setTimeout(() => { $('x-copy').textContent = 'Copy link'; }, 2000);
+  };
+  $('x-revoke').onclick = () => { shareErr(''); shareBusy('Cancelling the link…'); post('share_revoke'); };
+  $('x-paste-view').onsubmit = () => { shareErr(''); if ($('x-paste').value.trim()) post('share_offer:' + $('x-paste').value.trim()); return false; };
+  $('x-take').onclick = () => { shareErr(''); shareBusy('Opening…'); post('share_take'); };
+  $('x-throw').onclick = shareClose;
+  $('x-accept').onclick = () => { shareErr(''); shareBusy('Adding…'); post('share_accept'); };
+  $('x-to-cookies').onclick = () => { $('x-site').value = site(X.name) || ''; shareView('cookies'); };
+  $('x-file').onchange = async () => { const f = $('x-file').files[0]; if (f && f.size < 8e6) $('x-text').value = await f.text(); else if (f) shareErr('That file is too big for cookies.'); };
+  $('x-cookies-view').onsubmit = () => {
+    shareErr('');
+    if ($('x-text').value.trim()) { shareBusy('Importing…'); post('cookies_add:' + [X.name, $('x-site').value.trim().replace(/\t/g, ''), $('x-text').value].join('\t')); }
+    return false;
+  };
+
+  // Called from Rust: how sending goes, how taking one in goes, and how an import ended.
+  function shareout(s) {
+    if (!X.open || (X.view !== 'send' && X.view !== 'link')) return;
+    if (s.summary) X.summary = s.summary;
+    if (s.busy) return shareBusy(s.busy);
+    if (s.link) {
+      $('x-link').value = s.link;
+      shareView('link');
+      $('x-facts').textContent = (X.summary ? 'Inside: ' + X.summary + '. ' : '') + (s.expires ? 'Works until ' + new Date(s.expires).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit', day: 'numeric', month: 'short' }) + '.' : '');
+    }
+    if (s.cancelled) { $('x-link').value = ''; shareView('done'); $('x-done').textContent = 'The link is cancelled. It opens nothing any more.'; }
+    if (s.error) { shareBusy(''); shareErr(s.error); }
+  }
+  function sharein(s) {
+    if (s.ask) return shareShow('ask', '', document.activeElement);
+    if (!X.open) return;
+    if (s.busy) return shareBusy(s.busy);
+    if (s.got) {
+      const g = s.got, one = (t, v) => v ? [el('dt', { textContent: t }), el('dd', { textContent: v })] : [];
+      shareView('got');
+      $('x-got').replaceChildren(...one('Profile', g.name),
+        ...(g.sites.length ? [el('dt', { textContent: 'Signs you in to (' + g.cookies + ' cookies)' }), el('dd', {}, el('ul', {}, ...g.sites.map(t => el('li', { textContent: t }))))] : one('Logins', 'none')),
+        ...one('Proxy', g.proxy ? g.proxy + '. Everything you do in this profile goes through it, and its owner can see which sites you visit.' : g.locked ? 'Its owner uses one that did not come along. Set one before you open it.' : ''));
+    }
+    if (s.done) { shareView('done'); $('x-done').textContent = s.done; }
+    if (s.error) { shareBusy(''); shareErr(s.error); }
+  }
+  function cookiesdone(s) {
+    if (!X.open || X.view !== 'cookies') return;
+    shareBusy('');
+    if (s.error) return shareErr(s.error);
+    $('x-text').value = $('x-file').value = '';
+    shareView('done'); $('x-done').textContent = s.done;
   }
 
   // Called from Rust after every state change. `extra` is missing from an older wisp: treat it as empty.

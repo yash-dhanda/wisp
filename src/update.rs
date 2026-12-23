@@ -13,7 +13,7 @@ pub const DOWNLOAD_PAGE: &str = "https://browser.yashnas.xyz/#download";
 /// How often the check repeats.
 pub const EVERY: std::time::Duration = std::time::Duration::from_secs(12 * 60 * 60);
 /// The releases file is tiny; anything bigger is not it.
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 const MAX_BYTES: usize = 64 * 1024;
 
 /// What `releases.json` says about this platform's latest build.

@@ -46,10 +46,19 @@ mod json;
 mod update;
 mod userscripts;
 mod scripthub;
+mod sharing;
+mod http;
+mod share;
+#[cfg(any(windows, test))]
+mod relay;
 mod fingerprint;
 mod pool;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod selftest;
+#[cfg(any(windows, target_os = "macos"))]
+mod apptest;
+#[cfg(any(windows, target_os = "macos"))]
+mod relay_test;
 
 /// Lite mode per profile: a second rule list on Linux and macOS, a per-request check on Windows.
 #[cfg(target_os = "linux")]
@@ -199,6 +208,13 @@ enum Msg {
     Read(String, scripthub::Read, String),
     /// The background check found a newer wisp: its version.
     Update(String),
+    /// A page linked to a shared profile: the address (see `sharing`).
+    Offer(String),
+    /// The webview that moves site data is on a page, or its page answered: (which job, answer).
+    PorterAt(u64),
+    PorterSaid(u64, String),
+    /// A background thread of `sharing` is done.
+    Share(u64, sharing::Answer),
 }
 
 /// The app icon at 64 px, raw RGBA (assets/icon-64.rgba, rendered from assets/wisp.svg). The exe
@@ -261,6 +277,12 @@ fn store_id(dir: &Path) -> std::io::Result<[u8; 16]> {
 }
 
 /// The window plus whatever the platform needs to host several webviews in it.
+/// Windows: the name of the profile's WebView2 profile, which stays when wisp's is renamed.
+#[cfg(windows)]
+fn webview2_name(dir: &Path) -> std::io::Result<String> {
+    Ok(store_id(dir)?.iter().map(|b| format!("{b:02x}")).collect())
+}
+
 struct Host {
     window: Window,
     /// GTK lays the webviews out itself: sidebar fixed width, the visible profile takes the rest.
@@ -349,6 +371,11 @@ struct App {
     net_edit: Option<String>,
     /// Userscripts, pull to refresh and the update notice (see scripthub.rs).
     hub: scripthub::Hub,
+    /// Sending a profile to someone and taking one in (see sharing.rs).
+    sharing: sharing::Sharing,
+    /// Windows: what every profile with a proxy connects through. Started with the first one.
+    #[cfg(windows)]
+    relay: Option<relay::Relay>,
     /// Asleep profiles waiting to wake in the background, next first (see `pump`).
     queue: VecDeque<String>,
     /// Free RAM, wisp's own RAM and RAM per awake profile, in KiB; 0 means unknown. Measuring
@@ -449,6 +476,9 @@ impl App {
             net: BTreeMap::new(),
             net_edit: None,
             hub,
+            sharing: Default::default(),
+            #[cfg(windows)]
+            relay: None,
             queue: VecDeque::new(),
             free_kb: 0,
             wisp_kb: 0,
@@ -617,6 +647,9 @@ impl App {
         if self.live.contains_key(name) {
             return Ok(());
         }
+        if self.sharing.moving(name) {
+            return Err(format!("{name}'s logins are still being put in place. One moment.").into());
+        }
         self.ghosts.retain(|(ghost, _)| ghost != name); // the name is a real profile again
         let dir = self.root.join(name);
         fs::create_dir_all(&dir)?;
@@ -633,11 +666,10 @@ impl App {
         // gets its own WebView2 profile inside it (below), which keeps site data apart.
         #[cfg(not(windows))]
         let mut ctx = WebContext::new(Some(dir.clone()));
-        // Except a profile with a proxy: WebView2 takes proxy flags per folder, so it gets a
-        // folder of its own, shared with the profiles on the same proxy (`win::environment`).
+        // Except those with a proxy: WebView2 takes proxy flags per folder, so they have another
+        // one, on wisp's relay, which knows each profile's own proxy (`relay`).
         #[cfg(windows)]
-        let (env_dir, env_args) =
-            win::environment(&self.root, &net, self.bench).map_err(|e| format!("Proxy: {e}"))?;
+        let (env_dir, env_args) = self.environment(name, net.is_on())?;
         #[cfg(windows)]
         let mut ctx = WebContext::new(Some(env_dir));
         let (proxy, owner) = (self.proxy.clone(), name.to_string());
@@ -655,6 +687,11 @@ impl App {
             // A link to a `.user.js` is an install, not a page: the profile stays where it is and
             // the sidebar asks. While one is being read, navigation is free again.
             .with_navigation_handler(move |url| {
+                // A shared profile is for wisp to open, not for this profile.
+                if share::parse_link(&url).is_some() {
+                    let _ = links.send_event(Msg::Offer(url));
+                    return false;
+                }
                 if userscripts::is_install_url(&url) && !*reading.lock().unwrap() {
                     let _ = links.send_event(Msg::Install(who.clone(), url));
                     return false;
@@ -711,8 +748,7 @@ impl App {
         #[cfg(windows)]
         let builder = {
             use wry::WebViewBuilderExtWindows;
-            let id: String = store_id(&dir)?.iter().map(|b| format!("{b:02x}")).collect();
-            let builder = builder.with_profile_name(id);
+            let builder = builder.with_profile_name(webview2_name(&dir)?);
             // These replace wry's own arguments (win::environment repeats them), and must be the
             // same for every profile in one folder.
             match env_args {
@@ -726,7 +762,12 @@ impl App {
             format!("This WebView2 is too old to keep profiles apart ({e}). Update Microsoft Edge WebView2 Runtime.")
         })?;
         #[cfg(windows)]
-        win::proxy_login(&view, &net).map_err(|e| format!("The proxy login could not be set up ({e})."))?;
+        if let Some(relay) = self.relay.as_mut().filter(|_| net.is_on()) {
+            win::proxy_login(&view, &relay.admit(name, &net))
+        } else {
+            Ok(())
+        }
+        .map_err(|e| format!("The proxy login could not be set up ({e})."))?;
         adblock::apply(&view);
         if self.lite.contains(name) {
             set_lite(&view, true);
@@ -1039,6 +1080,25 @@ impl App {
         };
     }
 
+    /// Windows: the WebView2 folder `name` opens in and the arguments of its browser. `proxied`:
+    /// the one of profiles with a proxy; its connections then go through the proxy saved for it,
+    /// and nowhere if there is none (yet).
+    #[cfg(windows)]
+    fn environment(&mut self, name: &str, proxied: bool) -> Res<(PathBuf, Option<String>)> {
+        if !proxied {
+            return Ok(win::environment(&self.root, None, self.bench)?);
+        }
+        let mut net = network::load(&self.root.join(name));
+        if !net.is_on() {
+            net = network::Proxy { kind: network::Kind::Http, host: "127.0.0.1".into(), port: 1, ..Default::default() };
+        }
+        let relay = match &mut self.relay {
+            Some(relay) => relay,
+            none => none.insert(relay::Relay::start(&self.root).map_err(|e| format!("wisp could not start its relay for proxies: {e}"))?),
+        };
+        Ok(win::environment(&self.root, Some(&relay.admit(name, &net)), self.bench)?)
+    }
+
     fn active_view(&self) -> Option<&WebView> {
         self.live.get(self.active.as_deref()?).map(|p| &p.view)
     }
@@ -1085,12 +1145,26 @@ impl App {
     }
 
     /// A line the sidebar shows while the visible profile's proxy cannot do all it was set up for.
-    fn net_note(&self) -> &'static str {
+    fn net_note(&self) -> String {
         #[cfg(target_os = "linux")]
         if self.active.as_ref().and_then(|name| self.net.get(name)).is_some_and(|net| !net.user.is_empty()) {
-            return "Linux connects to this profile's proxy without its login, so the proxy may refuse.";
+            return "Linux connects to this profile's proxy without its login, so the proxy may refuse.".to_string();
         }
-        ""
+        #[cfg(windows)]
+        if let Some((name, why)) = self.active.as_ref().and_then(|name| Some((name, self.relay.as_ref()?.trouble(name)?))) {
+            return format!("{name}'s proxy is not working, so its pages do not load: {why} wisp never goes around it.");
+        }
+        String::new()
+    }
+
+    /// What a proxied profile's mark says: its proxy, and on Windows how much went through it.
+    fn net_label(&self, name: &str, net: &network::Proxy) -> String {
+        #[cfg(windows)]
+        if let Some(bytes) = self.relay.as_ref().map(|r| r.bytes(name)).filter(|&b| b > 0) {
+            return format!("{}, {:.1} MB since wisp started", net.label(), bytes as f64 / 1e6);
+        }
+        let _ = name;
+        net.label()
     }
 
     fn on_ui(&mut self, msg: &str) -> Res {
@@ -1101,7 +1175,14 @@ impl App {
             // On Windows WebView2 keeps site data in the shared `.webview2` folder, never in the
             // profile's own, so deleting or renaming that one is not blocked by a running page.
             "del" if valid_name(arg) => {
+                if self.sharing.moving(arg) {
+                    return Err(format!("{arg}'s logins are still being put in place. One moment.").into());
+                }
                 self.close(arg);
+                #[cfg(windows)]
+                if let Some(relay) = &mut self.relay {
+                    relay.dismiss(arg);
+                }
                 let dir = self.root.join(arg);
                 // On macOS the site data lives outside the folder; remove it as well, once
                 // WebKit lets go of it. Its id is saved first, since the folder goes now.
@@ -1134,8 +1215,15 @@ impl App {
                 if self.root.join(new).exists() {
                     return Err(format!("A profile named {new} already exists. Pick another name.").into());
                 }
+                if self.sharing.moving(old) {
+                    return Err(format!("{old}'s logins are still being put in place. One moment.").into());
+                }
                 let reopen = self.active.as_deref() == Some(old);
                 self.close(old);
+                #[cfg(windows)]
+                if let Some(relay) = &mut self.relay {
+                    relay.dismiss(old);
+                }
                 fs::rename(self.root.join(old), self.root.join(new))?;
                 self.watch_ghost(old);
                 if self.previous.as_deref() == Some(old) {
@@ -1194,8 +1282,26 @@ impl App {
                 if !dir.is_dir() {
                     return Err(format!("There is no profile named {name}.").into());
                 }
+                if self.sharing.moving(&name) {
+                    return Err(format!("{name}'s logins are still being put in place. One moment.").into());
+                }
+                #[cfg(windows)]
+                let was = dir.join(network::LOCK).exists();
                 network::save(&dir, &net)?; // a password of `network::KEEP` leaves the stored one
                 self.remember_net(&name);
+                // Windows: a profile that gets a proxy, or loses it, moves to another WebView2
+                // folder. Its logins go along. Saved first, so it cannot open the old way again.
+                #[cfg(windows)]
+                if was != net.is_on() && dir.join(win::DATA_FILE).exists() {
+                    let (wake, seen) = (self.live.contains_key(&name), self.active.as_deref() == Some(name.as_str()));
+                    self.close(&name);
+                    if !net.is_on()
+                        && let Some(relay) = &mut self.relay
+                    {
+                        relay.dismiss(&name);
+                    }
+                    return self.share_move(&name, was, wake, seen);
+                }
                 // A proxy changed on a live store only reaches new connections: sleep, then wake.
                 if self.live.contains_key(&name) {
                     let visible = self.active.as_deref() == Some(name.as_str());
@@ -1249,6 +1355,8 @@ impl App {
                 fs::write(self.root.join(".floor_mb"), self.floor_mb.to_string())?;
                 self.evict();
             }
+            // A share link in the address box is a profile to add, not a page.
+            "go" if self.share_offer(arg) => {}
             "go" => drop(self.active_view().map(|v| v.load_url(arg)).transpose()?),
             // Find in page, forwards or backwards: window.find(text, match case, backwards, wrap).
             // `{arg:?}` is a JS string literal (see `sync`), so the text cannot run as script.
@@ -1263,7 +1371,9 @@ impl App {
             "drag" => self.host.window.drag_window()?,
             _ => {
                 // "ready" and anything unknown: just re-render; the hub knows its own commands.
-                self.hub_cmd(cmd, arg)?;
+                if !self.share_cmd(cmd, arg) {
+                    self.hub_cmd(cmd, arg)?;
+                }
             }
         }
         Ok(())
@@ -1284,7 +1394,7 @@ impl App {
             .filter_map(|(name, p)| Some(format!("{name:?}:{:?}", p.view.url().ok()?)))
             .collect();
         // Profiles with a proxy and where it points, for the row's "proxy" mark and its tooltip.
-        let proxied: Vec<String> = self.net.iter().map(|(name, net)| format!("{name:?}:{:?}", net.label())).collect();
+        let proxied: Vec<String> = self.net.iter().map(|(name, net)| format!("{name:?}:{:?}", self.net_label(name, net))).collect();
         let extra = format!(
             "{{pinned:{pinned:?},lite:{lite:?},loading:{loading:?},sites:{{{}}},prev:{:?},wispMB:{},freeMB:{},floorMB:{},proxied:{{{}}},{}}}",
             sites.join(","),
@@ -1295,7 +1405,8 @@ impl App {
             proxied.join(","),
             self.hub_extra()
         );
-        let error = if error.is_empty() { self.net_note() } else { error };
+        let note = self.net_note();
+        let error = if error.is_empty() { &note } else { error };
         let js = format!(
             "render({:?},{live:?},{:?},{url:?},{},{extra});fail({error:?})",
             self.names(),
@@ -1313,6 +1424,63 @@ impl App {
             self.wide.set(self.active.is_none());
             self.layout();
         }
+    }
+
+    /// One event from a page, the sidebar or a background thread, then the sidebar is told what is new.
+    fn handle(&mut self, msg: Msg) {
+        let done = match msg {
+            Msg::Ui(msg) => self.on_ui(&msg),
+            Msg::Page(asker, word) => match self.page_said(&asker, &word) {
+                Ok(false) => return,
+                done => done.map(drop),
+            },
+            #[cfg(target_os = "macos")]
+            Msg::Menu(word) => match self.menu(word) {
+                Ok(false) => return,
+                done => done.map(drop),
+            },
+            Msg::Loaded(name) => self.loaded(&name),
+            Msg::Died(name, reason) => {
+                self.close(&name); // back to asleep; its address is kept, a click wakes it
+                Err(format!("{name} stopped ({reason}) and was put to sleep. Click it to wake it.").into())
+            }
+            Msg::NetTest(id, result) => return self.net_result(&id, &result),
+            Msg::Install(profile, url) => self.hub_install_link(&profile, &url),
+            Msg::Read(profile, kind, raw) => self.hub_read(&profile, kind, &raw),
+            Msg::Offer(url) => {
+                self.share_offer(&url);
+                return;
+            }
+            Msg::PorterAt(id) => self.porter_at(id),
+            Msg::PorterSaid(id, raw) => self.porter_said(id, &raw),
+            Msg::Share(id, answer) => self.share_answer(id, answer),
+            Msg::Update(version) => {
+                self.hub_update_found(version);
+                Ok(())
+            }
+        };
+        self.sync(&done.err().map(|e| e.to_string()).unwrap_or_default());
+    }
+
+    /// What is due by the clock. Every 10 s, and when a background load times out: measure RAM, let
+    /// the pool put profiles to sleep or wake queued ones, and update the sidebar's gauge. Then the
+    /// deadlines of scripts being read and profiles being shared. Returns when to run next.
+    fn tick(&mut self) -> Instant {
+        let now = Instant::now();
+        let mut done = Vec::new();
+        if now >= self.due() {
+            done.push(self.refresh());
+        }
+        if self.hub.fetch_due().is_some_and(|t| now >= t) {
+            done.push(self.hub_tick());
+        }
+        if self.sharing.due().is_some_and(|t| now >= t) {
+            done.push(self.share_step());
+        }
+        for done in done {
+            self.sync(&done.err().map(|e| e.to_string()).unwrap_or_default());
+        }
+        [self.hub.fetch_due(), self.sharing.due()].into_iter().flatten().fold(self.due(), Instant::min)
     }
 
     fn layout(&self) {
@@ -1704,6 +1872,14 @@ fn main() -> Res {
             }
             return Ok(());
         }
+        #[cfg(any(windows, target_os = "macos"))]
+        ["--apptest"] => {
+            if let Err(failed) = apptest::run() {
+                println!("FAIL {failed}");
+                std::process::exit(1);
+            }
+            return Ok(());
+        }
         _ => return Err("usage: wisp [--bench <url> <count> | --selftest]".into()),
     };
     // Bench profiles are throwaway: keep them out of the real profile folder.
@@ -1741,51 +1917,19 @@ fn main() -> Res {
     event_loop.run(move |event, _, flow| {
         let mut done = false;
         match event {
-            Event::UserEvent(Msg::Ui(msg)) => {
-                let error = app.on_ui(&msg).err().map(|e| e.to_string()).unwrap_or_default();
-                app.sync(&error);
-                if let Some(b) = bench.as_mut().filter(|b| b.deadline.is_none()) {
-                    done = b.step(&mut app); // sidebar is up: start the run
-                }
-            }
-            Event::UserEvent(Msg::Page(asker, word)) => match app.page_said(&asker, &word) {
-                Ok(false) => {}
-                Ok(true) => app.sync(""),
-                Err(e) => app.sync(&e.to_string()),
-            },
-            #[cfg(target_os = "macos")]
-            Event::UserEvent(Msg::Menu(word)) => match app.menu(word) {
-                Ok(false) => {}
-                Ok(true) => app.sync(""),
-                Err(e) => app.sync(&e.to_string()),
-            },
-            Event::UserEvent(Msg::Loaded(name)) => {
-                let error = app.loaded(&name).err().map(|e| e.to_string()).unwrap_or_default();
-                app.sync(&error);
-                if let Some(b) = bench.as_mut().filter(|b| !b.settling && name == Bench::last_opened(&app)) {
-                    done = b.step(&mut app);
-                }
-            }
-            Event::UserEvent(Msg::Died(name, reason)) => match bench.as_mut() {
-                Some(b) => b.died.push(format!("{name}: {reason}")),
-                None => {
-                    app.close(&name); // back to asleep; its address is kept, a click wakes it
-                    app.sync(&format!("{name} stopped ({reason}) and was put to sleep. Click it to wake it."));
+            Event::UserEvent(msg) => match (bench.as_mut(), msg) {
+                (Some(b), Msg::Died(name, reason)) => b.died.push(format!("{name}: {reason}")),
+                (b, msg) => {
+                    let (ui, loaded) = (matches!(msg, Msg::Ui(_)), if let Msg::Loaded(name) = &msg { Some(name.clone()) } else { None });
+                    app.handle(msg);
+                    if let Some(b) = b {
+                        let sidebar_up = ui && b.deadline.is_none(); // start the run
+                        if sidebar_up || loaded.is_some_and(|name| !b.settling && name == Bench::last_opened(&app)) {
+                            done = b.step(&mut app);
+                        }
+                    }
                 }
             },
-            Event::UserEvent(Msg::NetTest(id, result)) => app.net_result(&id, &result),
-            Event::UserEvent(Msg::Install(profile, url)) => {
-                let error = app.hub_install_link(&profile, &url).err().map(|e| e.to_string()).unwrap_or_default();
-                app.sync(&error);
-            }
-            Event::UserEvent(Msg::Read(profile, kind, raw)) => {
-                let error = app.hub_read(&profile, kind, &raw).err().map(|e| e.to_string()).unwrap_or_default();
-                app.sync(&error);
-            }
-            Event::UserEvent(Msg::Update(version)) => {
-                app.hub_update_found(version);
-                app.sync("");
-            }
             Event::WindowEvent { event: WindowEvent::Resized(_), .. } => app.layout(),
             #[cfg(not(target_os = "macos"))]
             Event::WindowEvent { event: WindowEvent::ThemeChanged(theme), .. } => paint_ground(&app.host.window, theme),
@@ -1801,20 +1945,7 @@ fn main() -> Res {
         if *flow == ControlFlow::Exit {
             return;
         }
-        // Every 10 s, and when a background load times out: measure RAM, let the pool put
-        // profiles to sleep or wake queued ones, and update the sidebar's gauge.
-        if Instant::now() >= app.due() {
-            let error = app.refresh().err().map(|e| e.to_string()).unwrap_or_default();
-            app.sync(&error);
-        }
-        if app.hub.fetch_due().is_some_and(|t| Instant::now() >= t) {
-            let error = app.hub_tick().err().map(|e| e.to_string()).unwrap_or_default();
-            app.sync(&error);
-        }
-        let mut until = app.due();
-        if let Some(t) = app.hub.fetch_due() {
-            until = until.min(t);
-        }
+        let mut until = app.tick();
         if let Some(b) = bench.as_mut() {
             if b.deadline.is_some_and(|d| Instant::now() >= d) {
                 done = b.step(&mut app); // page never reported "finished": move on anyway

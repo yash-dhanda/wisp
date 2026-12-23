@@ -1,0 +1,471 @@
+//! Windows: the one proxy every proxied profile's browser is given. It listens on this PC only
+//! (127.0.0.1) and passes each connection on to the proxy of the profile that opened it.
+//!
+//! Why: WebView2 takes its proxy once per browser process, and cannot log in to a SOCKS5 proxy at
+//! all. Through the relay every proxied profile shares one browser process however many proxies
+//! there are, a SOCKS5 login works, and changing a profile's proxy leaves its site data where it is.
+//!
+//! A profile is known by the login its webview gives the relay: a random token, new each time
+//! wisp starts. No token, or one that belongs to no profile, gets 407 and nothing else, so other
+//! programs on this PC cannot use the user's proxies. **Nothing here ever connects to a site
+//! directly**: a proxy that fails is an error page, and so is a relay that is gone, since the
+//! browser knows no other way out.
+//!
+//! No Windows calls, so it builds and is tested on every OS.
+
+use crate::network::{self, Kind, Proxy};
+use std::{
+    collections::HashMap,
+    fs,
+    io::{self, Read, Write},
+    net::{Shutdown, TcpListener, TcpStream},
+    path::Path,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+    thread,
+    time::Duration,
+};
+
+/// The user name in every login the relay is given; the token is the password.
+pub const USER: &str = "wisp";
+/// Remembers the port between runs: a browser process left over from the last run was started
+/// with it, and WebView2 refuses to start the same folder with another.
+const PORT_FILE: &str = ".relay_port";
+const HEAD_MAX: usize = 64 * 1024;
+const OPEN: Duration = Duration::from_secs(20);
+/// How long a browser may take to say what it wants.
+const ASK: Duration = Duration::from_secs(60);
+/// Connections are many and simple; the default 1 MB of stack each is not needed.
+const STACK: usize = 192 * 1024;
+
+struct Member {
+    proxy: Proxy,
+    /// Bytes both ways since wisp started.
+    bytes: Arc<AtomicU64>,
+    /// Why the last connection failed; None once one works.
+    trouble: Option<String>,
+}
+
+type Members = Arc<Mutex<HashMap<String, Member>>>;
+
+pub struct Relay {
+    port: u16,
+    members: Members,
+    /// Profile name to token.
+    tokens: HashMap<String, String>,
+}
+
+impl Relay {
+    pub fn start(root: &Path) -> io::Result<Relay> {
+        let file = root.join(PORT_FILE);
+        let last = fs::read_to_string(&file).ok().and_then(|p| p.trim().parse::<u16>().ok()).filter(|&p| p >= 1024);
+        let listener = match last.map(|port| TcpListener::bind(("127.0.0.1", port))) {
+            Some(Ok(listener)) => listener,
+            _ => TcpListener::bind(("127.0.0.1", 0))?,
+        };
+        let port = listener.local_addr()?.port();
+        let _ = fs::write(&file, port.to_string());
+        let members = Members::default();
+        let all = members.clone();
+        thread::Builder::new().name("relay".into()).spawn(move || {
+            for browser in listener.incoming() {
+                let Ok(browser) = browser else {
+                    thread::sleep(Duration::from_millis(50)); // out of sockets: do not spin
+                    continue;
+                };
+                let all = all.clone();
+                // A connection that gets no thread is dropped, which the browser shows as an error.
+                let _ = thread::Builder::new().stack_size(STACK).spawn(move || drop(serve(browser, &all)));
+            }
+        })?;
+        Ok(Relay { port, members, tokens: HashMap::new() })
+    }
+
+    /// This relay as the proxy to give `name`'s browser, with the login that means `name`.
+    /// From now on its connections go through `proxy`, which must be on.
+    pub fn admit(&mut self, name: &str, proxy: &Proxy) -> Proxy {
+        let mut all = self.members.lock().unwrap();
+        let token = self.tokens.entry(name.to_string()).or_insert_with(|| crate::share::new_key().iter().map(|b| format!("{b:02x}")).collect());
+        match all.get_mut(token) {
+            Some(member) => (member.proxy, member.trouble) = (proxy.clone(), None),
+            None => drop(all.insert(token.clone(), Member { proxy: proxy.clone(), bytes: Arc::default(), trouble: None })),
+        }
+        Proxy { kind: Kind::Http, host: "127.0.0.1".into(), port: self.port, user: USER.into(), pass: token.clone() }
+    }
+
+    /// `name` is gone, or has no proxy any more: its token opens nothing from here on.
+    pub fn dismiss(&mut self, name: &str) {
+        if let Some(token) = self.tokens.remove(name) {
+            self.members.lock().unwrap().remove(&token);
+        }
+    }
+
+    /// What went through `name`'s proxy since wisp started, in bytes.
+    pub fn bytes(&self, name: &str) -> u64 {
+        self.of(name, |m| m.bytes.load(Ordering::Relaxed)).unwrap_or(0)
+    }
+
+    /// Why `name`'s proxy is not working right now.
+    pub fn trouble(&self, name: &str) -> Option<String> {
+        self.of(name, |m| m.trouble.clone()).flatten()
+    }
+
+    fn of<R>(&self, name: &str, read: impl FnOnce(&Member) -> R) -> Option<R> {
+        self.members.lock().unwrap().get(self.tokens.get(name)?).map(read)
+    }
+}
+
+/// One request head: up to and including the empty line, read byte by byte so that what follows
+/// stays in the socket.
+fn head(from: &mut TcpStream) -> io::Result<String> {
+    let (mut got, mut byte) = (Vec::with_capacity(1024), [0u8; 1]);
+    while !got.ends_with(b"\r\n\r\n") {
+        if got.len() >= HEAD_MAX {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        from.read_exact(&mut byte)?;
+        got.push(byte[0]);
+    }
+    String::from_utf8(got).map_err(|_| io::ErrorKind::InvalidData.into())
+}
+
+fn refuse(mut browser: TcpStream, status: &str, more: &str) -> io::Result<()> {
+    browser.write_all(format!("HTTP/1.1 {status}\r\n{more}Content-Length: 0\r\nConnection: close\r\n\r\n").as_bytes())?;
+    let _ = browser.shutdown(Shutdown::Write);
+    Ok(())
+}
+
+/// `host:port` or `[v6]:port`.
+fn target(at: &str, default: Option<u16>) -> Option<(String, u16)> {
+    let (host, port) = match at.strip_prefix('[') {
+        Some(rest) => {
+            let (host, port) = rest.split_once(']')?;
+            (host, port.strip_prefix(':'))
+        }
+        None => at.rsplit_once(':').map_or((at, None), |(h, p)| (h, Some(p))),
+    };
+    let port = match port {
+        Some(port) => port.parse().ok()?,
+        None => default?,
+    };
+    (!host.is_empty() && port != 0).then(|| (host.to_string(), port))
+}
+
+fn serve(mut browser: TcpStream, members: &Members) -> io::Result<()> {
+    let _ = browser.set_nodelay(true);
+    browser.set_read_timeout(Some(ASK))?;
+    let asked = head(&mut browser)?;
+    let mut lines = asked.split("\r\n");
+    let mut words = lines.next().unwrap_or_default().split(' ');
+    let (Some(method), Some(what), Some(version)) = (words.next(), words.next(), words.next()) else {
+        return refuse(browser, "400 Bad Request", "");
+    };
+    let headers: Vec<&str> = lines.filter(|l| !l.is_empty()).collect();
+    let is = |line: &str, name: &str| line.split_once(':').is_some_and(|(n, _)| n.trim().eq_ignore_ascii_case(name));
+    let login = headers.iter().find(|l| is(l, "proxy-authorization")).and_then(|l| l.split_once(':')).map(|(_, v)| v.trim());
+    let member = login.and_then(|login| {
+        let all = members.lock().unwrap();
+        all.iter().find(|(token, _)| network::basic(USER, token) == login).map(|(token, m)| (token.clone(), m.proxy.clone(), m.bytes.clone()))
+    });
+    let Some((token, proxy, bytes)) = member else {
+        return refuse(browser, "407 Proxy Authentication Required", "Proxy-Authenticate: Basic realm=\"wisp\"\r\n");
+    };
+    let note = |trouble: Option<String>| {
+        if let Some(m) = members.lock().unwrap().get_mut(&token).filter(|m| m.proxy == proxy) {
+            m.trouble = trouble;
+        }
+    };
+    browser.set_read_timeout(None)?;
+
+    if method == "CONNECT" {
+        let Some((host, port)) = target(what, None) else { return refuse(browser, "400 Bad Request", "") };
+        return match network::open(&proxy, &host, port, OPEN) {
+            Ok(upstream) => {
+                note(None);
+                browser.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")?;
+                join(browser, upstream, &bytes)
+            }
+            Err(why) => {
+                note(Some(why));
+                refuse(browser, "502 Bad Gateway", "")
+            }
+        };
+    }
+
+    // A plain http:// page: "GET http://host/path". One request per connection, so the next one,
+    // which may be for another host, is read here again and not passed on blindly.
+    let Some(rest) = what.strip_prefix("http://") else { return refuse(browser, "400 Bad Request", "") };
+    let (at, path) = rest.split_at(rest.find(['/', '?']).unwrap_or(rest.len()));
+    let Some((host, port)) = target(at, Some(80)) else { return refuse(browser, "400 Bad Request", "") };
+    let mut ask = match proxy.kind {
+        Kind::Http => format!("{method} {what} {version}\r\n"),
+        _ => format!("{method} {}{path} {version}\r\n", if path.starts_with('/') { "" } else { "/" }),
+    };
+    for line in headers.iter().filter(|l| !["proxy-authorization", "proxy-connection", "connection", "keep-alive"].iter().any(|n| is(l, n))) {
+        ask.push_str(line);
+        ask.push_str("\r\n");
+    }
+    if proxy.kind == Kind::Http && !(proxy.user.is_empty() && proxy.pass.is_empty()) {
+        ask.push_str(&format!("Proxy-Authorization: {}\r\n", network::basic(&proxy.user, &proxy.pass)));
+    }
+    ask.push_str("Connection: close\r\n\r\n");
+    let opened = match proxy.kind {
+        Kind::Http => network::reach(&proxy, OPEN),
+        _ => network::open(&proxy, &host, port, OPEN),
+    };
+    let mut upstream = match opened {
+        Ok(upstream) => upstream,
+        Err(why) => {
+            note(Some(why));
+            return refuse(browser, "502 Bad Gateway", "");
+        }
+    };
+    upstream.write_all(ask.as_bytes())?;
+    bytes.fetch_add(ask.len() as u64, Ordering::Relaxed);
+    // The request's body goes up while the answer comes down.
+    let (mut from, mut to, count) = (browser.try_clone()?, upstream.try_clone()?, bytes.clone());
+    thread::Builder::new().stack_size(STACK).spawn(move || copy(&mut from, &mut to, &count))?;
+    let answer = head(&mut upstream)?;
+    if proxy.kind == Kind::Http && answer.split(' ').nth(1) == Some("407") {
+        // The profile's own proxy says no to its login. Passed on, the browser would take it for
+        // the relay's question and answer it with the token.
+        note(Some("The proxy rejected the login.".to_string()));
+        return refuse(browser, "502 Bad Gateway", "");
+    }
+    note(None);
+    let mut out = String::with_capacity(answer.len() + 32);
+    for line in answer.split("\r\n").filter(|l| !l.is_empty() && !["connection", "proxy-connection", "keep-alive"].iter().any(|n| is(l, n))) {
+        out.push_str(line);
+        out.push_str("\r\n");
+    }
+    out.push_str("Connection: close\r\n\r\n");
+    browser.write_all(out.as_bytes())?;
+    copy(&mut upstream, &mut browser, &bytes);
+    let _ = browser.shutdown(Shutdown::Both);
+    let _ = upstream.shutdown(Shutdown::Both);
+    Ok(())
+}
+
+/// Pass bytes both ways until both sides are done.
+fn join(browser: TcpStream, upstream: TcpStream, bytes: &Arc<AtomicU64>) -> io::Result<()> {
+    let (mut from, mut to, count) = (browser.try_clone()?, upstream.try_clone()?, bytes.clone());
+    let up = thread::Builder::new().stack_size(STACK).spawn(move || copy(&mut from, &mut to, &count))?;
+    let (mut from, mut to) = (upstream, browser);
+    copy(&mut from, &mut to, bytes);
+    let _ = up.join();
+    Ok(())
+}
+
+/// Copy until `from` ends, then tell `to` so. A connection that breaks ends both directions.
+fn copy(from: &mut TcpStream, to: &mut TcpStream, bytes: &AtomicU64) {
+    let mut buf = [0u8; 32 * 1024];
+    loop {
+        match from.read(&mut buf) {
+            Ok(0) => {
+                let _ = to.shutdown(Shutdown::Write);
+                return;
+            }
+            Ok(n) if to.write_all(&buf[..n]).is_ok() => {
+                bytes.fetch_add(n as u64, Ordering::Relaxed);
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            _ => {
+                let _ = to.shutdown(Shutdown::Both);
+                let _ = from.shutdown(Shutdown::Both);
+                return;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A site that answers every connection with what it was sent, head first.
+    fn site() -> u16 {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        thread::spawn(move || {
+            for mut s in listener.incoming().flatten() {
+                thread::spawn(move || {
+                    let head = head(&mut s).unwrap_or_default();
+                    let _ = s.write_all(format!("HTTP/1.1 200 OK\r\nConnection: keep-alive\r\nContent-Length: {}\r\n\r\n{head}", head.len()).as_bytes());
+                });
+            }
+        });
+        port
+    }
+
+    /// A proxy that wants `user`:`pass` and really connects. `log` gets each target it was asked for.
+    fn upstream(kind: Kind, user: &'static str, pass: &'static str, log: Arc<Mutex<Vec<String>>>) -> Proxy {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        thread::spawn(move || {
+            for mut s in listener.incoming().flatten() {
+                let log = log.clone();
+                thread::spawn(move || -> io::Result<()> {
+                    let to = if kind == Kind::Socks5 {
+                        let mut b = [0u8; 2];
+                        s.read_exact(&mut b)?;
+                        let mut offers = vec![0u8; b[1].into()];
+                        s.read_exact(&mut offers)?;
+                        s.write_all(&[5, 2])?;
+                        let mut field = |skip: usize| -> io::Result<String> {
+                            let mut n = vec![0u8; skip + 1];
+                            s.read_exact(&mut n)?;
+                            let mut v = vec![0u8; n[skip].into()];
+                            s.read_exact(&mut v)?;
+                            Ok(String::from_utf8_lossy(&v).into_owned())
+                        };
+                        let good = field(1)? == user && field(0)? == pass;
+                        s.write_all(&[1, u8::from(!good)])?;
+                        if !good {
+                            return Ok(());
+                        }
+                        let mut ask = [0u8; 10]; // version, connect, 0, IPv4, address, port
+                        s.read_exact(&mut ask)?;
+                        assert_eq!(ask[3], 1);
+                        let port = u16::from_be_bytes([ask[8], ask[9]]);
+                        s.write_all(&[5, 0, 0, 3, 3, b'a', b'b', b'c', 0, 9])?; // an answer with a name in it
+                        format!("127.0.0.1:{port}")
+                    } else {
+                        let head = head(&mut s)?;
+                        if !head.contains(&format!("Proxy-Authorization: {}\r\n", network::basic(user, pass))) {
+                            return s.write_all(b"HTTP/1.1 407 No\r\nProxy-Authenticate: Basic realm=\"up\"\r\n\r\n");
+                        }
+                        let what = head.split(' ').nth(1).unwrap().to_string();
+                        if let Some(rest) = what.strip_prefix("http://") {
+                            log.lock().unwrap().push(what.clone());
+                            let mut site = TcpStream::connect(rest.split('/').next().unwrap())?;
+                            site.write_all(head.as_bytes())?;
+                            copy(&mut site, &mut s, &AtomicU64::new(0));
+                            return Ok(());
+                        }
+                        s.write_all(b"HTTP/1.1 200 OK\r\nX: y\r\n\r\n")?;
+                        what
+                    };
+                    log.lock().unwrap().push(to.clone());
+                    join(s, TcpStream::connect(to)?, &Arc::default())
+                });
+            }
+        });
+        Proxy { kind, host: "127.0.0.1".into(), port, user: user.into(), pass: pass.into() }
+    }
+
+    fn root(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("wisp-relay-{tag}-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn talk(relay: &Proxy, ask: &str) -> String {
+        let mut s = TcpStream::connect(("127.0.0.1", relay.port)).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        s.write_all(ask.as_bytes()).unwrap();
+        let mut got = String::new();
+        s.read_to_string(&mut got).unwrap();
+        got
+    }
+
+    fn login(p: &Proxy) -> String {
+        format!("Proxy-Authorization: {}\r\n", network::basic(&p.user, &p.pass))
+    }
+
+    #[test]
+    fn each_profile_goes_through_its_own_proxy_with_its_login() {
+        let (site, root) = (site(), root("own"));
+        let mut relay = Relay::start(&root).unwrap();
+        for kind in [Kind::Socks5, Kind::Http] {
+            let log = Arc::new(Mutex::new(Vec::new()));
+            let real = upstream(kind, "alice", "s3cret", log.clone());
+            let name = kind.word();
+            let mine = relay.admit(name, &real);
+            assert_eq!((mine.kind, mine.host.as_str()), (Kind::Http, "127.0.0.1"));
+            assert_eq!(network::open(&mine, "127.0.0.1", site, OPEN).map(drop), Ok(()), "the tunnel");
+            let mut s = network::open(&mine, "127.0.0.1", site, OPEN).unwrap();
+            s.write_all(b"GET /in HTTP/1.1\r\n\r\n").unwrap();
+            let mut got = [0u8; 15];
+            s.read_exact(&mut got).unwrap();
+            assert_eq!(&got, b"HTTP/1.1 200 OK");
+            drop(s);
+            let page = talk(&mine, &format!("GET http://127.0.0.1:{site}/plain?q HTTP/1.1\r\nHost: x\r\n{}Cookie: a=b\r\nProxy-Connection: keep-alive\r\n\r\n", login(&mine)));
+            assert!(page.starts_with("HTTP/1.1 200 OK\r\n") && page.contains("Cookie: a=b\r\n") && page.contains("Connection: close\r\n\r\n"), "{page}");
+            assert!(!page.contains(&mine.pass) && !page.contains("Connection: keep-alive") && !page.contains(&network::basic(USER, &mine.pass)), "{page}");
+            if kind == Kind::Socks5 {
+                assert!(page.contains("\r\nGET /plain?q HTTP/1.1\r\n") && !page.contains("Proxy-Authorization"), "{page}");
+            }
+            assert_eq!(log.lock().unwrap().len(), 3, "all three went through the proxy");
+            assert!(relay.bytes(name) > 100);
+            assert_eq!(relay.trouble(name), None);
+        }
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_proxy_that_fails_is_an_error_and_never_a_way_around() {
+        let (site, root) = (site(), root("fail"));
+        let mut relay = Relay::start(&root).unwrap();
+        let connect = |p: &Proxy| talk(p, &format!("CONNECT 127.0.0.1:{site} HTTP/1.1\r\n{}\r\n", login(p)));
+        let plain = |p: &Proxy| talk(p, &format!("GET http://127.0.0.1:{site}/ HTTP/1.1\r\n{}\r\n", login(p)));
+        let gone = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        for kind in [Kind::Socks5, Kind::Http] {
+            let dead = relay.admit("dead", &Proxy { kind, host: "127.0.0.1".into(), port: gone, ..Proxy::default() });
+            let real = upstream(kind, "alice", "right", Arc::default());
+            let wrong = relay.admit("wrong", &Proxy { pass: "wrong".into(), ..real.clone() });
+            for (name, p) in [("dead", &dead), ("wrong", &wrong)] {
+                for got in [connect(p), plain(p)] {
+                    assert!(got.starts_with("HTTP/1.1 502 ") && !got.contains("200 OK"), "{name} {kind:?}: {got}");
+                }
+                assert!(relay.trouble(name).is_some(), "{name}");
+            }
+            assert_eq!(relay.trouble("wrong").as_deref(), Some("The proxy rejected the login."));
+            // The right login, set while the profile is open, works at once and clears the trouble.
+            assert_eq!(relay.admit("wrong", &real), wrong, "the browser's login stays the same");
+            assert!(plain(&wrong).starts_with("HTTP/1.1 200 "));
+            assert_eq!(relay.trouble("wrong"), None);
+        }
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn strangers_get_nothing() {
+        let (site, root) = (site(), root("stranger"));
+        let mut relay = Relay::start(&root).unwrap();
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let mine = relay.admit("a", &upstream(Kind::Http, "alice", "s", log.clone()));
+        let other = relay.admit("b", &upstream(Kind::Http, "alice", "s", Arc::default()));
+        assert_ne!(mine.pass, other.pass);
+        for login in [String::new(), "Proxy-Authorization: Basic d2lzcDo=\r\n".to_string(), login(&Proxy { pass: "x".into(), ..mine.clone() })] {
+            for ask in [format!("CONNECT 127.0.0.1:{site} HTTP/1.1\r\n{login}\r\n"), format!("GET http://127.0.0.1:{site}/ HTTP/1.1\r\n{login}\r\n")] {
+                assert!(talk(&mine, &ask).starts_with("HTTP/1.1 407 "), "{ask}");
+            }
+        }
+        for bad in ["GET / HTTP/1.1\r\n", "CONNECT nowhere HTTP/1.1\r\n", "GET ftp://x/ HTTP/1.1\r\n", "CONNECT :1 HTTP/1.1\r\n"] {
+            assert!(talk(&mine, &format!("{bad}{}\r\n", login(&mine))).starts_with("HTTP/1.1 400 "), "{bad}");
+        }
+        relay.dismiss("a");
+        assert!(talk(&mine, &format!("CONNECT 127.0.0.1:{site} HTTP/1.1\r\n{}\r\n", login(&mine))).starts_with("HTTP/1.1 407 "));
+        assert!(log.lock().unwrap().is_empty());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn the_port_is_kept_and_targets_are_read() {
+        let root = root("port");
+        // A port of our own to remember, free again when the relay asks for it.
+        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        fs::write(root.join(PORT_FILE), port.to_string()).unwrap();
+        assert_eq!(Relay::start(&root).unwrap().port, port);
+        assert_ne!(Relay::start(&root).unwrap().port, port, "taken: another one");
+        assert_eq!(target("e.com:443", None), Some(("e.com".into(), 443)));
+        assert_eq!(target("[::1]:8", None), Some(("::1".into(), 8)));
+        assert_eq!(target("e.com", Some(80)), Some(("e.com".into(), 80)));
+        for bad in ["e.com", ":1", "e.com:0", "e.com:x", "[::1", ""] {
+            assert_eq!(target(bad, None), None, "{bad}");
+        }
+        let _ = fs::remove_dir_all(root);
+    }
+}

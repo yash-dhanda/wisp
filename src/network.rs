@@ -523,10 +523,53 @@ fn test_within(proxy: &Proxy, limit: Duration) -> Result<u32, String> {
     let clock = Clock { deadline: start + limit };
     let mut stream = connect(&proxy.host, proxy.port, &clock)?;
     match proxy.kind {
-        Kind::Socks5 => socks5_tunnel(&mut stream, proxy, &clock)?,
-        _ => http_tunnel(&mut stream, proxy, &clock)?,
+        Kind::Socks5 => drop(socks5_tunnel(&mut stream, proxy, TARGET, &clock)?),
+        _ => http_tunnel(&mut stream, proxy, TARGET, &clock)?,
     }
     Ok(u32::try_from(start.elapsed().as_millis()).unwrap_or(u32::MAX).max(1))
+}
+
+/// A connection to `host:port` through `proxy`, ready for the first byte to that host. A proxy that is
+/// off means straight there, so a caller with a profile uses `load_checked` first. Never falls back
+/// from a proxy to a direct connection.
+pub fn open(proxy: &Proxy, host: &str, port: u16, limit: Duration) -> Result<TcpStream, String> {
+    let clock = Clock { deadline: Instant::now() + limit };
+    if proxy.kind == Kind::None {
+        return connect(host, port, &clock).map_err(|_| "Could not reach the server.".to_string());
+    }
+    let mut stream = connect(&proxy.host, proxy.port, &clock)?;
+    match proxy.kind {
+        Kind::Socks5 => {
+            let kind = socks5_tunnel(&mut stream, proxy, (host, port), &clock)?;
+            // The address the proxy connects from, which belongs to its answer and not to the host's.
+            let mut skip = [0u8; 257];
+            let len = match kind {
+                1 => 4,
+                4 => 16,
+                3 => {
+                    receive(&mut stream, &mut skip[..1], &clock)?;
+                    usize::from(skip[0])
+                }
+                _ => return Err(NOT_SOCKS.to_string()),
+            };
+            receive(&mut stream, &mut skip[..len + 2], &clock)?;
+        }
+        _ => http_tunnel(&mut stream, proxy, (host, port), &clock)?,
+    }
+    let _ = stream.set_read_timeout(None);
+    let _ = stream.set_write_timeout(None);
+    Ok(stream)
+}
+
+/// A connection to the proxy itself, for a plain `http://` request it forwards (see `relay`).
+#[cfg(any(windows, test))]
+pub fn reach(proxy: &Proxy, limit: Duration) -> Result<TcpStream, String> {
+    connect(&proxy.host, proxy.port, &Clock { deadline: Instant::now() + limit })
+}
+
+/// The value of a Basic login header.
+pub fn basic(user: &str, pass: &str) -> String {
+    format!("Basic {}", base64(format!("{user}:{pass}").as_bytes()))
 }
 
 /// One deadline for the whole test, so slow steps add up to the limit and not past it.
@@ -605,26 +648,27 @@ fn receive(stream: &mut TcpStream, buf: &mut [u8], clock: &Clock) -> Result<(), 
 }
 
 /// HTTP: `CONNECT example.com:443`, with Basic login when a user is set; any 2xx status means the
-/// proxy opened the tunnel.
-fn http_tunnel(stream: &mut TcpStream, proxy: &Proxy, clock: &Clock) -> Result<(), String> {
-    let target = format!("{}:{}", TARGET.0, TARGET.1);
+/// proxy opened the tunnel. Its answer is read to the end of its headers and no further.
+fn http_tunnel(stream: &mut TcpStream, proxy: &Proxy, to: (&str, u16), clock: &Clock) -> Result<(), String> {
+    let target = if to.0.contains(':') { format!("[{}]:{}", to.0, to.1) } else { format!("{}:{}", to.0, to.1) };
     let mut request = format!("CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n");
     if !proxy.user.is_empty() {
-        let login = base64(format!("{}:{}", proxy.user, proxy.pass).as_bytes());
-        request.push_str(&format!("Proxy-Authorization: Basic {login}\r\n"));
+        request.push_str(&format!("Proxy-Authorization: {}\r\n", basic(&proxy.user, &proxy.pass)));
     }
     request.push_str("\r\n");
     send(stream, request.as_bytes(), clock)?;
-    // Only the status line matters; a tunnel's answer has no body.
-    let mut buf = [0u8; 1024];
+    // Byte by byte: what comes after the empty line already belongs to the host. A proxy that says no
+    // may hang up without finishing its headers, so its status line is enough.
+    let mut buf = [0u8; 8192];
     let mut got = 0;
-    while got < buf.len() && !buf[..got].contains(&b'\n') {
-        stream.set_read_timeout(Some(clock.left()?)).map_err(|e| io_fail(&e))?;
-        match stream.read(&mut buf[got..]) {
+    while got < buf.len() && !buf[..got].ends_with(b"\r\n\r\n") && !buf[..got].ends_with(b"\n\n") {
+        let step = clock.left().and_then(|left| stream.set_read_timeout(Some(left)).map_err(|e| io_fail(&e)));
+        match step.and_then(|()| stream.read(&mut buf[got..got + 1]).or_else(|e| if e.kind() == io::ErrorKind::Interrupted { Ok(usize::MAX) } else { Err(io_fail(&e)) })) {
             Ok(0) => break,
+            Ok(usize::MAX) => {}
             Ok(n) => got += n,
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-            Err(e) => return Err(io_fail(&e)),
+            Err(_) if buf[..got].contains(&b'\n') => break,
+            Err(e) => return Err(e),
         }
     }
     if got == 0 {
@@ -645,8 +689,9 @@ fn http_tunnel(stream: &mut TcpStream, proxy: &Proxy, clock: &Clock) -> Result<(
 }
 
 /// SOCKS5 (RFC 1928): offer no login, plus username and password (RFC 1929) when a user is set,
-/// then CONNECT to the host name (address type 3), so the proxy does the lookup.
-fn socks5_tunnel(stream: &mut TcpStream, proxy: &Proxy, clock: &Clock) -> Result<(), String> {
+/// then CONNECT to the host name (address type 3), so the proxy does the lookup, or to an address as it
+/// is. Returns the type of the address that ends the proxy's answer, still to be read.
+fn socks5_tunnel(stream: &mut TcpStream, proxy: &Proxy, to: (&str, u16), clock: &Clock) -> Result<u8, String> {
     let login = !proxy.user.is_empty();
     if login && (proxy.user.len() > 255 || proxy.pass.len() > 255) {
         return Err("A SOCKS5 username and password can be 255 bytes at most.".to_string());
@@ -678,14 +723,27 @@ fn socks5_tunnel(stream: &mut TcpStream, proxy: &Proxy, clock: &Clock) -> Result
         0xFF => return Err(LOGIN_NEEDED.to_string()),
         _ => return Err("The proxy wants a kind of login wisp does not support.".to_string()),
     }
-    let mut ask = vec![5, 1, 0, 3, TARGET.0.len() as u8];
-    ask.extend_from_slice(TARGET.0.as_bytes());
-    ask.extend_from_slice(&TARGET.1.to_be_bytes());
+    let mut ask = vec![5, 1, 0];
+    match to.0.parse::<IpAddr>() {
+        Ok(IpAddr::V4(ip)) => {
+            ask.push(1);
+            ask.extend_from_slice(&ip.octets());
+        }
+        Ok(IpAddr::V6(ip)) => {
+            ask.push(4);
+            ask.extend_from_slice(&ip.octets());
+        }
+        Err(_) => {
+            ask.extend_from_slice(&[3, u8::try_from(to.0.len()).map_err(|_| "That address is too long.")?]);
+            ask.extend_from_slice(to.0.as_bytes());
+        }
+    }
+    ask.extend_from_slice(&to.1.to_be_bytes());
     send(stream, &ask, clock)?;
-    let mut answer = [0u8; 4]; // version, reply, reserved, address type; the address after it is not needed
+    let mut answer = [0u8; 4]; // version, reply, reserved, address type
     receive(stream, &mut answer, clock)?;
     match (answer[0], answer[1]) {
-        (5, 0) => Ok(()),
+        (5, 0) => Ok(answer[3]),
         (5, _) => Err(NO_INTERNET.to_string()),
         _ => Err(NOT_SOCKS.to_string()),
     }
