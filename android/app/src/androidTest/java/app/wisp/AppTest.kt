@@ -54,7 +54,9 @@ class AppTest {
 
     private fun waitFor(what: String, seconds: Int = 20, ok: () -> Boolean) {
         val end = SystemClock.uptimeMillis() + seconds * 1000
+        var looks = 0
         while (!ok()) {
+            if (++looks % 10 == 0) letOthersWait()
             if (SystemClock.uptimeMillis() > end) {
                 shot("failed-" + what.filter { it.isLetterOrDigit() || it == ' ' }.replace(' ', '-').take(50))
                 throw AssertionError("timed out waiting for $what\n  message: ${state.message}\n  awake: ${state.live}, on screen: ${state.active}\n  site: ${synchronized(stage.asks) { stage.asks.takeLast(12) }}\n  proxies: ${synchronized(stage.tunnels) { stage.tunnels.takeLast(8) }} strangers: ${stage.strangers.size}\n  screen: ${labels().take(80)}")
@@ -72,11 +74,27 @@ class AppTest {
     /** What is on the screen, the top window first. UiAutomation answers from a copy that misses changes, so that is thrown away first. */
     private fun nodes(topOnly: Boolean = false): List<AccessibilityNodeInfo> {
         if (Build.VERSION.SDK_INT >= 34) ui.clearCache() else ui.serviceInfo = ui.serviceInfo
+        val windows = ui.windows.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }.sortedByDescending { it.layer }
+        return (if (topOnly) windows.take(1) else windows).flatMap { inside(it.root) }
+    }
+    private fun inside(root: AccessibilityNodeInfo?): List<AccessibilityNodeInfo> {
         val out = ArrayList<AccessibilityNodeInfo>()
         fun walk(n: AccessibilityNodeInfo?) { n ?: return; out.add(n); for (i in 0 until n.childCount) walk(n.getChild(i)) }
-        val windows = ui.windows.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }.sortedByDescending { it.layer }
-        for (w in if (topOnly) windows.take(1) else windows) walk(w.root)
+        walk(root)
         return out
+    }
+
+    /** "System UI isn't responding", as a busy emulator says of its own programs, covers wisp. Let that program wait. The same said of wisp is a failure. */
+    private fun letOthersWait() {
+        for (w in ui.windows.filter { it.type == AccessibilityWindowInfo.TYPE_SYSTEM }) {
+            val all = inside(w.root)
+            val title = all.map { it.label() }.firstOrNull { it.endsWith("isn't responding") || it.endsWith("isn’t responding") } ?: continue
+            if (title.startsWith("wisp")) { shot("failed-wisp-hangs"); throw AssertionError(title) }
+            android.util.Log.w("wisp", "the test lets another program wait: $title")
+            var at = all.firstOrNull { it.label() == "Wait" }
+            while (at != null && !at.isClickable) at = at.parent
+            at?.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        }
     }
     private fun AccessibilityNodeInfo.label() = text?.toString()?.ifEmpty { null } ?: contentDescription?.toString().orEmpty()
     private fun labels() = nodes(true).map { it.label() }.filter { it.isNotEmpty() }.distinct()

@@ -65,6 +65,9 @@ class ShareTest {
         assertEquals(WebCookie("SID", "a=b", "example.com", false, "/x", 2_000_000_000, true, true, "none"), c)
         assertEquals("https://example.com/x", cookieUrl(c))
         assertEquals(c, parseSetCookie(cookieLine(c), "other.example"))
+        assertTrue(cookieLine(c).contains("; Expires=Wed, 18 May 2033 03:33:20 GMT;"))
+        assertTrue(cookieLine(c.copy(expires = 1_798_848_009)).contains("; Expires=Sat, 2 Jan 2027 00:00:09 GMT;"))
+        assertEquals(1_798_848_009, parseSetCookie("a=1; expires=Sat, 02 Jan 2027 00:00:09 GMT", "x.example")!!.expires)
         val host = parseSetCookie("a=1", "www.example.com")!!
         assertTrue(host.hostOnly); assertFalse(cookieLine(host).contains("Domain")); assertEquals("www.example.com", host.domain)
         assertFalse(c.toString().contains("a=b"))

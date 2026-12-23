@@ -49,7 +49,7 @@ class ProfileDataTest {
         // Nothing was ever "visited": the sites come from WebView's own list, the values only from profile a.
         val read = ProfileData.cookies(app, cookies(a), emptyList(), now)
         assertEquals(want.map { it.copy(expires = 0) }.toSet(), read.map { it.copy(expires = 0) }.toSet())
-        assertTrue(read.first { it.name == "sid" }.expires in later - 2..later + 2)
+        read.first { it.name == "sid" }.expires.let { assertTrue("the cookie ends at $it, not $later", it in later - 2..later + 2) }
         assertEquals(0L, read.first { it.name == "session" }.expires)
         val kept = wait<Map<String, Map<String, String>>>("storage out") { got -> ProfileData.readStorage(app, a, storage.keys.toList() + "https://nothing.example") { all, missed -> assertEquals(emptyList<String>(), missed); got(all) } }
         assertEquals(storage, kept)

@@ -3,7 +3,6 @@ package app.wisp
 import java.time.Instant
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
-import java.util.Locale
 
 /** "1 cookie", "2 cookies". */
 fun plural(n: Int, what: String) = "$n $what" + if (n == 1) "" else "s"
@@ -33,7 +32,9 @@ fun validCookie(c: WebCookie): Boolean {
 
 private fun sameSiteOf(s: String?) = when (s?.trim()?.lowercase()) { "lax" -> "lax"; "strict" -> "strict"; "none", "no_restriction" -> "none"; else -> "" }
 
-private val HTTP_DATE = DateTimeFormatter.ofPattern("EEE, dd MMM yyyy HH:mm:ss 'GMT'", Locale.ROOT).withZone(ZoneOffset.UTC)
+// "Fri, 25 Dec 2026 01:36:09 GMT", with its month names built in. A pattern asks the phone's language data, and Android's Locale.ROOT
+// says "M12" for December there, which WebView cannot read: the cookie lost its end date.
+private val HTTP_DATE = DateTimeFormatter.RFC_1123_DATE_TIME.withZone(ZoneOffset.UTC)
 
 private fun dateOf(s: String): Long? = runCatching { Instant.from(HTTP_DATE.parse(s.replace('-', ' ').trim())).epochSecond }.getOrNull()
 

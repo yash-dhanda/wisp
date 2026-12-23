@@ -42,6 +42,17 @@ if a shell pm path app.wisp > /dev/null 2>&1; then echo "wisp is already install
 a shell settings put global window_animation_scale 0; a shell settings put global transition_animation_scale 0
 a logcat -c || true
 
+# Right after it starts, an emulator is busy with itself and its System UI may hang. Wait until it has mostly nothing to do.
+say "waiting for the emulator to calm down"
+calm=0
+for _ in $(seq 1 30); do
+  idle=$(a shell 'head -1 /proc/stat; sleep 3; head -1 /proc/stat' 2>/dev/null | tr -d '\r' | awk '/^cpu/ { t = 0; for (n = 2; n <= 9; n++) t += $n; i = $5 + $6; if (seen) print int(100 * (i - i0) / (t - t0 + 0.001)); i0 = i; t0 = t; seen = 1 }' || true)
+  [ -n "$idle" ] || break
+  if [ "$idle" -ge 80 ]; then calm=$((calm + 1)); else calm=0; fi
+  [ $calm -ge 2 ] && break
+done
+echo "idle: ${idle:-unknown}%" | tee -a "$out/device.txt"
+
 say "on-device tests"
 a install -t android/app/build/outputs/apk/debug/app-debug.apk > /dev/null
 a install -t android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk > /dev/null
