@@ -1323,7 +1323,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
             countAll = countAll(),
             adsBlocked = active?.let { live[it]?.page }?.let { p -> hostOf(p.url)?.let { site(it) !in p.adsOn } } ?: true,
             stopped = active?.let { live[it]?.page?.stopped?.get() } ?: 0,
-            dns = profiles.dns(),
+            dns = doh?.url,
             pullRefresh = pullOn(),
             scripts = scripts.list().map { ScriptInfo(it.id, it.meta.name, it.meta.version, it.meta.description, it.enabled, it.off, scriptUrl(it) != null) },
             offer = offer,

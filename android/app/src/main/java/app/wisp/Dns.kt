@@ -43,7 +43,7 @@ class DnsFailure(message: String) : IOException(message)
  * service does not answer, nothing is found: it never falls back to the phone's own DNS. Blocks; any thread.
  * `ask` sends one DNS question and returns the answer.
  */
-class Doh(private val url: String, private val ask: (ByteArray) -> ByteArray = { httpAsk(url, it) }, private val nowMs: () -> Long = { System.nanoTime() / 1_000_000 }) {
+class Doh(val url: String, private val ask: (ByteArray) -> ByteArray = { httpAsk(url, it) }, private val nowMs: () -> Long = { System.nanoTime() / 1_000_000 }) {
     private class Found(val at: List<InetAddress>, val until: Long)
 
     private val known = ConcurrentHashMap<String, Found>()
