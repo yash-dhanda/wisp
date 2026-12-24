@@ -52,6 +52,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.wisp.Hub
 import app.wisp.HubState
+import app.wisp.dnsLabel
 import app.wisp.formatBytes
 import app.wisp.hostOf
 import kotlinx.coroutines.launch
@@ -59,7 +60,7 @@ import kotlinx.coroutines.launch
 /** The button at the end of the bar and the sheet it opens: this page, this profile, wisp, and a second page with wisp's settings. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun Menu(hub: Hub, s: HubState, onFind: () -> Unit, onBattery: () -> Unit, onShare: () -> Unit, onElsewhere: () -> Unit, onDownloads: () -> Unit) {
+fun Menu(hub: Hub, s: HubState, onFind: () -> Unit, onBattery: () -> Unit, onShare: () -> Unit, onElsewhere: () -> Unit, onDownloads: () -> Unit, onPrint: () -> Unit, onDefault: () -> Unit) {
     var open by remember { mutableStateOf(false) }
     var settings by remember { mutableStateOf(false) }
     var proxyOpen by remember { mutableStateOf(false) }
@@ -67,6 +68,8 @@ fun Menu(hub: Hub, s: HubState, onFind: () -> Unit, onBattery: () -> Unit, onSha
     var dataOpen by remember { mutableStateOf(false) }
     var cookiesOpen by remember { mutableStateOf(false) }
     var scriptsOpen by remember { mutableStateOf(false) }
+    var pagesOpen by remember { mutableStateOf(false) }
+    var dnsOpen by remember { mutableStateOf(false) }
     val active = s.active
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
@@ -85,7 +88,7 @@ fun Menu(hub: Hub, s: HubState, onFind: () -> Unit, onBattery: () -> Unit, onSha
                     IconButton(onClick = { settings = false }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back to the menu") }
                     Text("Settings", style = MaterialTheme.typography.titleLarge, modifier = Modifier.semantics { heading() })
                 }
-                Settings(hub, s, onBattery = then(onBattery))
+                Settings(hub, s, onBattery = then(onBattery), onDefault = then(onDefault), onDns = then { dnsOpen = true })
             } else {
                 val here = active?.let { s.sites[it] }?.takeIf { it.startsWith("http") }
                 if (active != null) Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -116,18 +119,23 @@ fun Menu(hub: Hub, s: HubState, onFind: () -> Unit, onBattery: () -> Unit, onSha
                     Line("Share this profile", "Send its logins to someone by link", onClick = then { hub.sharing.start(active) })
                     Line("Put to sleep", "Frees its memory, keeps its logins", more = false, onClick = then { hub.sleep(active) })
                     Head("This page")
+                    if (here != null) Toggle("Block ads and trackers", if (!s.adsBlocked) "Off on this site" else if (s.stopped == 1) "1 stopped on this page" else "${s.stopped} stopped on this page", s.adsBlocked) { hub.setAdsBlocked(active, it) }
                     Line("Open in another profile", null, enabled = here != null, onClick = then(onElsewhere))
+                    Line("Print or save as PDF", null, enabled = here != null, onClick = then(onPrint))
                     if (here != null && here == s.home) Line("New profiles start on search", "They start on this page now", more = false, onClick = then { hub.setHome(null) })
                     else Line("New profiles start on this page", null, enabled = here != null, more = false, onClick = then { hub.setHome(here) })
                 }
                 Head("wisp")
+                Line("Bookmarks and history", null, onClick = then { pagesOpen = true })
                 Line("Downloads", null, onClick = then(onDownloads))
                 Line("Scripts (${s.scripts.size})", "Small programs that change pages", onClick = then { scriptsOpen = true })
                 if (active != null) Line("Find scripts on Greasy Fork", null, more = false, onClick = then { hub.go("https://greasyfork.org") })
-                Line("Settings", "Search, memory, updates", onClick = { settings = true })
+                Line("Settings", "Search, DNS, memory, updates", onClick = { settings = true })
             }
         }
     }
+    if (pagesOpen) PagesScreen(hub, s) { pagesOpen = false }
+    if (dnsOpen) DnsDialog(hub, s.dns) { dnsOpen = false }
     if (scriptsOpen) ScriptsScreen(hub, s) { scriptsOpen = false }
     if (dataOpen && active != null) DataDialog(hub, s, active) { dataOpen = false }
     if (cookiesOpen && active != null) CookiesDialog(hub, active, s.sites[active].orEmpty()) { cookiesOpen = false }
@@ -137,8 +145,10 @@ fun Menu(hub: Hub, s: HubState, onFind: () -> Unit, onBattery: () -> Unit, onSha
 
 /** What holds for all profiles. Changes show at once and the sheet stays open. */
 @Composable
-private fun Settings(hub: Hub, s: HubState, onBattery: () -> Unit) {
+private fun Settings(hub: Hub, s: HubState, onBattery: () -> Unit, onDefault: () -> Unit, onDns: () -> Unit) {
+    Line("Make wisp the default browser", "Links from other apps then ask which profile to open them in", onClick = onDefault)
     Toggle("Search with Google", "Off: DuckDuckGo", s.google) { hub.setGoogle(it) }
+    Line("DNS: ${dnsLabel(s.dns)}", "Who finds the address of a site, for profiles without a proxy", onClick = onDns)
     Toggle("Pull down to refresh", "At the top of a page", s.pullRefresh) { hub.setPull(it) }
     Toggle("Count data for every profile", "Profiles with a proxy are always counted", s.countAll) { hub.setCountAll(it) }
     Toggle("Check for updates", "wisp asks browser.yashnas.xyz directly, not through a profile's proxy", s.updateChecks) { hub.setUpdateChecks(it) }

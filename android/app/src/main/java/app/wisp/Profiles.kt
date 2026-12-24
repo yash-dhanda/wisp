@@ -154,6 +154,19 @@ class Profiles(val root: File) {
         if (url == null || !url.startsWith("http")) f.delete() else f.writeText(url)
     }
 
+    /** The DNS over HTTPS service for pages that go straight out, when the user chose one. */
+    fun dns(): String? = File(root, ".dns").takeIf { it.isFile }?.readText()?.let(::dnsUrl)
+
+    fun setDns(url: String?) { val f = File(root, ".dns"); if (url == null) f.delete() else f.writeText(url) }
+
+    /** The sites this profile shows with their ads and trackers. */
+    fun adsOn(name: String): Set<String> = File(dir(name), "ads_on").takeIf { it.isFile }?.readLines()?.filter { it.isNotBlank() }?.toSet() ?: emptySet()
+
+    fun setAdsOn(name: String, sites: Set<String>) {
+        val f = File(dir(name), "ads_on")
+        if (sites.isEmpty()) f.delete() else if (exists(name)) f.writeText(sites.joinToString("\n"))
+    }
+
     /** One page per line: address, a tab, title. */
     private fun readPages(f: File): List<Bookmark> =
         f.takeIf { it.isFile }?.readLines()?.mapNotNull { line ->

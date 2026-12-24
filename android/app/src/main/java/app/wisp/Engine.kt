@@ -31,6 +31,7 @@ import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import java.io.ByteArrayInputStream
+import java.util.concurrent.atomic.AtomicInteger
 
 /** Runs a WebView callback's work so a failure is logged instead of crashing the app. */
 internal inline fun guarded(what: String, block: () -> Unit) {
@@ -61,6 +62,8 @@ interface PageEvents {
      * (cancel it). `pageHost` is the host of the page: a login is never given to a request that could be that page's own site.
      */
     fun proxyLogin(profile: String, host: String?, pageHost: String?): Pair<String, String>?
+    /** The site at `host` asks for a name and password (HTTP 401). The answer goes to `handler`. */
+    fun onSiteLogin(profile: String, handler: HttpAuthHandler, host: String?)
     /** The page's own address failed with a network error (description like net::ERR_TUNNEL_CONNECTION_FAILED). */
     fun onLoadError(profile: String, description: String)
     /** A page whose address ends in .user.js finished loading; `text` is what it shows. The Hub offers to install it. */
@@ -71,6 +74,11 @@ interface PageEvents {
 class Page(val view: WebView) {
     @Volatile var url: String = ""
     @Volatile var lite: Boolean = false
+    /** Sites the user lets show their ads in this profile, and how many requests of the page on screen were stopped. */
+    @Volatile var adsOn: Set<String> = emptySet()
+    val stopped = AtomicInteger()
+    fun blocks(rules: Rules, url: String, from: String): Boolean =
+        rules.blocked(url, from) && (adsOn.isEmpty() || hostOf(from)?.let { site(it) in adsOn } != true)
     /** The userscripts' saved values and the sources that run at document start (see Engine.installScripts). */
     var bridge: ScriptBridge? = null
     var bridgeName: String? = null
@@ -237,7 +245,8 @@ object Engine {
         // A site's background worker makes its own requests, which the page's filter never sees: the same rules for those.
         guarded("service worker rules") {
             WebViewCompat.getProfile(view).serviceWorkerController.setServiceWorkerClient(object : ServiceWorkerClient() {
-                override fun shouldInterceptRequest(request: WebResourceRequest): WebResourceResponse? = if (rules.blocked(request.url.toString())) blockedReply() else null
+                override fun shouldInterceptRequest(request: WebResourceRequest): WebResourceResponse? =
+                    if (page.blocks(rules, request.url.toString(), request.requestHeaders["Referer"].orEmpty())) blockedReply() else null
             })
         }
         // This profile's own device look (see Fingerprint). At document start in every frame where WebView can do it;
@@ -271,9 +280,9 @@ object Engine {
         view.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
         view.webViewClient = object : WebViewClient() {
             override fun shouldInterceptRequest(v: WebView, request: WebResourceRequest): WebResourceResponse? {
-                if (request.isForMainFrame) { page.url = request.url.toString(); return null }
+                if (request.isForMainFrame) { page.url = request.url.toString(); page.stopped.set(0); return null }
                 val url = request.url.toString()
-                if (rules.blocked(url)) return blockedReply()
+                if (page.blocks(rules, url, page.url)) { page.stopped.incrementAndGet(); return blockedReply() }
                 if (page.lite && liteBlocks(kindOf(url, request.requestHeaders["Accept"]), url, page.url)) return blockedReply()
                 return null
             }
@@ -324,11 +333,11 @@ object Engine {
                 if (host == hostOf(page.url)) guarded("onBadCertificate") { events.onBadCertificate(profile, host) }
             }
 
-            // A proxy that wants a login (407) lands here with the proxy as `host`. Only that is answered, never a site's;
-            // anything else is cancelled, which is WebView's default.
+            // A proxy that wants a login (407) lands here with the proxy as `host`. wisp answers that one itself; a site's goes to the user.
             override fun onReceivedHttpAuthRequest(v: WebView, handler: HttpAuthHandler, host: String?, realm: String?) {
                 val login = runCatching { events.proxyLogin(profile, host, hostOf(page.url)) }.getOrNull()
-                if (login == null) handler.cancel() else handler.proceed(login.first, login.second)
+                if (login != null) handler.proceed(login.first, login.second)
+                else runCatching { events.onSiteLogin(profile, handler, host) }.onFailure { handler.cancel() }
             }
 
             override fun onReceivedError(v: WebView, request: WebResourceRequest, error: WebResourceError) {

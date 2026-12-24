@@ -42,4 +42,31 @@ class RulesTest {
         assertFalse(liteBlocks(Kind.Other, "https://anything.example/x", page))
         assertFalse(liteBlocks(Kind.Script, "https://a.example/x.js", "about:blank"))
     }
+
+    @Test fun theBigListIsExactAndLeavesItsHostsAloneAtHome() {
+        val rules = Rules("doubleclick.net\n").apply { more = HostSet.read("# a comment\n\nwww.googletagmanager.com\nmixpanel.example\npixel.shop.co.uk\n".byteInputStream()) }
+        assertEquals(3, rules.more!!.size)
+        assertTrue(rules.blocked("https://www.googletagmanager.com/gtm.js", "https://news.example/"))
+        assertTrue("a background worker names no page", rules.blocked("https://mixpanel.example/x"))
+        assertFalse("not its subdomains", rules.blocked("https://docs.mixpanel.example/x", "https://news.example/"))
+        assertFalse("not the comment", rules.blocked("https://# a comment/", "https://news.example/"))
+        assertFalse("its own site works", rules.blocked("https://mixpanel.example/app.js", "https://www.mixpanel.example/home"))
+        assertTrue("two shops under co.uk are two sites", rules.blocked("https://pixel.shop.co.uk/p", "https://books.co.uk/"))
+        assertFalse(rules.blocked("https://pixel.shop.co.uk/p", "https://www.shop.co.uk/"))
+        assertTrue("the short list holds everywhere", rules.blocked("https://ad.doubleclick.net/", "https://doubleclick.net/"))
+    }
+
+    @Test fun theBigListInTheAppIsReadWhole() {
+        val f = listOf("src/main/assets/adlist.txt", "android/app/src/main/assets/adlist.txt", System.getProperty("wisp.adlist", "")).map { java.io.File(it) }.firstOrNull { it.isFile } ?: return
+        val lines = f.readLines().filter { it.isNotEmpty() && it[0] != '#' }
+        val set = f.inputStream().use { HostSet.read(it) }
+        assertEquals(lines.size, set.size)
+        assertTrue(lines.size > 40_000)
+        assertTrue(lines.all { it in set })
+        for (host in listOf("www.google.com", "github.com", "browser.yashnas.xyz", "js.stripe.com", "")) assertFalse(host, host in set)
+    }
+
+    @Test fun aSiteIsItsLastTwoLabelsOrThreeUnderACountry() {
+        for ((host, site) in listOf("a.b.example.com" to "example.com", "example.com" to "example.com", "www.bbc.co.uk" to "bbc.co.uk", "bbc.co.uk" to "bbc.co.uk", "co.uk" to "co.uk", "t.co" to "t.co", "a.t.co" to "t.co", "10.0.1.5" to "10.0.1.5", "localhost" to "localhost")) assertEquals(site, site(host))
+    }
 }

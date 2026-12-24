@@ -112,4 +112,32 @@ class ForwarderTest {
         assertEquals("a refusal is no sign that the proxy works", 0, counted.get())
         f.stop()
     }
+
+    @Test fun aProfileWithoutAProxyIsLookedUpTheChosenWayAndEveryAddressIsTried() {
+        val site = echo()
+        val asked = Collections.synchronizedList(ArrayList<String>())
+        val told = Collections.synchronizedList(ArrayList<String>())
+        val f = Forwarder(
+            { Route.Direct }, { p, t -> told.add("report $p $t") },
+            lookup = { h ->
+                asked.add(h)
+                when (h) {
+                    "two.example" -> listOf(InetAddress.getByName("::1"), InetAddress.getByName("127.0.0.1")) // the site is not on the first
+                    "down.example" -> throw DnsFailure("The DNS service (X) did not answer.")
+                    else -> throw java.net.UnknownHostException(h)
+                }
+            },
+            failed = { p, h, t -> told.add("$p $h $t") },
+        )
+        f.start()
+        fun ask(host: String) = Socket("127.0.0.1", f.port).apply { soTimeout = 5_000; getOutputStream().write("CONNECT $host:$site HTTP/1.1\r\nProxy-Authorization: ${basicHeader("w1", f.token)}\r\n\r\n".toByteArray()) }
+        ask("two.example").use { s ->
+            assertEquals(200, statusOf(parseHead(readHead(s.getInputStream())!!).first))
+            s.getOutputStream().write("hi".toByteArray()); assertEquals("hi", s.getInputStream().take(2))
+        }
+        for (h in listOf("down.example", "none.example")) ask(h).use { s -> assertEquals(502, statusOf(parseHead(readHead(s.getInputStream())!!).first)) }
+        assertEquals(listOf("two.example", "down.example", "none.example"), asked)
+        assertEquals(listOf("w1 down.example The DNS service (X) did not answer.", "w1 none.example Could not look up the site."), told)
+        f.stop()
+    }
 }

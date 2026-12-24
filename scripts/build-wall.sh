@@ -10,11 +10,15 @@ if [ -z "$LD" ]; then
 fi
 TMP=$(mktemp -d)
 trap 'rm -r "$TMP"' EXIT
+# The phone's own libdl.so has these; here only the names count, so that a misspelt one is an error now and not on the phone.
+echo 'void dlopen(void) {} void dlsym(void) {} void dl_iterate_phdr(void) {}' > "$TMP/dl.c"
 for pair in arm64-v8a:aarch64-linux-android26 armeabi-v7a:armv7a-linux-androideabi26:-marm x86_64:x86_64-linux-android26; do
     abi=${pair%%:*}; rest=${pair#*:}; target=${rest%%:*}; more=${rest#"$target"}
     clang -target "$target" ${more#:} -c -Os -Wall -Wextra -Werror -ffreestanding -fPIC -fvisibility=hidden -fomit-frame-pointer \
         -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables cpp/wall.c -o "$TMP/wall.o"
+    clang -target "$target" ${more#:} -c -Os -ffreestanding -fPIC "$TMP/dl.c" -o "$TMP/dl.o"
+    "$LD" -shared -soname libdl.so "$TMP/dl.o" -o "$TMP/libdl.so"
     mkdir -p "jniLibs/$abi"
-    "$LD" -shared -soname libwall.so -z max-page-size=16384 -z noexecstack --build-id=none --strip-all --no-undefined "$TMP/wall.o" -o "jniLibs/$abi/libwall.so"
+    "$LD" -shared -soname libwall.so -z max-page-size=16384 -z noexecstack --build-id=none --strip-all --no-undefined "$TMP/wall.o" "$TMP/libdl.so" -o "jniLibs/$abi/libwall.so"
     ls -l "jniLibs/$abi/libwall.so"
 done

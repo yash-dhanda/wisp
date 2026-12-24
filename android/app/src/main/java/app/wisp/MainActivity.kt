@@ -4,6 +4,7 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.AlertDialog
 import android.app.DownloadManager
+import android.app.role.RoleManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ActivityNotFoundException
@@ -16,7 +17,9 @@ import android.os.Bundle
 import android.os.Environment
 import android.os.PersistableBundle
 import android.os.PowerManager
+import android.print.PrintManager
 import android.provider.Settings
+import android.text.InputType
 import android.view.View
 import android.view.WindowManager
 import android.webkit.PermissionRequest
@@ -24,6 +27,8 @@ import android.webkit.URLUtil
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebSettings
+import android.widget.EditText
+import android.widget.LinearLayout
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.addCallback
@@ -82,8 +87,10 @@ class MainActivity : ComponentActivity(), HubHost {
     private var pending: PermissionRequest? = null
     private val askAndroid = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { _ -> grantWhatAndroidAllows() }
     private val askNotify = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    private val askBrowser = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {}
 
     override fun onStart() { super.onStart(); runCatching { hub.keeperUpdate() } } // retry a background start Android refused
+    override fun onStop() { super.onStop(); hub.saveLogins() } // from here on Android may stop wisp at any time
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
@@ -110,7 +117,7 @@ class MainActivity : ComponentActivity(), HubHost {
                 val s by hub.state.collectAsState()
                 Box(Modifier.fillMaxSize()) {
                     LaunchedEffect(s.live.size >= 2) { if (s.live.size >= 2) offerBatteryOnce() }
-                    BrowserScreen(hub, s, onSwitcher = ::openSwitcher, onBattery = ::askBattery, onShare = { hub.currentUrl()?.let(::share) }, onElsewhere = { hub.currentUrl()?.let(::anotherProfile) }, onDownloads = ::downloads, covered = switcher || s.active == null)
+                    BrowserScreen(hub, s, onSwitcher = ::openSwitcher, onBattery = ::askBattery, onShare = { hub.currentUrl()?.let(::share) }, onElsewhere = { hub.currentUrl()?.let(::anotherProfile) }, onDownloads = ::downloads, onPrint = ::print, onDefault = ::becomeDefault, covered = switcher || s.active == null)
                     if (switcher || s.active == null) {
                         SwitcherScreen(
                             hub, s, onOpen = { hub.open(it); if (hub.state.value.active == it) switcher = false }, onClose = if (s.active != null) ({ switcher = false }) else null,
@@ -155,6 +162,27 @@ class MainActivity : ComponentActivity(), HubHost {
         try { startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS)) } catch (_: ActivityNotFoundException) {
             Toast.makeText(this, "Downloads are in the phone's Download folder.", Toast.LENGTH_LONG).show()
         }
+    }
+
+    /** Android's own print screen, which also saves as PDF. */
+    private fun print() {
+        val page = hub.state.value.active?.let { hub.pageOf(it) } ?: return
+        val name = page.title.orEmpty().ifEmpty { "page" }.take(80)
+        runCatching { getSystemService(PrintManager::class.java).print(name, page.createPrintDocumentAdapter(name), null) }
+            .onFailure { Toast.makeText(this, "This phone cannot print.", Toast.LENGTH_LONG).show() }
+    }
+
+    /** Ask Android to open web links in wisp from now on. The user says yes there. */
+    private fun becomeDefault() {
+        val roles = if (Build.VERSION.SDK_INT >= 29) getSystemService(RoleManager::class.java) else null
+        if (Build.VERSION.SDK_INT >= 29 && roles?.isRoleHeld(RoleManager.ROLE_BROWSER) == true) {
+            Toast.makeText(this, "wisp is the default browser already.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= 29 && roles?.isRoleAvailable(RoleManager.ROLE_BROWSER) == true) askBrowser.launch(roles.createRequestRoleIntent(RoleManager.ROLE_BROWSER))
+            else startActivity(Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS))
+        } catch (_: ActivityNotFoundException) { Toast.makeText(this, "Choose wisp as the browser in Android's settings, under default apps.", Toast.LENGTH_LONG).show() }
     }
 
     private fun share(url: String) {
@@ -223,6 +251,23 @@ class MainActivity : ComponentActivity(), HubHost {
             }
             .setNegativeButton("Block") { _, _ -> request.deny() }
             .setOnCancelListener { request.deny() }
+            .show()
+    }
+
+    override fun askLogin(profile: String, host: String, safe: Boolean, done: (Pair<String, String>?) -> Unit) {
+        val user = EditText(this).apply { hint = "Name"; inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS }
+        val pass = EditText(this).apply { hint = "Password"; inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD }
+        val side = (22 * resources.displayMetrics.density).toInt()
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(side, side / 3, side, 0); addView(user); addView(pass) }
+        var answered = false
+        fun answer(got: Pair<String, String>?) { if (!answered) { answered = true; runCatching { done(got) } } }
+        AlertDialog.Builder(this)
+            .setTitle("Sign in to $host")
+            .setMessage(if (safe) "This site asks for a name and password." else "This site asks for a name and password. The connection is not secure: others on the network can read them.")
+            .setView(box)
+            .setPositiveButton("Sign in") { _, _ -> answer(user.text.toString() to pass.text.toString()) }
+            .setNegativeButton("Cancel", null)
+            .setOnDismissListener { answer(null) } // Cancel, back, or a tap beside it
             .show()
     }
 

@@ -76,7 +76,7 @@ import kotlin.math.abs
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun BrowserScreen(hub: Hub, s: HubState, onSwitcher: () -> Unit, onBattery: () -> Unit, onShare: () -> Unit, onElsewhere: () -> Unit, onDownloads: () -> Unit, covered: Boolean) {
+fun BrowserScreen(hub: Hub, s: HubState, onSwitcher: () -> Unit, onBattery: () -> Unit, onShare: () -> Unit, onElsewhere: () -> Unit, onDownloads: () -> Unit, onPrint: () -> Unit, onDefault: () -> Unit, covered: Boolean) {
     var editing by remember(s.active) { mutableStateOf(false) } // a switch of profile closes the address box
     var typed by remember { mutableStateOf("") } // what the address box holds once the user changes it
     var finding by remember { mutableStateOf(false) }
@@ -171,7 +171,7 @@ fun BrowserScreen(hub: Hub, s: HubState, onSwitcher: () -> Unit, onBattery: () -
                     Text(if (s.live.size > 99) ":D" else s.live.size.toString(), fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium)
                 }
             }
-            Menu(hub, s, onFind = { finding = true }, onBattery = onBattery, onShare = onShare, onElsewhere = onElsewhere, onDownloads = onDownloads)
+            Menu(hub, s, onFind = { finding = true }, onBattery = onBattery, onShare = onShare, onElsewhere = onElsewhere, onDownloads = onDownloads, onPrint = onPrint, onDefault = onDefault)
         }
     }
 }
