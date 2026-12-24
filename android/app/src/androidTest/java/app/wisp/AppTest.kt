@@ -204,7 +204,7 @@ class AppTest {
     }
 
     @After fun end() {
-        main { hub.setDns(null); hub.sharing.close(); hub.sharing.dismiss(); hub.cancelOffer(); hub.scripts.list().forEach { hub.deleteScript(it.id) }; hub.profiles.names().forEach { hub.delete(it) }; activity.finish() }
+        main { hub.setDns(null); hub.sharing.close(); hub.sharing.dismiss(); hub.cancelOffer(); hub.scripts.list().forEach { hub.deleteScript(it.id) }; hub.state.value.bookmarks.forEach { hub.removeBookmark(it.url) }; hub.profiles.names().forEach { hub.delete(it) }; activity.finish() }
         SystemClock.sleep(2_300) // WebView lets go of the deleted profiles' data
         stage.close()
     }
@@ -610,8 +610,11 @@ class AppTest {
         main { hub.go("https://${Stage.REAL}/") }
         waitFor("a page found that way", 40) { state.titles["names"] == "Example Domain" }
         assertTrue("it went through wisp's helper", main { hub.sitesOf("names") }.any { it.first == Stage.REAL })
-        main { hub.go("http://nobody.${Stage.FAR}/") }
+        // Of a secure site wisp says it; for one without https the helper's answer is the page.
+        main { hub.go("https://nobody.${Stage.FAR}/") }
         waitFor("a site that does not exist to be named", 30) { state.message == "nobody.${Stage.FAR}: Could not look up the site." }
+        main { hub.go("http://nobody.${Stage.FAR}/") }
+        waitFor("the same as a page", 30) { shows("wisp: Could not look up the site.") }
         // The phone's own network is still in reach, by number.
         main { hub.go(stage.near("/page-near")) }
         waitFor("a page on the own network") { stage.saw("/page-near", "direct").isNotEmpty() }
@@ -669,8 +672,8 @@ class AppTest {
         ui.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
         waitFor("wisp to be back") { nodes(true).any { it.label() == "Menu" } }
         menu("Settings"); shot("96-settings"); tap("Make wisp the default browser")
-        if (Build.VERSION.SDK_INT >= 29) { wait("Android's question", "permissioncontroller"); shot("97-default-browser") }
-        ui.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
+        if (Build.VERSION.SDK_INT >= 29) { wait("Android's question", "permissioncontroller"); shot("97-default-browser"); tap("Cancel") } // Android's question does not close on Back
+        else ui.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
         waitFor("wisp to be back again") { nodes(true).any { it.label() == "Menu" } }
     }
 
