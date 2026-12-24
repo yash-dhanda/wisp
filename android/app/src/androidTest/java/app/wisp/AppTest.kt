@@ -251,10 +251,14 @@ class AppTest {
         assertEquals("the look stays after sleep", one, js("work", look))
         // Without a proxy, a frame that still loads is the known limit (see Frames): "frame 3 later" is one of those, reached by its number.
         assertEquals("a frame looks like the same device", emptyList<String>(), probe("look", stage::near).filter { "loading" !in it && !it.startsWith("frame ") && it !in setOf("frames of a frame", "javascript:", "shadow javascript:") })
-        assertFalse("a page is not told it is in an app", js("work", "navigator.userAgent").contains("wv"))
 
         // Before any profile had a proxy, UDP goes out and is heard. Test d relies on this ear.
         assertTrue("a page without a proxy is heard sending UDP", udp() > 0)
+
+        // "Phone default" is WebView's own name, which says "wv". A profile that is to pass for Chrome says nothing of the kind.
+        main { hub.setLook("work", Look(ua = "chrome")) }
+        waitFor("work as Chrome") { state.active == "work" && "work" !in state.loading }
+        assertFalse("a page is not told it is in an app", js("work", "navigator.userAgent+navigator.userAgentData?.brands.map(b=>b.brand)").let { "wv" in it || "WebView" in it || "Version/" in it })
     }
 
     @Test fun b_aWholeProfileIsSharedOnceAndOnlyOnce() {
