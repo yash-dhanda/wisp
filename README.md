@@ -6,7 +6,8 @@ WebView2 on Windows).
 - Each profile has its own folder, so cookies, logins and storage never mix.
 - Only `limit` profiles stay in RAM. Past that, the least recently used one is
   unloaded and reopens on the same page when clicked.
-- Ad and tracker hosts in `src/blocked_hosts.txt` are blocked, with their subdomains. Autoplay is off.
+- Ad and tracker hosts in `src/blocked_hosts.txt` are blocked, with their subdomains. Autoplay is off. Android adds a list of
+  about 92,000 hosts, made by `scripts/update-adlist.sh` from [StevenBlack/hosts](https://github.com/StevenBlack/hosts) (MIT).
 - A pinned profile is never put to sleep automatically. Lite mode, per profile, blocks images,
   video, fonts and other sites' scripts to save RAM.
 
@@ -253,6 +254,18 @@ run; tap "Data" for the sites that took the most. It counts bytes on the wire (b
 encrypted, as a proxy bills them) as they pass through wisp's local helper, so it covers profiles that have
 a proxy, their downloads too. "Count data for every profile" in the menu sends the others through the helper
 too; a download in one of those is made by Android's download manager and is not counted.
+
+Ads: "Block ads and trackers" in the menu shows how many requests of the page were stopped and switches blocking
+off for that site in that profile.
+
+DNS: under Settings, a DNS over HTTPS service (Cloudflare, AdGuard, Google or your own; it must speak HTTP/1.1, which
+Quad9 does not) looks names up for profiles without a proxy. Their pages then go through wisp's local helper, which asks
+the service. If it does not answer, pages do not load: wisp never falls back to the phone's DNS by itself. Names like
+`router` or `printer.local`, video calls, `dns-prefetch` hints and Android's own downloads still use the phone's DNS.
+
+Name lookups with a proxy: WebView runs its network code in wisp's process and would ask the phone's DNS for a
+`dns-prefetch` hint, proxy or not. Before a profile with a proxy opens, `libwall.so` (`cpp/wall.c`) replaces
+`getaddrinfo` in WebView's own library with a function that refuses while the switch is on.
 
 Battery: awake profiles keep their pages running, so many YouTube-style profiles cost battery.
 Keep few awake, or let the pool sleep them.
