@@ -1,6 +1,6 @@
 **Logins are kept at once, far more ads are blocked, and a last gap around the proxy is closed.**
 
-**If you have 0.2.0 or older:** the Update button in the app downloads this version but does not open the installer. Get the file from browser.yashnas.xyz and open it over the old app. Your profiles and logins stay. From this version on the button works.
+**If you have 0.2.0 or older:** the Update button in the app downloads this version but does not open the installer. Get the file from browser.yashnas.xyz and open it over the old app. Your profiles and logins stay. If you signed in somewhere just now, wait half a minute before you update: the old version saves a new login late. From this version on the button works.
 
 **New**
 - **Many more ads and trackers blocked:** the list grew from 66 hosts to about 92,000 (from github.com/StevenBlack/hosts). The menu shows how many were stopped on the page. If a site does not work without them, switch blocking off for that site only.
