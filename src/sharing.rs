@@ -32,6 +32,8 @@ const STORAGE_MAX: usize = 4_000_000;
 const SITES_MAX: usize = 200;
 const SITE_LIMIT: Duration = Duration::from_secs(4);
 const JOB_LIMIT: Duration = Duration::from_secs(90);
+/// How long the last sites that did not answer in time may still do so, once the porter has left them.
+const LATE_LIMIT: Duration = Duration::from_secs(2);
 /// How long the porter's browser may take to start.
 const START_LIMIT: Duration = Duration::from_secs(10);
 /// How long reading a profile's cookies may take, for the user and when it goes to sleep.
@@ -90,6 +92,17 @@ struct Job {
     id: u64,
     name: String,
     porter: Porter,
+    round: Round,
+    /// The last sites that were given up have had their time to answer after all (`LATE_LIMIT`).
+    waited: bool,
+    limit: Instant,
+    end: Instant,
+    then: Then,
+}
+
+/// The porter's way round a profile's sites.
+#[derive(Default)]
+struct Round {
     /// Sites still to visit. Writing: with what to store there.
     todo: VecDeque<(String, Vec<(String, String)>)>,
     at: Option<(String, Vec<(String, String)>)>,
@@ -98,9 +111,54 @@ struct Job {
     missed: Vec<String>,
     writing: bool,
     got: Storage,
-    limit: Instant,
-    end: Instant,
-    then: Then,
+}
+
+impl Round {
+    fn miss(&mut self, origin: String) {
+        if !self.missed.contains(&origin) {
+            self.missed.push(origin);
+        }
+    }
+
+    /// The time of the site asked for now is over: on to the next one. `late`: so is that of the
+    /// whole round, and nothing more is asked for.
+    fn next(&mut self, late: bool) {
+        if let Some(site) = self.at.take()
+            && !self.missed.contains(&site.0)
+        {
+            self.missed.push(site.0.clone());
+            self.todo.push_back(site);
+        }
+        if late {
+            for (origin, _) in std::mem::take(&mut self.todo) {
+                self.miss(origin);
+            }
+        }
+        self.at = self.todo.pop_front();
+    }
+
+    /// The page of `from` answered. Whether that was the site asked for now, so that the next one is
+    /// due. WebView2 can hold an answer back until the porter leaves the page: one from a site that
+    /// was given up counts too, and its second try is not needed any more.
+    fn said(&mut self, from: &str, said: &json::Json) -> bool {
+        let now = self.at.take_if(|(origin, _)| origin == from).is_some();
+        if !now && !self.missed.iter().any(|o| o == from) {
+            return false;
+        }
+        self.missed.retain(|o| o != from);
+        self.todo.retain(|(o, _)| o != from);
+        if self.writing {
+            if said.str() != Some("ok") {
+                self.missed.push(from.to_string()); // the browser refused it; a second try would end the same
+            }
+        } else {
+            let items = share::pairs(said);
+            if !items.is_empty() && !self.got.iter().any(|(o, _)| o == from) {
+                self.got.push((from.to_string(), items));
+            }
+        }
+        now
+    }
 }
 
 struct Porter {
@@ -385,7 +443,7 @@ impl App {
     fn begin(&mut self, id: u64, name: &str, porter: Porter, todo: Storage, writing: bool, then: Then) -> Res {
         let todo: VecDeque<_> = if cfg!(windows) { todo.into() } else { VecDeque::new() };
         let (idle, now) = (todo.is_empty(), Instant::now());
-        self.sharing.job = Some(Job { id, name: name.to_string(), porter, todo, at: None, missed: Vec::new(), writing, got: Vec::new(), limit: now + START_LIMIT, end: now + JOB_LIMIT, then });
+        self.sharing.job = Some(Job { id, name: name.to_string(), porter, round: Round { todo, writing, ..Round::default() }, waited: false, limit: now + START_LIMIT, end: now + JOB_LIMIT, then });
         if idle { self.share_step() } else { Ok(()) }
     }
 
@@ -393,24 +451,20 @@ impl App {
     /// has not answered.
     pub fn share_step(&mut self) -> Res {
         while let Some(job) = &mut self.sharing.job {
-            if let Some(site) = job.at.take()
-                && !job.missed.contains(&site.0)
-            {
-                job.missed.push(site.0.clone());
-                job.todo.push_back(site);
-            }
             let now = Instant::now();
-            if now > job.end {
-                for (origin, _) in job.todo.drain(..) {
-                    if !job.missed.contains(&origin) {
-                        job.missed.push(origin);
-                    }
+            job.round.next(now > job.end);
+            // With no site left the porter goes back to its own page, once: that is when a late
+            // answer of the last ones comes in.
+            let (url, limit) = match &job.round.at {
+                Some((origin, _)) => (format!("{origin}/"), SITE_LIMIT),
+                None if job.round.missed.is_empty() || job.waited => return self.share_done(),
+                None => {
+                    job.waited = true;
+                    ("about:blank".to_string(), LATE_LIMIT)
                 }
-            }
-            job.at = job.todo.pop_front();
-            let Some((origin, _)) = &job.at else { return self.share_done() };
-            job.limit = now + SITE_LIMIT;
-            if job.porter.view.load_url(&format!("{origin}/")).is_ok() {
+            };
+            job.limit = now + limit;
+            if job.porter.view.load_url(&url).is_ok() {
                 return Ok(());
             }
         }
@@ -421,21 +475,23 @@ impl App {
     pub fn porter_at(&mut self, id: u64, url: &str) -> Res {
         let tx = self.proxy.clone();
         let Some(job) = self.sharing.job.as_mut().filter(|j| j.id == id) else { return Ok(()) };
-        let Some((origin, items)) = &job.at else { return self.share_step() };
+        let round = &mut job.round;
+        let Some((origin, items)) = &round.at else { return self.share_step() };
         match share::origin_of(url) {
             Some(here) if here == *origin => {}
             // A site that was given up a moment ago, or no site at all.
             None => return Ok(()),
-            Some(here) if job.missed.contains(&here) => return Ok(()),
+            Some(here) if round.missed.contains(&here) => return Ok(()),
             // The browser goes to this site's https address by itself: no page can use what the http
             // one stored.
             Some(_) => {
-                let gone = job.at.take().filter(|_| job.writing);
-                job.missed.extend(gone.map(|(origin, _)| origin).filter(|o| !job.missed.contains(o)).into_iter().collect::<Vec<_>>());
+                if let Some((origin, _)) = round.at.take().filter(|_| round.writing) {
+                    round.miss(origin);
+                }
                 return self.share_step();
             }
         }
-        let js = if job.writing {
+        let js = if round.writing {
             let items: Vec<String> = items.iter().map(|(k, v)| format!("[{},{}]", js_string(k), js_string(v))).collect();
             // Only on the site it belongs to, whatever page came up.
             format!("(o=>{{let r='ok';try{{if(location.origin==={})for(const [k,v] of o)localStorage.setItem(k,v)}}catch(e){{r='full'}}return JSON.stringify([location.origin,r])}})([{}])", js_string(origin), items.join(","))
@@ -453,26 +509,13 @@ impl App {
         let Some(job) = self.sharing.job.as_mut().filter(|j| j.id == id) else { return Ok(()) };
         let Some(found) = json::parse(raw).and_then(|v| json::parse(v.str()?)) else { return Ok(()) };
         let Some([from, said]) = found.arr() else { return Ok(()) };
-        // Only from the site asked for now. Anything else: its time runs out, and it is tried again.
-        let Some((origin, _)) = job.at.take_if(|(origin, _)| from.str() == Some(origin)) else { return Ok(()) };
-        job.missed.retain(|o| *o != origin);
-        if job.writing {
-            if said.str() != Some("ok") {
-                job.missed.push(origin); // the browser refused it; a second try would end the same
-            }
-        } else {
-            let items = share::pairs(said);
-            if !items.is_empty() && !job.got.iter().any(|(o, _)| *o == origin) {
-                job.got.push((origin, items));
-            }
-        }
-        self.share_step()
+        if from.str().is_some_and(|from| job.round.said(from, said)) { self.share_step() } else { Ok(()) }
     }
 
     /// Every site has been visited.
     fn share_done(&mut self) -> Res {
         let Some(job) = self.sharing.job.take() else { return Ok(()) };
-        let Job { id, name, porter, got, then, missed, .. } = job;
+        let Job { id, name, porter, then, round: Round { got, missed, .. }, .. } = job;
         self.leave(&name, porter);
         match then {
             Then::Send { choice, cookies } => self.share_send(id, &name, &choice, cookies, got, &missed),
@@ -867,5 +910,69 @@ mod tests {
         assert_eq!(names(&sharing, "both").unwrap(), ["session"]);
         assert_eq!(names(&sharing, "dated"), None);
         assert_eq!(names(&sharing, "moving").unwrap(), ["dated"], "they have no other place yet");
+    }
+
+    /// A round of these sites, and what was said to each question so far.
+    fn round(writing: bool, sites: &[&str]) -> Round {
+        let mut r = Round { writing, todo: sites.iter().map(|o| (o.to_string(), Vec::new())).collect(), ..Round::default() };
+        r.next(false);
+        r
+    }
+
+    fn at(r: &Round) -> Option<&str> {
+        r.at.as_ref().map(|(o, _)| o.as_str())
+    }
+
+    #[test]
+    fn an_answer_that_comes_after_its_time_still_counts() {
+        let (a, b) = ("https://a.example", "https://b.example");
+        let items = json::parse(r#"[["k","v"]]"#).unwrap();
+        // As seen on Windows: neither answers in time, and each does as soon as the porter has left.
+        let mut r = round(false, &[a, b]);
+        r.next(false);
+        assert_eq!(at(&r), Some(b));
+        assert!(!r.said(a, &items), "b is still being asked");
+        assert_eq!(at(&r), Some(b));
+        r.next(false);
+        assert_eq!(at(&r), Some(b), "a needs no second try, b gets one");
+        r.next(false);
+        assert_eq!((at(&r), r.missed.len()), (None, 1));
+        assert!(!r.said(b, &items));
+        assert!(r.missed.is_empty());
+        assert_eq!(r.got.iter().map(|(o, i)| (o.as_str(), i.len())).collect::<Vec<_>>(), [(a, 1), (b, 1)]);
+        assert!(!r.said(a, &items), "a second answer changes nothing");
+        assert_eq!(r.got.len(), 2);
+    }
+
+    #[test]
+    fn a_site_that_never_answers_is_tried_twice_and_named() {
+        let (a, b) = ("https://a.example", "https://b.example");
+        let mut r = round(false, &[a, b]);
+        r.next(false);
+        assert!(r.said(b, &json::parse("[]").unwrap()), "in time, so the next one is due");
+        r.next(false);
+        assert_eq!(at(&r), Some(a));
+        r.next(false);
+        assert_eq!((at(&r), r.missed.as_slice()), (None, &[a.to_string()][..]));
+        assert!(!r.said("https://c.example", &json::parse("[]").unwrap()), "nobody asked it");
+        assert!(r.got.is_empty());
+        // Out of time as a whole: what is left is named, and not asked.
+        let mut r = round(false, &[a, b, "https://c.example"]);
+        r.next(true);
+        assert_eq!((at(&r), r.missed.len()), (None, 3));
+    }
+
+    #[test]
+    fn what_the_browser_refuses_to_store_is_missed_also_when_it_says_so_late() {
+        let (a, b) = ("https://a.example", "https://b.example");
+        let (ok, full) = (json::parse(r#""ok""#).unwrap(), json::parse(r#""full""#).unwrap());
+        let mut r = round(true, &[a, b]);
+        assert!(r.said(a, &full));
+        r.next(false);
+        r.next(false);
+        assert_eq!(at(&r), Some(b), "its second try");
+        assert!(r.said(b, &ok));
+        r.next(false);
+        assert_eq!((at(&r), r.missed.as_slice()), (None, &[a.to_string()][..]));
     }
 }
