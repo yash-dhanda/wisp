@@ -72,6 +72,7 @@ the live pool, address restore, per-profile cookies, ad blocking, rename and del
 On macOS use the command in the macOS section.
 
     cargo run -- --apptest
+    cargo run -- --apptest second-lock    # Windows: WebRTC with only the second of its two locks
 
 On macOS and Windows: opens the real app and clicks through its sidebar against a site, a share server
 and proxies on this PC. It proves that a shared profile arrives signed in, that a link opens once, that

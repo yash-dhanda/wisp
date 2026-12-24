@@ -686,6 +686,10 @@ impl App {
         #[cfg(windows)]
         self.settle(name, &env_dir);
         #[cfg(windows)]
+        if net.is_on() {
+            win::second_lock(&env_dir, &dir, &webview2_name(&dir)?);
+        }
+        #[cfg(windows)]
         let mut ctx = WebContext::new(Some(env_dir));
         let (proxy, owner) = (self.proxy.clone(), name.to_string());
         let (keys, asker) = (self.proxy.clone(), name.to_string());
@@ -1958,8 +1962,8 @@ fn main() -> Res {
             return Ok(());
         }
         #[cfg(any(windows, target_os = "macos"))]
-        ["--apptest"] => {
-            if let Err(failed) = apptest::run() {
+        ["--apptest"] | ["--apptest", "second-lock"] => {
+            if let Err(failed) = apptest::run(args.len() == 2) {
                 println!("FAIL {failed}");
                 std::process::exit(1);
             }

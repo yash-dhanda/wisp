@@ -128,6 +128,26 @@ pub fn remember_data(view: &wry::WebView, dir: &std::path::Path) -> windows_core
     Ok(())
 }
 
+/// The second lock on WebRTC of a profile with a proxy (`winproxy::with_rule`), put into the browser's
+/// settings before it opens the profile, which it is in `env`. A new profile has none yet, so they begin
+/// with this. The switch stands without it, so a failure is only written down.
+pub fn second_lock(env: &Path, dir: &Path, name: &str) {
+    let known = std::fs::read_to_string(dir.join(DATA_FILE)).unwrap_or_default();
+    let data = known.lines().map(|line| PathBuf::from(line.trim())).find(|data| data.starts_with(env));
+    let data = data.unwrap_or_else(|| env.join("EBWebView").join(format!("WV2Profile_{name}")));
+    let (file, part) = (data.join("Preferences"), data.join("Preferences.wisp"));
+    let text = match std::fs::read_to_string(&file) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        text => text.unwrap_or("unreadable".to_string()),
+    };
+    let Some(text) = crate::winproxy::with_rule(&text) else { return };
+    // By a file of its own, so the browser's is never half written.
+    if let Err(e) = std::fs::create_dir_all(&data).and_then(|()| std::fs::write(&part, text)).and_then(|()| std::fs::rename(&part, &file)) {
+        eprintln!("wisp: the second WebRTC lock could not be set: {e}");
+        let _ = std::fs::remove_file(&part);
+    }
+}
+
 /// Where a profile's WebView2 browser lives, and the arguments to start it with (None keeps wry's
 /// own). Without a proxy: the folder all such profiles share. With one, `relay` is what wisp's
 /// relay gave for it, and the folder is the one of all profiles on the relay. WebView2 reads the
