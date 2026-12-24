@@ -113,7 +113,7 @@ object ProxyNet {
         }
     }
 
-    private const val NEEDS_LOGIN = "The proxy wants a login, or did not accept this one (407)."
+    const val NEEDS_LOGIN = "The proxy wants a login, or did not accept this one (407)."
 
     /** A fixed-wording reason for a failed connection to `spec`'s proxy; the password never appears in it. */
     fun explain(e: Exception, spec: ProxySpec): String {

@@ -50,7 +50,7 @@ object Upstream {
         val raw = readHead(input) ?: throw UpstreamFailure("The proxy closed the connection.")
         when (val status = statusOf(parseHead(raw).first) ?: throw UpstreamFailure("The proxy gave an answer wisp could not read.")) {
             in 200..299 -> return
-            407 -> throw UpstreamFailure("The proxy wants a login, or did not accept this one (407).")
+            407 -> throw UpstreamFailure(ProxyNet.NEEDS_LOGIN)
             else -> throw UpstreamFailure("The proxy refused the connection (HTTP $status).")
         }
     }
@@ -252,7 +252,7 @@ class Forwarder(
                     if (client.isClosed) return // cut off while the proxy was being dialled: nothing is sent the old way
                     upstream.getOutputStream().apply { write(plainHead(req, via)); flush() }
                     client.soTimeout = 0
-                    pipe(client, upstream, true, profile, req.host)
+                    pipe(client, upstream, true, profile, req.host, mayRefuse = via != null)
                 }
             }
         } catch (_: IOException) {
@@ -298,20 +298,30 @@ class Forwarder(
         }
     }
 
-    private fun pipe(client: Socket, upstream: Socket, closeWhenUpstreamEnds: Boolean, profile: String, host: String) {
+    private fun pipe(client: Socket, upstream: Socket, closeWhenUpstreamEnds: Boolean, profile: String, host: String, mayRefuse: Boolean = false) {
         val t = Thread({ copy(client, upstream, false, profile, host) }, "wisp-fwd-up").apply { isDaemon = true; start() }
-        copy(upstream, client, closeWhenUpstreamEnds, profile, host)
+        copy(upstream, client, closeWhenUpstreamEnds, profile, host, mayRefuse)
         t.join()
     }
 
-    private fun copy(from: Socket, to: Socket, closeBoth: Boolean, profile: String, host: String) {
+    /**
+     * `mayRefuse`: `from` is an HTTP proxy that was sent a request as it is, so its answer may be a 407 of its own. WebView would
+     * take that for wisp's and give the same login until it gives up, and the user would not hear that the password is wrong.
+     */
+    private fun copy(from: Socket, to: Socket, closeBoth: Boolean, profile: String, host: String, mayRefuse: Boolean = false) {
         try {
             val buf = ByteArray(16 * 1024)
             val i = from.getInputStream()
             val o = to.getOutputStream()
+            var first = mayRefuse
             while (true) {
-                val n = i.read(buf)
+                var n = i.read(buf)
                 if (n < 0) break
+                if (first) {
+                    first = false
+                    while (n < 12) { val more = i.read(buf, n, 12 - n); if (more < 0) break; n += more } // "HTTP/1.1 407"
+                    if (n >= 12 && String(buf, 8, 4, Charsets.ISO_8859_1) == " 407") { fail(profile, UpstreamFailure(ProxyNet.NEEDS_LOGIN), o); break }
+                }
                 o.write(buf, 0, n); o.flush()
                 count(profile, host, n.toLong())
             }

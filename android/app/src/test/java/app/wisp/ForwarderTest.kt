@@ -95,4 +95,21 @@ class ForwarderTest {
         assertEquals(0, seen.get())
         f.stop()
     }
+
+    /** A plain page's request goes to the proxy as it is, so the proxy's own 407 must not reach WebView: it would ask wisp for the login again and again. */
+    @Test fun aRefusedLoginIsToldForAPlainPageToo() {
+        val refuses = listen { c -> readHead(c.getInputStream()); for (part in listOf("HTTP/1.1 4", "07 No\r\nProxy-Authenticate: Basic realm=\"x\"\r\nContent-Length: 0\r\n\r\n")) { c.getOutputStream().write(part.toByteArray()); Thread.sleep(50) } }
+        val told = Collections.synchronizedList(ArrayList<String>())
+        val counted = AtomicInteger()
+        val f = Forwarder({ Route.Via(ProxySpec(ProxyKind.Http, "127.0.0.1", refuses, "u", "wrong")) }, { id, text -> told += "$id: $text" }, count = { _, _, n -> counted.addAndGet(n.toInt()) })
+        f.start()
+        Socket("127.0.0.1", f.port).use { s ->
+            s.soTimeout = 5_000
+            s.getOutputStream().write("GET http://site.invalid/ HTTP/1.1\r\nHost: site.invalid\r\nProxy-Authorization: ${basicHeader("w1", f.token)}\r\n\r\n".toByteArray())
+            assertEquals(502, statusOf(parseHead(readHead(s.getInputStream())!!).first))
+        }
+        assertEquals(listOf("w1: The proxy wants a login, or did not accept this one (407)."), told.toList())
+        assertEquals("a refusal is no sign that the proxy works", 0, counted.get())
+        f.stop()
+    }
 }
