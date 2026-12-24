@@ -372,6 +372,9 @@ class AppTest {
         fresh("web", stage.far("/page-web"), stage.proxy(ProxyKind.Http))
         waitFor("web's page through its proxy", 30) { stage.saw("/page-web", "http").isNotEmpty() }
         assertEquals("no page can ask for the phone's own address by WebRTC, in any frame", emptyList<String>(), probe("rtc", stage::far))
+        // Its frames would go on asking for minutes, into the last check below.
+        main { hub.go(stage.far("/page-web")) }
+        waitFor("web's page again") { stage.saw("/page-web", "http").size == 2 }
 
         // A profile without a proxy still goes out by itself meanwhile.
         fresh("plain")
