@@ -4,9 +4,6 @@ import android.app.Activity
 import android.app.ActivityManager
 import android.app.Application
 import android.app.DownloadManager
-import android.content.BroadcastReceiver
-import android.content.Intent
-import android.content.IntentFilter
 import android.os.Environment
 import android.content.ComponentCallbacks2
 import android.content.Context
@@ -203,17 +200,13 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
     private var scriptBusy: String? = null
     private var offerGen = 0
     private var fullscreenOn = false
+    internal var updateSite = UPDATE_SITE
     private var release: Release? = null
     private var dismissedUpdate: String? = null
     private var downloadId = -1L
     private var updating = false
-    private var receiverOn = false
     private val updateTick: Runnable = Runnable { checkUpdate(); main.postDelayed(updateTick, UPDATE_MS) }
-    private val downloadDone = object : BroadcastReceiver() {
-        override fun onReceive(c: Context, i: Intent) {
-            if (i.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L) == downloadId) finishDownload()
-        }
-    }
+    private val downloadTick: Runnable = Runnable { watchDownload() }
     /** Sending a profile to someone, and taking one in. */
     val sharing = Sharing(app, context, this)
     private val _state = MutableStateFlow(HubState())
@@ -1137,7 +1130,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
     }
 
     private fun fetchRelease(): Release? {
-        val c = java.net.URL(RELEASES_URL).openConnection(java.net.Proxy.NO_PROXY) as java.net.HttpURLConnection
+        val c = java.net.URL("$updateSite/releases.json").openConnection(java.net.Proxy.NO_PROXY) as java.net.HttpURLConnection
         try {
             c.connectTimeout = 15_000; c.readTimeout = 15_000
             if (c.responseCode != 200) return null
@@ -1164,38 +1157,45 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
         val file = updateFile() ?: run { message = "Could not make room for the update."; return publish() }
         file.delete()
         try {
-            val req = DownloadManager.Request(Uri.parse(DOWNLOADS_URL + r.file))
+            val req = DownloadManager.Request(Uri.parse("$updateSite/downloads/${r.file}"))
                 .setDestinationUri(Uri.fromFile(file))
                 .setTitle("wisp ${r.version}")
                 .setMimeType("application/vnd.android.package-archive")
                 .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-            if (!receiverOn) { ContextCompat.registerReceiver(app, downloadDone, IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE), ContextCompat.RECEIVER_NOT_EXPORTED); receiverOn = true }
             downloadId = app.getSystemService(DownloadManager::class.java).enqueue(req)
             updating = true
             message = "Downloading wisp ${r.version}..."
+            main.postDelayed(downloadTick, 1_000)
         } catch (e: Exception) { message = "Could not download the update: ${e.message}" }
         publish()
     }
 
-    private fun finishDownload() {
-        val id = downloadId
+    /** Asks once a second. Android's broadcast about it comes from another app, so only a receiver open to every app would get it. */
+    private fun watchDownload() {
+        val status = runCatching {
+            app.getSystemService(DownloadManager::class.java).query(DownloadManager.Query().setFilterById(downloadId))?.use { c ->
+                if (c.moveToFirst()) c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)) else null
+            }
+        }.getOrNull()
+        when (status) {
+            DownloadManager.STATUS_PENDING, DownloadManager.STATUS_RUNNING, DownloadManager.STATUS_PAUSED -> main.postDelayed(downloadTick, 1_000)
+            else -> finishDownload(status == DownloadManager.STATUS_SUCCESSFUL)
+        }
+    }
+
+    private fun finishDownload(done: Boolean) {
         downloadId = -1L
-        if (receiverOn) { runCatching { app.unregisterReceiver(downloadDone) }; receiverOn = false }
         val r = release
         val file = updateFile()
-        val done = runCatching {
-            app.getSystemService(DownloadManager::class.java).query(DownloadManager.Query().setFilterById(id))?.use { c ->
-                c.moveToFirst() && c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)) == DownloadManager.STATUS_SUCCESSFUL
-            }
-        }.getOrNull() == true
         if (r == null || file == null || !done) { updating = false; message = "The update did not download."; return publish() }
         Thread {
             val actual = runCatching { sha256Hex(file) }.getOrNull()
             main.post {
                 updating = false
                 if (actual == r.sha256) {
-                    val h = host
-                    if (h != null) h.installApk(file) else message = "wisp ${r.version} is downloaded and checked. Open wisp and tap Update to install it."
+                    // Android opens no installer while wisp is in the background, and does not say so.
+                    message = "wisp ${r.version} is downloaded and checked. If the installer did not open, tap Update again."
+                    host?.installApk(file)
                 } else {
                     file.delete()
                     message = "The downloaded update did not match its checksum, so it was deleted and not installed."

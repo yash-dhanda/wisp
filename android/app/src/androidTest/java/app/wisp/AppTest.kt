@@ -22,6 +22,7 @@ import android.view.accessibility.AccessibilityWindowInfo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
+import java.security.MessageDigest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -525,6 +526,27 @@ class AppTest {
             waitFor("lamp again") { stage.saw("/page-lamp").size == 2 && "lamp" !in state.loading }
             assertEquals("dark phone, new page", "true", told("lamp"))
         } finally { phone(false); SystemClock.sleep(1_000) }
+    }
+
+    /** The app's own file stands in for a newer one: Android's installer opens for it as for a real update. */
+    @Test fun j_theUpdateButtonOpensTheInstaller() {
+        val apk = File(app.packageCodePath).readBytes()
+        fun offer(sha: String) {
+            stage.update = """{"android":{"version":"99.0","file":"wisp-android.apk","sha256":"$sha"}}""" to apk
+            main { hub.updateSite = "http://${stage.address}:${stage.port}"; hub.setUpdateChecks(false); hub.setUpdateChecks(true) }
+            waitFor("the offer") { shows("Update available: 99.0") }
+        }
+        ui.executeShellCommand("appops set ${app.packageName} REQUEST_INSTALL_PACKAGES allow").close()
+        waitFor("wisp to be allowed to install apps") { app.packageManager.canRequestPackageInstalls() }
+        try {
+            offer("0".repeat(64)); tap("Update")
+            waitFor("a file with the wrong checksum to be refused", 60) { state.message?.contains("did not match its checksum") == true }
+            offer(MessageDigest.getInstance("SHA-256").digest(apk).joinToString("") { "%02x".format(it) }); tap("Update")
+            waitFor("Android's installer", 60) { nodes(true).any { it.packageName?.contains("packageinstaller") == true && it.label() == "Cancel" } }
+            shot("80-installer")
+            assertFalse("wisp is done downloading", state.updating)
+            tap("Cancel")
+        } finally { main { hub.setUpdateChecks(false); hub.updateSite = UPDATE_SITE } }
     }
 
     /** Pictures of the remaining screens, to look at. */
