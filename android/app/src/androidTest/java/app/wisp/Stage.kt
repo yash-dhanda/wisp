@@ -61,6 +61,8 @@ new Image().src='/tried?'+encodeURIComponent(said);
     val tunnels: MutableList<String> = Collections.synchronizedList(ArrayList())
     val strangers: MutableList<String> = Collections.synchronizedList(ArrayList())
     val shares = ConcurrentHashMap<String, ByteArray>()
+    /** The app update on offer: what releases.json says of it, and the file. */
+    var update: Pair<String, ByteArray>? = null
     private val tokens = ConcurrentHashMap<String, String>()
 
     /** The phone's own address on its network. Not 127.0.0.1: WebView and wisp treat that one differently. */
@@ -122,6 +124,8 @@ new Image().src='/tried?'+encodeURIComponent(said);
                 ("// ==UserScript==\n// @name Wisp test script\n// @version 1.0\n// @description Tells the test that it ran\n// @match *://*/page*\n// @run-at document-start\n// @grant GM_setValue\n// @grant GM_getValue\n// ==/UserScript==\n" +
                     "GM_setValue('n',(GM_getValue('n')||0)+1);new Image().src='/script?n='+GM_getValue('n');").toByteArray(),
             )
+            path == "/releases.json" -> json("200 OK", update?.first ?: "{}")
+            path == "/downloads/wisp-android.apk" -> reply(out, "200 OK", "application/vnd.android.package-archive", update?.second ?: ByteArray(0))
             path == "/api/share" && method == "POST" -> {
                 fun id(n: Int) = Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(n).also { SecureRandom().nextBytes(it) })
                 val (key, token) = id(16) to id(16)

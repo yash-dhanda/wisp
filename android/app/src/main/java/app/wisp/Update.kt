@@ -1,7 +1,7 @@
 package app.wisp
 
-const val RELEASES_URL = "https://browser.yashnas.xyz/releases.json"
-const val DOWNLOADS_URL = "https://browser.yashnas.xyz/downloads/"
+/** Where releases.json and the folder downloads/ are. */
+const val UPDATE_SITE = "https://browser.yashnas.xyz"
 
 /** The newest Android build the download site lists. */
 data class Release(val version: String, val file: String, val sha256: String)
