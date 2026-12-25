@@ -82,8 +82,8 @@ Alt ← and Alt → | w | Back and forward. Ctrl [ and Ctrl ] do the same.
 Ctrl +, Ctrl −, Ctrl 0 | w | Zoom in, zoom out, normal size.
 
 # Blocking
-Blocks ads and trackers | wa | A built-in list of ad and tracking hosts is blocked before anything is requested. On Android it has about 92,000 of them.
-Switch it off for one site | a | For a site that does not work without its ads. The menu also counts what was stopped on the page.
+Blocks ads and trackers | wa | A built-in list of ad and tracking hosts is blocked before anything is requested. It has about 92,000 of them.
+Switch it off for one site | wa | For a site that does not work without its ads. wisp also counts what was stopped on the page.
 No sound until you play it | wa | Pages cannot start video or audio on their own.
 
 # Scripts
