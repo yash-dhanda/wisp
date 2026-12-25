@@ -11,6 +11,8 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.ParcelFileDescriptor
+import android.os.Process
 import android.os.SystemClock
 import android.provider.MediaStore
 import android.system.OsConstants
@@ -24,6 +26,7 @@ import androidx.core.view.WindowCompat
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
+import java.net.InetAddress
 import java.security.MessageDigest
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -178,6 +181,11 @@ class AppTest {
         waitFor("an answer from $name's page") { got != null }
         return got!!
     }
+
+    /** How many names this app asked Android for since then, by Android's own log. */
+    private fun askedAndroid(since: Long): Int =
+        ParcelFileDescriptor.AutoCloseInputStream(ui.executeShellCommand("logcat -d -s resolv -T ${since / 1000}.${"%03d".format(since % 1000)}")).bufferedReader()
+            .useLines { lines -> lines.count { "Handler::run: " in it && " ${Process.myUid()} " in it } }
 
     private fun drag(from: Float, to: Float) {
         val dm = app.resources.displayMetrics
@@ -381,11 +389,20 @@ class AppTest {
         waitFor("web's page again") { stage.saw("/page-web", "http").size == 2 }
 
         // A page that asks for name lookups gets none: they would ask the phone's DNS, not the proxy.
-        val refused = Wall.refused()
-        main { hub.go(stage.far("/hints")) }
-        waitFor("the page with hints") { stage.saw("/hints", "http").isNotEmpty() }
-        try { waitFor("its lookups to be refused") { Wall.refused() >= refused + 6 } }
-        catch (e: AssertionError) { throw AssertionError("${Wall.refused() - refused} of 6 lookups were refused", e) }
+        // On a busy computer WebView now and then leaves out all hints of a page, so there are three tries. But a try with only
+        // some of them refused is a leak, and so is one where Android was asked for a name after all.
+        for (n in 1..3) {
+            val refused = Wall.refused(); val since = System.currentTimeMillis()
+            main { hub.go(stage.far("/hints?$n")) }
+            waitFor("the page with hints") { stage.saw("/hints", "http").size == n }
+            val all = runCatching { waitFor("its lookups to be refused") { Wall.refused() >= refused + 6 } }.isSuccess
+            if (all) break
+            assertEquals("lookups refused of 6, or none at all, in try $n", 0, Wall.refused() - refused)
+            runCatching { InetAddress.getByName("control-$since.${Stage.FAR}") } // shows that Android's log has them
+            waitFor("Android's log to have the control") { askedAndroid(since) > 0 }
+            assertEquals("names asked of Android in try $n, the control among them", 1, askedAndroid(since))
+            assertTrue("in three tries the page asked for no name", n < 3)
+        }
 
         // A profile without a proxy still goes out by itself meanwhile.
         fresh("plain")
@@ -624,7 +641,7 @@ class AppTest {
         SystemClock.sleep(2_000)
         assertEquals("it stays until the next page", "nobody.${Stage.FAR}: Could not look up the site.", state.message)
         main { hub.go("http://nobody.${Stage.FAR}/") }
-        waitFor("the same as a page", 30) { shows("wisp: Could not look up the site.") }
+        waitFor("the same as a page", 30) { "wisp: Could not look up the site." in js("names", "document.body.innerText") }
         waitFor("the message about the page before it to go") { state.message == null }
         // The phone's own network is still in reach, by number.
         main { hub.go(stage.near("/page-near")) }
