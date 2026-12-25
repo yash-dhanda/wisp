@@ -377,11 +377,7 @@ impl App {
         #[cfg(windows)]
         let builder = {
             use wry::WebViewBuilderExtWindows;
-            let builder = builder.with_profile_name(super::webview2_name(&dir)?);
-            match args {
-                Some(args) => builder.with_additional_browser_args(args),
-                None => builder,
-            }
+            builder.with_profile_name(super::webview2_name(&dir)?).with_additional_browser_args(args)
         };
         let view = self.host.attach(builder)?;
         #[cfg(windows)]

@@ -197,22 +197,27 @@ pub fn second_lock(env: &Path, dir: &Path, name: &str) {
     }
 }
 
-/// Where a profile's WebView2 browser lives, and the arguments to start it with (None keeps wry's
-/// own). Without a proxy: the folder all such profiles share. With one, `relay` is what wisp's
+/// Where a profile's WebView2 browser lives, and the arguments to start it with, which replace wry's
+/// own. Without a proxy: the folder all such profiles share. With one, `relay` is what wisp's
 /// relay gave for it, and the folder is the one of all profiles on the relay. WebView2 reads the
 /// arguments once per folder and fails a webview that opens it with others (HRESULT 0x8007139F),
 /// so a proxy cannot be set on the shared folder, and all on the relay get the same ones.
 /// An error means the profile must not open at all, never without its proxy. `autoplay` is the
 /// builder's, which wry adds to its own arguments only, so it is added here to ours.
-pub fn environment(root: &Path, relay: Option<&Proxy>, autoplay: bool) -> Result<(PathBuf, Option<String>), String> {
-    let Some(relay) = relay else { return Ok((root.join(SHARED), None)) };
-    let mut args = crate::winproxy::browser_args(relay).ok_or("wisp's relay for proxies has no address.")?;
+pub fn environment(root: &Path, relay: Option<&Proxy>, autoplay: bool) -> Result<(PathBuf, String), String> {
+    let mut args = match relay {
+        Some(relay) => crate::winproxy::browser_args(relay).ok_or("wisp's relay for proxies has no address.")?,
+        None => crate::winproxy::base_args(),
+    };
     if autoplay {
         args.push_str(" --autoplay-policy=no-user-gesture-required");
     }
+    if relay.is_none() {
+        return Ok((root.join(SHARED), args));
+    }
     let dir = root.join(PROXIED).join(RELAY);
     std::fs::create_dir_all(&dir).map_err(|e| format!("Could not make the browser folder for proxies: {e}"))?;
-    Ok((dir, Some(args)))
+    Ok((dir, args))
 }
 
 /// Answer every request of this webview with an empty page, so it can stand on any site's address

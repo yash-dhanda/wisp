@@ -456,7 +456,10 @@ impl App {
         #[cfg(windows)]
         let sidebar = Box::leak(Box::new(WebContext::new(Some(root.join(win::SIDEBAR)))));
         #[cfg(windows)]
-        let builder = WebViewBuilder::new_with_web_context(sidebar);
+        let builder = {
+            use wry::WebViewBuilderExtWindows;
+            WebViewBuilder::new_with_web_context(sidebar).with_additional_browser_args(crate::winproxy::base_args())
+        };
         #[cfg(not(windows))]
         let builder = WebViewBuilder::new();
         let ui = host.attach(
@@ -779,13 +782,9 @@ impl App {
         #[cfg(windows)]
         let builder = {
             use wry::WebViewBuilderExtWindows;
-            let builder = builder.with_profile_name(webview2_name(&dir)?);
             // These replace wry's own arguments (win::environment repeats them), and must be the
             // same for every profile in one folder.
-            match env_args {
-                Some(args) => builder.with_additional_browser_args(args),
-                None => builder,
-            }
+            builder.with_profile_name(webview2_name(&dir)?).with_additional_browser_args(env_args)
         };
         let view = self.host.attach(builder)?;
         #[cfg(windows)]
@@ -1152,7 +1151,7 @@ impl App {
     /// the one of profiles with a proxy; its connections then go through the proxy saved for it,
     /// and nowhere if there is none (yet).
     #[cfg(windows)]
-    fn environment(&mut self, name: &str, proxied: bool) -> Res<(PathBuf, Option<String>)> {
+    fn environment(&mut self, name: &str, proxied: bool) -> Res<(PathBuf, String)> {
         if !proxied {
             return Ok(win::environment(&self.root, None, self.bench)?);
         }

@@ -14,6 +14,11 @@ use std::time::{Duration, Instant};
 /// in wry's webview2 module). `with_additional_browser_args` replaces that, so it is repeated here:
 /// otherwise a proxied profile would get the "mini menu" and SmartScreen the others have off.
 const WRY_DEFAULTS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection";
+/// Chromium runs the pages nobody sees at idle priority. Each web view starts as one, and the porter's
+/// stays one, so on a PC whose processors are all busy they got no turn: opening a profile froze wisp's
+/// window for up to 18 seconds, and a site's saved data was not read in time (measured on 2026-12-25).
+/// With these they run like any other program, also when another window covers wisp.
+const AWAKE: &str = "--disable-renderer-backgrounding --disable-backgrounding-occluded-windows";
 /// Nothing of a proxied profile may go around its proxy. WebRTC may only use connections through
 /// the proxy (no UDP from this PC's own address), and QUIC, which runs over UDP, is off. That WebRTC
 /// switch stands here twice: Chromium renamed it, and one with a name it does not know does nothing and
@@ -111,8 +116,13 @@ fn scheme(kind: Kind) -> Option<&'static str> {
     }
 }
 
-/// The arguments this proxy's WebView2 browser is started with, to pass whole to
-/// `with_additional_browser_args`: wry's own defaults and `--proxy-server`. None when there is no
+/// The arguments of every browser wisp starts, to pass whole to `with_additional_browser_args`.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+pub fn base_args() -> String {
+    format!("{WRY_DEFAULTS} {AWAKE}")
+}
+
+/// The arguments this proxy's WebView2 browser is started with: `base_args` and `--proxy-server`. None when there is no
 /// proxy to use or its host is not safe to pass (the caller must then refuse to open the profile,
 /// not open it without the proxy). The login is never part of it: Chromium takes none here.
 /// The same proxy always gives the same string, which WebView2 insists on for a shared folder, so the
@@ -122,7 +132,7 @@ pub fn browser_args(proxy: &Proxy) -> Option<String> {
         return None;
     }
     let host = clean_host(&proxy.host)?;
-    let args = format!("{WRY_DEFAULTS} --proxy-server={}://{host}:{} {STRICT}", scheme(proxy.kind)?, proxy.port);
+    let args = format!("{} --proxy-server={}://{host}:{} {STRICT}", base_args(), scheme(proxy.kind)?, proxy.port);
     if NO_WEBRTC_SWITCH.load(Ordering::Relaxed) {
         return Some(args.split(' ').filter(|arg| !arg.contains("webrtc")).collect::<Vec<_>>().join(" "));
     }
@@ -244,7 +254,8 @@ mod tests {
 
     #[test]
     fn arguments_hold_the_defaults_and_the_proxy_only() {
-        let defaults = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection";
+        let defaults = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-renderer-backgrounding --disable-backgrounding-occluded-windows";
+        assert_eq!(super::base_args(), defaults);
         assert_eq!(
             browser_args(&http("Proxy.Example.com", 8080)).as_deref(),
             Some(format!("{defaults} --proxy-server=http://proxy.example.com:8080 {STRICT}").as_str())
