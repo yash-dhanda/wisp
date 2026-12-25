@@ -4,9 +4,6 @@ import android.app.Activity
 import android.app.ActivityManager
 import android.app.Application
 import android.app.DownloadManager
-import android.content.BroadcastReceiver
-import android.content.Intent
-import android.content.IntentFilter
 import android.os.Environment
 import android.content.ComponentCallbacks2
 import android.content.Context
@@ -17,6 +14,7 @@ import android.os.Handler
 import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
+import android.webkit.HttpAuthHandler
 import android.webkit.PermissionRequest
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -27,7 +25,9 @@ import androidx.core.view.drawToBitmap
 import androidx.webkit.Profile
 import androidx.webkit.ProfileStore
 import java.io.File
+import java.net.InetAddress
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
@@ -36,6 +36,7 @@ private const val HEALTH_MS = 300_000L
 private const val TEST_GAP_MS = 1_500L // between the tests of two profiles
 private const val RETEST_MS = 20_000L // a failed test is tried again this much later
 private const val DATA_MS = 5_000L
+private const val LOGIN_MS = 1_000L // cookies are on the disk this long after a page changed them
 private const val NO_PROXY_HERE = "it uses a proxy, and this phone's Android System WebView cannot. Update it from the Play Store."
 private const val UPDATE_MS = 12 * 60 * 60 * 1000L
 
@@ -43,6 +44,8 @@ private const val UPDATE_MS = 12 * 60 * 60 * 1000L
 interface HubHost {
     fun chooseFiles(callback: ValueCallback<Array<Uri>>, params: WebChromeClient.FileChooserParams): Boolean
     fun askPermission(profile: String, request: PermissionRequest)
+    /** The site at `host` wants a name and password. `safe`: the page is an https one. `done` gets what was typed, or null. */
+    fun askLogin(profile: String, host: String, safe: Boolean, done: (Pair<String, String>?) -> Unit)
     fun showFullscreen(view: View?, callback: WebChromeClient.CustomViewCallback?)
     fun download(profile: String, engineId: String, url: String, userAgent: String, contentDisposition: String, mimeType: String)
     /** Open a link in another app. `from`: the profile with a proxy it comes from, whose user is asked first, since the other app does not use that proxy. */
@@ -112,6 +115,11 @@ data class HubState(
     /** Whether traffic goes through the helper now, so it is counted: some profile has a proxy, or counting is on for all. */
     val counting: Boolean = false,
     val countAll: Boolean = false,
+    /** The page on screen: its site shows no ads, and how many requests for ads and trackers were stopped. */
+    val adsBlocked: Boolean = true,
+    val stopped: Int = 0,
+    /** Who looks names up for profiles without a proxy (see [dnsLabel]): a DNS over HTTPS address, or null for the phone. */
+    val dns: String? = null,
     /** Pull down at the top of a page to reload it. */
     val pullRefresh: Boolean = true,
     val scripts: List<ScriptInfo> = emptyList(),
@@ -186,6 +194,11 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
         if (++dataTicks % 6 == 0) saveData() // every 30 s, and when a profile sleeps
         main.postDelayed(dataTick, DATA_MS)
     }
+    @Volatile private var doh: Doh? = profiles.dns()?.let { Doh(it) } // null: the phone's own DNS
+    private val lastFail = ConcurrentHashMap<String, Pair<String, String>>() // per profile without a proxy: the last site that could not be reached, and why
+    private val unsaved = LinkedHashSet<String>() // profiles whose cookies may not be on the disk yet (main thread only)
+    private val saver = Executors.newSingleThreadExecutor { r -> Thread(r, "wisp-logins").apply { isDaemon = true } }
+    private val saveTick: Runnable = Runnable { saveLogins(unsaved.toList()) }
     private var forwarder: Forwarder? = null
     private var overrideOn = false // WebView has been told to use the forwarder
     private var loginAnswered = false // WebView has answered a forwarder login this run
@@ -203,17 +216,13 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
     private var scriptBusy: String? = null
     private var offerGen = 0
     private var fullscreenOn = false
+    internal var updateSite = UPDATE_SITE
     private var release: Release? = null
     private var dismissedUpdate: String? = null
     private var downloadId = -1L
     private var updating = false
-    private var receiverOn = false
     private val updateTick: Runnable = Runnable { checkUpdate(); main.postDelayed(updateTick, UPDATE_MS) }
-    private val downloadDone = object : BroadcastReceiver() {
-        override fun onReceive(c: Context, i: Intent) {
-            if (i.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L) == downloadId) finishDownload()
-        }
-    }
+    private val downloadTick: Runnable = Runnable { watchDownload() }
     /** Sending a profile to someone, and taking one in. */
     val sharing = Sharing(app, context, this)
     private val _state = MutableStateFlow(HubState())
@@ -260,6 +269,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
         requireNetwork(name)
         profiles.create(name)
         val page = Engine.create(context, name, profiles.engineId(name), profiles.fpSeed(name), rules, name in lite, lookOf(name), isProxied(name), this)
+        page.adsOn = profiles.adsOn(name)
         live[name] = Live(page, 0, profiles.history(name).toMutableList())
         guarded("userscripts") { installScriptsIn(name, page) }
         if (proxies.containsKey(name)) checkProxies(name)
@@ -299,7 +309,20 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
         l.page.view.url?.takeIf { it.startsWith("http") }?.let { lastUrls[name] = it; profiles.setLastUrl(name, it) }
         snapshot(name)
         drop(name)
+        saveLogins(listOf(name))
         publish()
+    }
+
+    /** WebView writes cookies to the disk up to 30 seconds late. If Android stops wisp before that, a new login is gone. */
+    private fun loginsChanged(name: String) { if (unsaved.isEmpty()) main.postDelayed(saveTick, LOGIN_MS); unsaved.add(name) }
+
+    /** Write the cookies of these profiles to the disk now: all awake ones when wisp leaves the screen. */
+    fun saveLogins(names: Collection<String> = live.keys.toList()) {
+        unsaved.removeAll(names.toSet())
+        for (n in names) {
+            val cm = runCatching { profiles.existingEngineId(n)?.let { ProfileStore.getInstance().getProfile(it)?.cookieManager } }.getOrNull() ?: continue
+            saver.execute { runCatching { cm.flush() } } // it waits for the disk
+        }
     }
 
     private fun drop(name: String) {
@@ -485,6 +508,17 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
         publish()
     }
 
+    /** Stop ads and trackers on the site that `name` shows now, or let it have them (some sites do not work without). */
+    fun setAdsBlocked(name: String, blocked: Boolean) {
+        val page = live[name]?.page ?: return
+        val here = site(hostOf(page.url) ?: return)
+        val sites = if (blocked) page.adsOn - here else page.adsOn + here
+        runCatching { profiles.setAdsOn(name, sites) }.onFailure { return say("Could not save: ${it.message}") }
+        page.adsOn = sites
+        page.view.reload()
+        publish()
+    }
+
     // ---- the page on screen ----
 
     private fun current(): WebView? = active?.let { live[it]?.page?.view }
@@ -525,6 +559,15 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
         val name = active ?: return
         val l = live[name] ?: return
         if (l.history.removeAll { it.url == url }) { profiles.saveHistory(name, l.history); publish() }
+    }
+
+    /** Forget every page the profile on screen visited. Its logins stay. */
+    fun clearHistory() {
+        val name = active ?: return
+        val l = live[name] ?: return
+        l.history.clear()
+        profiles.saveHistory(name, l.history)
+        publish()
     }
 
     /** New profiles start on `url`; `null` goes back to the search page. */
@@ -698,7 +741,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
         val l = live[profile]
         l?.loading = loading
         // A reload or a step back sends no new title: the end of the load counts as the visit too.
-        if (l != null && !loading) visited(profile, l, l.page.view.title.orEmpty())
+        if (l != null && !loading) { visited(profile, l, l.page.view.title.orEmpty()); loginsChanged(profile) }
         publish()
     }
 
@@ -712,7 +755,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
         guarded("saveHistory") { profiles.saveHistory(profile, l.history) }
     }
     override fun onUrl(profile: String, url: String) {
-        if (url.startsWith("http") && lastUrls[profile] != url) { lastUrls[profile] = url; profiles.setLastUrl(profile, url) }
+        if (url.startsWith("http") && lastUrls[profile] != url) { lastUrls[profile] = url; profiles.setLastUrl(profile, url); loginsChanged(profile) }
         publish()
     }
     override fun onProgress(profile: String, percent: Int) { live[profile]?.progress = percent; if (profile == active) publish() }
@@ -733,6 +776,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
     override fun onDied(profile: String, crashed: Boolean) {
         if (!live.containsKey(profile)) return
         drop(profile)
+        saveLogins(listOf(profile))
         died++
         message = (if (crashed) "A page crashed" else "Android stopped pages to free memory") +
             ": $died profile(s) went to sleep. Tap one to reload it."
@@ -750,6 +794,14 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
     override fun onPermission(profile: String, request: PermissionRequest) {
         val h = host
         if (h == null || profile != active) request.deny() else h.askPermission(profile, request)
+    }
+    override fun onSiteLogin(profile: String, handler: HttpAuthHandler, host: String?) {
+        val h = this.host
+        val page = live[profile]?.page?.url.orEmpty()
+        val name = host?.trim()?.lowercase()
+        // Only the site of the page itself may ask, and only on screen. wisp's own helper never does: its login is answered elsewhere.
+        if (h == null || profile != active || name == null || forwarder?.let { isForwarderHost(name, it.port) } == true || splitHostPort(name, 80)?.first != hostOf(page)) return handler.cancel()
+        h.askLogin(profile, name, page.startsWith("https://")) { got -> if (got == null) handler.cancel() else handler.proceed(got.first, got.second) }
     }
     override fun onFullscreen(profile: String, view: View?, callback: WebChromeClient.CustomViewCallback?) {
         fullscreenOn = view != null && profile == active
@@ -806,6 +858,11 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
 
     override fun onLoadError(profile: String, description: String) {
         if (!isProxied(profile) && !overrideOn) return
+        if (!isProxied(profile) && loginAnswered) { // no proxy of the user's: wisp's helper knows what went wrong
+            val (site, why) = lastFail.remove(profile) ?: return
+            if (site == live[profile]?.page?.url?.let(::hostOf)) say("$site: $why")
+            return
+        }
         proxyErrorAdvice(description, loginAnswered)?.let { message = "$profile: $it"; publish() }
     }
 
@@ -911,7 +968,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
         if (was != up) publish()
     }
 
-    private fun wantOverride() = needsOverride(proxies.values) || locked.isNotEmpty() || countAll()
+    private fun wantOverride() = needsOverride(proxies.values) || locked.isNotEmpty() || countAll() || doh != null
 
     private fun countAll() = profiles.setting("count_all") == 1L
 
@@ -920,6 +977,16 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
         profiles.setSetting("count_all", if (on) 1 else null)
         applyOverride()
         publish()
+    }
+
+    /** Look names up at this DNS over HTTPS address (see [dnsUrl]) for profiles without a proxy, or null for the phone's own DNS. Returns why not, or null. */
+    fun setDns(url: String?): String? {
+        if (url != null && !ProxyNet.supported()) return "This phone's Android System WebView cannot do that. Update it from the Play Store."
+        runCatching { profiles.setDns(url) }.onFailure { return "Could not save: ${it.message}" }
+        doh = url?.let { Doh(it) }
+        applyOverride()
+        publish()
+        return null
     }
 
     private fun baseOf(name: String) = dataBase.getOrPut(name) { runCatching { profiles.dataTotal(name) }.getOrDefault(0) }
@@ -942,6 +1009,8 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
             { id -> owners[id]?.let(::routeOf) ?: Route.Refuse("unknown profile", false) },
             { id, text -> owners[id]?.let { reportProxy(it, text) } },
             count = { id, host, n -> owners[id]?.let { traffic.add(it, host, n) } },
+            lookup = { host -> doh?.lookup(host) ?: InetAddress.getAllByName(host).toList() },
+            failed = { id, host, text -> owners[id]?.let { lastFail[it] = host to text } },
         )
         val port = f.start()
         forwarder = f
@@ -974,6 +1043,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
         proxyWait = true
         proxyFailed = false
         main.postDelayed(proxyTimeout, 5000)
+        if (!need) Wall.allowLookups()
         ProxyNet.install(port, needsOverride(proxies.values) || locked.isNotEmpty(), ContextCompat.getMainExecutor(app)) { err ->
             if (gen == proxyGen) {
                 main.removeCallbacks(proxyTimeout)
@@ -1137,7 +1207,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
     }
 
     private fun fetchRelease(): Release? {
-        val c = java.net.URL(RELEASES_URL).openConnection(java.net.Proxy.NO_PROXY) as java.net.HttpURLConnection
+        val c = java.net.URL("$updateSite/releases.json").openConnection(java.net.Proxy.NO_PROXY) as java.net.HttpURLConnection
         try {
             c.connectTimeout = 15_000; c.readTimeout = 15_000
             if (c.responseCode != 200) return null
@@ -1164,38 +1234,45 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
         val file = updateFile() ?: run { message = "Could not make room for the update."; return publish() }
         file.delete()
         try {
-            val req = DownloadManager.Request(Uri.parse(DOWNLOADS_URL + r.file))
+            val req = DownloadManager.Request(Uri.parse("$updateSite/downloads/${r.file}"))
                 .setDestinationUri(Uri.fromFile(file))
                 .setTitle("wisp ${r.version}")
                 .setMimeType("application/vnd.android.package-archive")
                 .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-            if (!receiverOn) { ContextCompat.registerReceiver(app, downloadDone, IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE), ContextCompat.RECEIVER_NOT_EXPORTED); receiverOn = true }
             downloadId = app.getSystemService(DownloadManager::class.java).enqueue(req)
             updating = true
             message = "Downloading wisp ${r.version}..."
+            main.postDelayed(downloadTick, 1_000)
         } catch (e: Exception) { message = "Could not download the update: ${e.message}" }
         publish()
     }
 
-    private fun finishDownload() {
-        val id = downloadId
+    /** Asks once a second. Android's broadcast about it comes from another app, so only a receiver open to every app would get it. */
+    private fun watchDownload() {
+        val status = runCatching {
+            app.getSystemService(DownloadManager::class.java).query(DownloadManager.Query().setFilterById(downloadId))?.use { c ->
+                if (c.moveToFirst()) c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)) else null
+            }
+        }.getOrNull()
+        when (status) {
+            DownloadManager.STATUS_PENDING, DownloadManager.STATUS_RUNNING, DownloadManager.STATUS_PAUSED -> main.postDelayed(downloadTick, 1_000)
+            else -> finishDownload(status == DownloadManager.STATUS_SUCCESSFUL)
+        }
+    }
+
+    private fun finishDownload(done: Boolean) {
         downloadId = -1L
-        if (receiverOn) { runCatching { app.unregisterReceiver(downloadDone) }; receiverOn = false }
         val r = release
         val file = updateFile()
-        val done = runCatching {
-            app.getSystemService(DownloadManager::class.java).query(DownloadManager.Query().setFilterById(id))?.use { c ->
-                c.moveToFirst() && c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)) == DownloadManager.STATUS_SUCCESSFUL
-            }
-        }.getOrNull() == true
         if (r == null || file == null || !done) { updating = false; message = "The update did not download."; return publish() }
         Thread {
             val actual = runCatching { sha256Hex(file) }.getOrNull()
             main.post {
                 updating = false
                 if (actual == r.sha256) {
-                    val h = host
-                    if (h != null) h.installApk(file) else message = "wisp ${r.version} is downloaded and checked. Open wisp and tap Update to install it."
+                    // Android opens no installer while wisp is in the background, and does not say so.
+                    message = "wisp ${r.version} is downloaded and checked. If the installer did not open, tap Update again."
+                    host?.installApk(file)
                 } else {
                     file.delete()
                     message = "The downloaded update did not match its checksum, so it was deleted and not installed."
@@ -1244,6 +1321,9 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
             dataAll = dataBaseAll + traffic.sessionAll(),
             counting = overrideOn,
             countAll = countAll(),
+            adsBlocked = active?.let { live[it]?.page }?.let { p -> hostOf(p.url)?.let { site(it) !in p.adsOn } } ?: true,
+            stopped = active?.let { live[it]?.page?.stopped?.get() } ?: 0,
+            dns = doh?.url,
             pullRefresh = pullOn(),
             scripts = scripts.list().map { ScriptInfo(it.id, it.meta.name, it.meta.version, it.meta.description, it.enabled, it.off, scriptUrl(it) != null) },
             offer = offer,

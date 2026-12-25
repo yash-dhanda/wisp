@@ -10,14 +10,56 @@ fun hostOf(url: String): String? {
     return host.trimEnd('.').lowercase()
 }
 
-/** The ad and tracker host list (`src/blocked_hosts.txt`, shared with desktop). Immutable, so any thread may ask. */
-class Rules(hostsText: String) {
-    val hosts: List<String> = hostsText.lines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }
+/** Very many host names, as sorted 64-bit hashes: 92,000 of them take 0.7 MB instead of 10. */
+class HostSet private constructor(private val sorted: LongArray) {
+    val size: Int get() = sorted.size
+    operator fun contains(host: String): Boolean = java.util.Arrays.binarySearch(sorted, hash(host)) >= 0
 
-    /** Whether `url` goes to a listed host or one of its subdomains. */
-    fun blocked(url: String): Boolean {
+    companion object {
+        /** One host per line; # starts a comment line. */
+        fun read(from: java.io.InputStream): HostSet {
+            var all = LongArray(100_000)
+            var n = 0
+            from.bufferedReader().useLines { lines ->
+                for (l in lines) {
+                    if (l.isEmpty() || l[0] == '#') continue
+                    if (n == all.size) all = all.copyOf(n * 2)
+                    all[n++] = hash(l)
+                }
+            }
+            return HostSet(all.copyOf(n).apply { sort() })
+        }
+
+        private fun hash(s: String): Long { // FNV-1a
+            var h = -0x340d631b7bdddcdbL
+            for (c in s) h = (h xor c.code.toLong()) * 0x100000001b3L
+            return h
+        }
+    }
+}
+
+/** The ad and tracker hosts. Any thread may ask. */
+class Rules(hostsText: String) {
+    /** `src/blocked_hosts.txt`, shared with desktop: these and all their subdomains, everywhere. */
+    val hosts: List<String> = hostsText.lines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }
+    private val short = hosts.toHashSet()
+
+    /** The big list (assets/adlist.txt, see scripts/update-adlist.sh), once it is read: exactly these hosts, and not on their own site. */
+    @Volatile var more: HostSet? = null
+
+    /** Whether `url`, asked for by the page at `page`, goes to a listed host. */
+    fun blocked(url: String, page: String? = null): Boolean {
         val host = hostOf(url) ?: return false
-        return hosts.any { host == it || (host.endsWith(it) && host[host.length - it.length - 1] == '.') }
+        var part = host
+        while (true) {
+            if (part in short) return true
+            val dot = part.indexOf('.')
+            if (dot < 0) break
+            part = part.substring(dot + 1)
+        }
+        if (more?.contains(host) != true) return false
+        val at = page?.let(::hostOf) ?: return true
+        return site(at) != site(host)
     }
 }
 
@@ -53,8 +95,15 @@ fun liteBlocks(kind: Kind, url: String, page: String): Boolean = when (kind) {
     }
 }
 
-/** A host's site: its last two labels. shortcut: wrong for two-part suffixes like co.uk; use the public suffix list if that matters. */
+private val SECOND_LEVEL = setOf("co", "com", "net", "org", "gov", "edu", "ac", "go", "ne", "or", "gob", "gen", "firm", "ind")
+
+/**
+ * A host's site: its last two labels, or three under a country's co.uk, com.br and the like.
+ * shortcut: a fixed set of those instead of the public suffix list; use that list if it matters.
+ */
 internal fun site(host: String): String {
+    if (isLiteral(host)) return host
     val parts = host.split('.')
-    return if (parts.size <= 2) host else parts.takeLast(2).joinToString(".")
+    val n = if (parts.size > 2 && parts.last().length == 2 && parts[parts.size - 2] in SECOND_LEVEL) 3 else 2
+    return if (parts.size <= n) host else parts.takeLast(n).joinToString(".")
 }

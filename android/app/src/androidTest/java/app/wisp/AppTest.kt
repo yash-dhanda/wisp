@@ -22,6 +22,7 @@ import android.view.accessibility.AccessibilityWindowInfo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
+import java.security.MessageDigest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -203,7 +204,7 @@ class AppTest {
     }
 
     @After fun end() {
-        main { hub.sharing.close(); hub.sharing.dismiss(); hub.cancelOffer(); hub.scripts.list().forEach { hub.deleteScript(it.id) }; hub.profiles.names().forEach { hub.delete(it) }; activity.finish() }
+        main { hub.setDns(null); hub.sharing.close(); hub.sharing.dismiss(); hub.cancelOffer(); hub.scripts.list().forEach { hub.deleteScript(it.id) }; hub.state.value.bookmarks.forEach { hub.removeBookmark(it.url) }; hub.profiles.names().forEach { hub.delete(it) }; activity.finish() }
         SystemClock.sleep(2_300) // WebView lets go of the deleted profiles' data
         stage.close()
     }
@@ -372,6 +373,15 @@ class AppTest {
         fresh("web", stage.far("/page-web"), stage.proxy(ProxyKind.Http))
         waitFor("web's page through its proxy", 30) { stage.saw("/page-web", "http").isNotEmpty() }
         assertEquals("no page can ask for the phone's own address by WebRTC, in any frame", emptyList<String>(), probe("rtc", stage::far))
+        // Its frames would go on asking for minutes, into the last check below.
+        main { hub.go(stage.far("/page-web")) }
+        waitFor("web's page again") { stage.saw("/page-web", "http").size == 2 }
+
+        // A page that asks for name lookups gets none: they would ask the phone's DNS, not the proxy.
+        val refused = Wall.refused()
+        main { hub.go(stage.far("/hints")) }
+        waitFor("the page with hints") { stage.saw("/hints", "http").isNotEmpty() }
+        waitFor("its lookups to be refused") { Wall.refused() >= refused + 6 }
 
         // A profile without a proxy still goes out by itself meanwhile.
         fresh("plain")
@@ -468,6 +478,11 @@ class AppTest {
             waitFor("the proxy to pass its test", 60) { state.proxyHealth["s-${kind.label}"] == true }
         }
         shot("40-secure-page")
+        // With the last proxy gone WebView goes out by itself, and must be able to look names up again.
+        main { hub.delete("s-socks5"); hub.delete("s-http") }
+        waitFor("wisp's helper to be out of the way") { !state.counting }
+        fresh("bare", "https://${Stage.REAL}/")
+        waitFor("a secure page without any proxy", 40) { state.titles["bare"] == "Example Domain" }
     }
 
     @Test fun f_aUserscriptIsInstalledAndRuns() {
@@ -522,6 +537,144 @@ class AppTest {
             waitFor("lamp again") { stage.saw("/page-lamp").size == 2 && "lamp" !in state.loading }
             assertEquals("dark phone, new page", "true", told("lamp"))
         } finally { phone(false); SystemClock.sleep(1_000) }
+    }
+
+    /** The app's own file stands in for a newer one: Android's installer opens for it as for a real update. */
+    @Test fun j_theUpdateButtonOpensTheInstaller() {
+        val apk = File(app.packageCodePath).readBytes()
+        fun offer(sha: String) {
+            stage.update = """{"android":{"version":"99.0","file":"wisp-android.apk","sha256":"$sha"}}""" to apk
+            main { hub.updateSite = "http://${stage.address}:${stage.port}"; hub.setUpdateChecks(false); hub.setUpdateChecks(true) }
+            waitFor("the offer") { shows("Update available: 99.0") }
+        }
+        ui.executeShellCommand("appops set ${app.packageName} REQUEST_INSTALL_PACKAGES allow").close()
+        waitFor("wisp to be allowed to install apps") { app.packageManager.canRequestPackageInstalls() }
+        try {
+            offer("0".repeat(64)); tap("Update")
+            waitFor("a file with the wrong checksum to be refused", 60) { state.message?.contains("did not match its checksum") == true }
+            offer(MessageDigest.getInstance("SHA-256").digest(apk).joinToString("") { "%02x".format(it) }); tap("Update")
+            waitFor("Android's installer", 60) { nodes(true).any { it.packageName?.contains("packageinstaller") == true && it.label() == "Cancel" } }
+            shot("80-installer")
+            assertFalse("wisp is done downloading", state.updating)
+            tap("Cancel")
+        } finally { main { hub.setUpdateChecks(false); hub.updateSite = UPDATE_SITE } }
+    }
+
+    /** WebView by itself writes cookies down up to 30 seconds late. The file is read here, for that is all that is left of a stopped app. */
+    @Test fun k_aLoginIsOnTheDiskSoonAfterIt() {
+        fun written(what: String) = app.dataDir.walkTopDown().filter { it.isFile && it.name == "Cookies" }.any { String(it.readBytes(), Charsets.ISO_8859_1).contains(what) }
+        fresh("keep", "/in")
+        waitFor("the site to sign it in") { stage.saw("/saw?ck=tmp%3D2&ls=t0k3n").isNotEmpty() }
+        waitFor("the login on the disk", 8) { written("secret1") }
+        // A cookie that a page sets without loading anything is there once wisp leaves the screen.
+        js("keep", "document.cookie='late=afterwards;max-age=9999'")
+        main { activity.moveTaskToBack(true) }
+        waitFor("the late cookie on the disk", 8) { written("afterwards") }
+        app.startActivity(Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        waitFor("wisp to be back") { nodes(true).any { it.label() == "Menu" } }
+    }
+
+    /** What reaches the proxy is what was not stopped: nothing here goes to a real ad server. */
+    @Test fun l_adsAreStoppedUnlessTheUserLetsASiteHaveThem() {
+        waitFor("the big list") { (app as WispApp).rules.more != null }
+        fun ads() = synchronized(stage.tunnels) { stage.tunnels.map { it.substringBefore(':') }.filter { it in Stage.ADS }.toSet() }
+        fresh("ads", stage.far("/ads"), stage.proxy(ProxyKind.Http))
+        waitFor("the page with ads", 30) { stage.saw("/ads").isNotEmpty() && "ads" !in state.loading && state.stopped == 2 }
+        assertEquals("nothing was fetched", emptySet<String>(), ads())
+        tap("Menu"); waitFor("the count") { shows("2 stopped on this page") }; shot("90-ads-menu")
+        tap("Block ads and trackers")
+        waitFor("the ads to be asked for") { ads() == Stage.ADS.toSet() }
+        waitFor("the menu to say so") { shows("Off on this site") }
+        assertEquals(setOf(Stage.FAR), main { hub.profiles.adsOn("ads") })
+        main { hub.sleep("ads"); hub.open("ads") }
+        waitFor("the choice to be remembered") { "ads" !in state.loading && !state.adsBlocked }
+        val n = stage.saw("/ads").size
+        main { hub.setAdsBlocked("ads", true) }
+        waitFor("the page without them again") { stage.saw("/ads").size > n && state.stopped == 2 }
+        ins.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+    }
+
+    @Test fun m_namesAreLookedUpAtTheChosenService() {
+        val online = runCatching { Http.send(Route.Direct, "GET", "https://${Stage.REAL}/").use { it.status } }.getOrNull() == 200 && DNS_SERVICES.first().third.let { Doh(it).check() } == null
+        org.junit.Assume.assumeTrue("this device cannot reach ${Stage.REAL} and the DNS service", online)
+        fresh("names")
+        waitFor("its page") { stage.saw("/page-names").isNotEmpty() }
+        menu("Settings"); tap("DNS: The phone's own")
+        waitFor("the choices") { shows("Cloudflare") }
+        tap("Your own"); type(0, "dns.wisp-app-test.invalid"); tap("Save")
+        waitFor("a service that does not work to be refused", 30) { shows("did not answer") }
+        assertNull(state.dns)
+        shot("91-dns")
+        tap("Cloudflare"); tap("Save")
+        waitFor("it to be saved", 30) { state.dns == DNS_SERVICES.first().third && state.counting }
+        main { hub.go("https://${Stage.REAL}/") }
+        waitFor("a page found that way", 40) { state.titles["names"] == "Example Domain" }
+        assertTrue("it went through wisp's helper", main { hub.sitesOf("names") }.any { it.first == Stage.REAL })
+        // Of a secure site wisp says it; for one without https the helper's answer is the page.
+        main { hub.go("https://nobody.${Stage.FAR}/") }
+        waitFor("a site that does not exist to be named", 30) { state.message == "nobody.${Stage.FAR}: Could not look up the site." }
+        main { hub.go("http://nobody.${Stage.FAR}/") }
+        waitFor("the same as a page", 30) { shows("wisp: Could not look up the site.") }
+        // The phone's own network is still in reach, by number.
+        main { hub.go(stage.near("/page-near")) }
+        waitFor("a page on the own network") { stage.saw("/page-near", "direct").isNotEmpty() }
+        main { assertNull(hub.setDns(null)) }
+        waitFor("the helper to be gone") { !state.counting }
+        main { hub.go("https://${Stage.REAL}/?again") }
+        waitFor("a page found by the phone", 40) { state.titles["names"] == "Example Domain" && state.sites["names"]?.endsWith("?again") == true }
+    }
+
+    @Test fun n_aSiteMayAskForANameAndPassword() {
+        fresh("member", "/members")
+        waitFor("the question") { shows("Sign in to ${stage.address}") && shows("not secure") }
+        type(0, Stage.USER); type(1, "wrong"); shot("92-site-login")
+        tap(labels().first { it.equals("Sign in", true) })
+        waitFor("it to ask again") { stage.saw("/members").size == 2 && boxes().size == 2 && boxes().none { it.text?.toString() == Stage.USER } }
+        type(0, Stage.USER); type(1, Stage.PASS)
+        tap(labels().first { it.equals("Sign in", true) })
+        waitFor("the page behind it") { state.titles["member"] == "Members" }
+        // A picture from another site must not be able to ask in this site's name.
+        fresh("other", "/page-other")
+        waitFor("its page") { stage.saw("/page-other").isNotEmpty() && "other" !in state.loading }
+        val n = stage.saw("/members").size
+        js("other", "new Image().src='http://127.0.0.1:${stage.port}/members-pic';1")
+        SystemClock.sleep(2_000)
+        assertTrue("nothing asks", boxes().isEmpty() && !shows("Sign in to"))
+        assertTrue(stage.saw("/members").size <= n + 1)
+    }
+
+    @Test fun o_bookmarksAndHistoryHaveAScreen() {
+        fresh("lib", "/page-one")
+        waitFor("page one") { state.history.size == 1 && "lib" !in state.loading }
+        main { hub.toggleBookmark(); hub.go(stage.near("/page-two")) }
+        waitFor("page two") { state.history.size == 2 && "lib" !in state.loading }
+        menu("Bookmarks and history")
+        waitFor("the bookmark") { shows("Page -one") && !shows("Page -two") }
+        shot("93-bookmarks")
+        tap("History of lib")
+        waitFor("both pages") { nodes(true).map { it.label() }.let { "Page -one" in it && "Page -two" in it } }
+        type(0, "two"); waitFor("the search") { nodes(true).none { it.label() == "Page -one" } }
+        type(0, ""); shot("94-history")
+        tap("Page -one")
+        waitFor("page one again") { stage.saw("/page-one").size == 2 }
+        menu("Bookmarks and history"); tap("History of lib"); tap("Clear this history"); tap("Clear")
+        waitFor("it to be empty") { state.history.isEmpty() && shows("No pages yet.") }
+        tap("Bookmarks"); tap("Remove bookmark")
+        waitFor("no bookmark") { state.bookmarks.isEmpty() }
+        tap("Close")
+    }
+
+    /** These two hand over to Android: its own screen has to come up. */
+    @Test fun p_printingAndTheDefaultBrowserAreAndroidsOwnScreens() {
+        fun wait(what: String, pkg: String) = waitFor(what, 40) { ui.windows.any { it.root?.packageName?.contains(pkg) == true } }
+        fresh("paper"); waitFor("its page") { stage.saw("/page-paper").isNotEmpty() && "paper" !in state.loading }
+        menu("Print or save as PDF"); wait("the print screen", "printspooler"); SystemClock.sleep(1_500); shot("95-print")
+        ui.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
+        waitFor("wisp to be back") { nodes(true).any { it.label() == "Menu" } }
+        menu("Settings"); shot("96-settings"); tap("Make wisp the default browser")
+        if (Build.VERSION.SDK_INT >= 29) { wait("Android's question", "permissioncontroller"); shot("97-default-browser"); tap("Cancel") } // Android's question does not close on Back
+        else ui.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
+        waitFor("wisp to be back again") { nodes(true).any { it.label() == "Menu" } }
     }
 
     /** Pictures of the remaining screens, to look at. */

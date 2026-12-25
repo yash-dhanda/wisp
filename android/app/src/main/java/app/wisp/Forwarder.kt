@@ -18,10 +18,12 @@ class UpstreamFailure(message: String) : IOException(message)
 
 /** Dialing a profile's own upstream proxy: HTTP CONNECT (RFC 7231) or SOCKS5 (RFC 1928, login RFC 1929). */
 object Upstream {
-    fun tcp(host: String, port: Int, timeoutMs: Int): Socket {
+    fun tcp(host: String, port: Int, timeoutMs: Int): Socket = tcp(InetSocketAddress(host, port), timeoutMs)
+
+    fun tcp(at: InetSocketAddress, timeoutMs: Int): Socket {
         val s = Socket()
         try {
-            s.connect(InetSocketAddress(host, port), timeoutMs)
+            s.connect(at, timeoutMs)
             s.tcpNoDelay = true
             return s
         } catch (e: Throwable) { runCatching { s.close() }; throw e }
@@ -159,6 +161,10 @@ class Forwarder(
     val token: String = newToken(),
     /** Bytes that passed for `profile` to or from `host`: called for every chunk, from many threads. */
     private val count: (profile: String, host: String, bytes: Long) -> Unit = { _, _, _ -> },
+    /** The addresses of a site for a profile that goes straight out. Through a proxy, the proxy looks it up. */
+    private val lookup: (host: String) -> List<InetAddress> = { InetAddress.getAllByName(it).toList() },
+    /** Why a connection straight out to `host` failed. */
+    private val failed: (profile: String, host: String, text: String) -> Unit = { _, _, _ -> },
 ) {
     companion object {
         private const val SETUP_MS = 15_000
@@ -273,19 +279,29 @@ class Forwarder(
         try {
             when (route) {
                 is Route.Via -> Upstream.open(route.spec, host, port, SETUP_MS)
-                else -> Upstream.tcp(host, port, SETUP_MS)
+                else -> direct(host, port)
             }
-        } catch (e: IOException) { fail(profile, e, cout, route is Route.Via); null }
+        } catch (e: IOException) { fail(profile, e, cout, if (route is Route.Via) null else host); null }
 
-    private fun fail(profile: String, e: IOException, cout: OutputStream, viaProxy: Boolean = true) {
+    /** Straight out. Each address of the site gets a try, for on many networks one kind of them (IPv4 or IPv6) leads nowhere. */
+    private fun direct(host: String, port: Int): Socket {
+        val at = lookup(host).take(4)
+        var last: IOException = UnknownHostException(host)
+        for (a in at) try { return Upstream.tcp(InetSocketAddress(a, port), SETUP_MS / at.size) } catch (e: IOException) { last = e }
+        throw last
+    }
+
+    /** `site`: the site that a connection straight out was for, or null when it was the proxy that failed. */
+    private fun fail(profile: String, e: IOException, cout: OutputStream, site: String? = null) {
+        val viaProxy = site == null
         val text = when (e) {
-            is UpstreamFailure -> e.message.orEmpty()
+            is UpstreamFailure, is DnsFailure -> e.message.orEmpty()
             is SocketTimeoutException -> "No answer within ${SETUP_MS / 1000} seconds."
             is UnknownHostException -> if (viaProxy) "Could not look up the proxy's host name." else "Could not look up the site."
             is ConnectException -> if (viaProxy) "The proxy refused the connection. Check its host and port." else "The site refused the connection."
             else -> "The connection failed."
         }
-        if (viaProxy) report(profile, text)
+        if (site == null) report(profile, text) else failed(profile, site, text)
         runCatching { send(cout, 502, "Bad Gateway", "wisp: $text") }
     }
 

@@ -50,6 +50,8 @@ new Image().src='/tried?'+encodeURIComponent(said);
 
         /** No name server knows it: a page there can only load if the proxy, not the phone, looks it up. */
         const val FAR = "wisp-app-test.invalid"
+        /** One host of the short list and one of the big one. */
+        val ADS = listOf("ad.doubleclick.net", "www.googletagmanager.com")
         const val USER = "alice"
         const val PASS = "s3cret"
         /** The one real site the proxies pass on to, to see a secure page through them. */
@@ -61,6 +63,8 @@ new Image().src='/tried?'+encodeURIComponent(said);
     val tunnels: MutableList<String> = Collections.synchronizedList(ArrayList())
     val strangers: MutableList<String> = Collections.synchronizedList(ArrayList())
     val shares = ConcurrentHashMap<String, ByteArray>()
+    /** The app update on offer: what releases.json says of it, and the file. */
+    var update: Pair<String, ByteArray>? = null
     private val tokens = ConcurrentHashMap<String, String>()
 
     /** The phone's own address on its network. Not 127.0.0.1: WebView and wisp treat that one differently. */
@@ -112,6 +116,15 @@ new Image().src='/tried?'+encodeURIComponent(said);
             path.startsWith("/page") -> reply(out, "200 OK", "text/html", page("Page ${path.removePrefix("/page")}"))
             path.startsWith("/long") -> reply(out, "200 OK", "text/html", page("Long", (1..120).joinToString("") { "<p>Line $it of a long page</p>" }))
             path.startsWith("/probe") -> reply(out, "200 OK", "text/html", Probe.page(if (path.startsWith("/probe-rtc")) Probe.RTC else Probe.LOOK, "/never", "new Image().src='/said?'+encodeURIComponent(t)+'&'+location.pathname").toByteArray())
+            // Asks for name lookups in both ways a page has: a tag, and a header.
+            path.startsWith("/hints") -> reply(
+                out, "200 OK", "text/html", page("Hints", (1..5).joinToString("") { "<link rel=dns-prefetch href='//tag$it-${path.hashCode()}.$FAR'>" }),
+                "Link: <http://head-${path.hashCode()}.$FAR>; rel=dns-prefetch\r\nX-DNS-Prefetch-Control: on\r\n",
+            )
+            path.startsWith("/ads") -> reply(out, "200 OK", "text/html", page("Ads", ADS.joinToString("") { "<img src='http://$it/x.gif'>" }))
+            path.startsWith("/members") ->
+                if (parseBasic(head.header("Authorization")) == USER to PASS) reply(out, "200 OK", "text/html", page("Members"))
+                else reply(out, "401 Unauthorized", "text/html", page("Not signed in"), "WWW-Authenticate: Basic realm=\"members\"\r\n")
             path.startsWith("/udp") -> reply(out, "200 OK", "text/html", udpPage("$address:${ear?.localPort ?: 9}").toByteArray())
             path.startsWith("/leak.m3u8") -> reply(out, "200 OK", "application/x-mpegURL", "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\nleak-part.ts\n#EXT-X-ENDLIST\n".toByteArray())
             path.startsWith("/never") -> Thread.sleep(3_000)
@@ -122,6 +135,8 @@ new Image().src='/tried?'+encodeURIComponent(said);
                 ("// ==UserScript==\n// @name Wisp test script\n// @version 1.0\n// @description Tells the test that it ran\n// @match *://*/page*\n// @run-at document-start\n// @grant GM_setValue\n// @grant GM_getValue\n// ==/UserScript==\n" +
                     "GM_setValue('n',(GM_getValue('n')||0)+1);new Image().src='/script?n='+GM_getValue('n');").toByteArray(),
             )
+            path == "/releases.json" -> json("200 OK", update?.first ?: "{}")
+            path == "/downloads/wisp-android.apk" -> reply(out, "200 OK", "application/vnd.android.package-archive", update?.second ?: ByteArray(0))
             path == "/api/share" && method == "POST" -> {
                 fun id(n: Int) = Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(n).also { SecureRandom().nextBytes(it) })
                 val (key, token) = id(16) to id(16)
