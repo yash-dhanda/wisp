@@ -55,6 +55,8 @@ interface PageEvents {
     fun onShareLink(profile: String, url: String)
     fun onFileChooser(profile: String, callback: ValueCallback<Array<Uri>>, params: WebChromeClient.FileChooserParams): Boolean
     fun onPermission(profile: String, request: PermissionRequest)
+    /** The page that asked is gone: nobody waits for the answer any more. */
+    fun onPermissionGone(profile: String)
     fun onFullscreen(profile: String, view: View?, callback: WebChromeClient.CustomViewCallback?)
     fun onDownload(profile: String, url: String, userAgent: String, contentDisposition: String, mimeType: String)
     /**
@@ -363,6 +365,7 @@ object Engine {
             override fun onProgressChanged(v: WebView, percent: Int) = guarded("onProgress") { events.onProgress(profile, percent) }
             override fun onReceivedTitle(v: WebView, title: String?) = guarded("onTitle") { events.onTitle(profile, title.orEmpty()) }
             override fun onPermissionRequest(request: PermissionRequest) = events.onPermission(profile, request)
+            override fun onPermissionRequestCanceled(request: PermissionRequest) = events.onPermissionGone(profile)
             override fun onShowCustomView(v: View, cb: CustomViewCallback) = events.onFullscreen(profile, v, cb)
             override fun onHideCustomView() = events.onFullscreen(profile, null, null)
         }

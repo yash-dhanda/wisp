@@ -19,13 +19,15 @@ import java.net.URI
  *  - UDP sockets (see cpp/wall.c). WebRTC then makes no connection at all, not over TCP either: it cannot even list the phone's
  *    networks without one. That holds for every profile, so none can make video calls.
  *  - WebView's own name lookups (see cpp/wall.c). A page can ask for one, and WebView then asks the phone's DNS, not the proxy.
- *    They are only off while WebView goes through wisp's helper on 127.0.0.1 and so needs none: see [allowLookups].
+ *    It needs none, as it goes through wisp's helper on 127.0.0.1 from then on: see Hub.strict.
  *  - The web requests Android itself makes for an app. Its video player, which some WebViews hand an .m3u8 to, asks the default
  *    ProxySelector and not WebView's proxy setting. wisp's own requests all name their way and do not ask it.
- * It goes up before the first profile with a proxy loads anything. The UDP part cannot come down until wisp starts again.
+ * It goes up before the first profile with a proxy loads anything, and stays until wisp starts again.
  */
 object Wall {
-    private var up = false
+    /** A profile with a proxy was awake in this run, or may have been. */
+    var up = false
+        private set
     private var found = false
 
     /** Null when it stands, else why not: a profile with a proxy must then load nothing. Main thread, once WebView is loaded. */
@@ -34,9 +36,6 @@ object Wall {
         shutLookups(true)
         return null
     }
-
-    /** WebView is about to go out by itself again, no profile having a proxy any more: it needs to look names up. */
-    fun allowLookups() { if (up) shutLookups(false) }
 
     /** How many of WebView's name lookups were refused in this run. */
     internal fun refused(): Int = if (up) refusedLookups() else 0

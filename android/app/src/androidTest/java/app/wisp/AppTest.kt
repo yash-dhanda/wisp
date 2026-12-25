@@ -8,9 +8,12 @@ import android.content.ContentUris
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
+import android.graphics.Rect
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.ParcelFileDescriptor
+import android.os.Process
 import android.os.SystemClock
 import android.provider.MediaStore
 import android.system.OsConstants
@@ -19,9 +22,12 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import android.webkit.PermissionRequest
+import androidx.core.view.WindowCompat
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
+import java.net.InetAddress
 import java.security.MessageDigest
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -76,8 +82,9 @@ class AppTest {
     /** What is on the screen, the top window first. UiAutomation answers from a copy that misses changes, so that is thrown away first. */
     private fun nodes(topOnly: Boolean = false, web: Boolean = true): List<AccessibilityNodeInfo> {
         if (Build.VERSION.SDK_INT >= 34) ui.clearCache() else ui.serviceInfo = ui.serviceInfo
-        val windows = ui.windows.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }.sortedByDescending { it.layer }
-        return (if (topOnly) windows.take(1) else windows).flatMap { inside(it.root, web) }
+        // Android 12 goes on listing its print window, empty, after that has closed.
+        val windows = ui.windows.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }.sortedByDescending { it.layer }.mapNotNull { it.root }
+        return (if (topOnly) windows.take(1) else windows).flatMap { inside(it, web) }
     }
     /** wisp's own text boxes in the window on top. A page may have some too. */
     private fun boxes() = nodes(true, web = false).filter { it.isEditable }
@@ -176,10 +183,15 @@ class AppTest {
         return got!!
     }
 
+    /** How many names this app asked Android for since then, by Android's own log. */
+    private fun askedAndroid(since: Long): Int =
+        ParcelFileDescriptor.AutoCloseInputStream(ui.executeShellCommand("logcat -d -s resolv -T ${since / 1000}.${"%03d".format(since % 1000)}")).bufferedReader()
+            .useLines { lines -> lines.count { "Handler::run: " in it && " ${Process.myUid()} " in it } }
+
     private fun drag(from: Float, to: Float) {
-        val dm = app.resources.displayMetrics
-        val x = dm.widthPixels / 2f; val down = SystemClock.uptimeMillis(); val steps = 30
-        fun send(action: Int, y: Float) = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x, y * dm.heightPixels, 0).let { it.source = InputDevice.SOURCE_TOUCHSCREEN; ui.injectInputEvent(it, true); it.recycle() }
+        val page = main { hub.pageOf(state.active!!)!!.let { v -> IntArray(2).also(v::getLocationOnScreen).let { (x, y) -> Rect(x, y, x + v.width, y + v.height) } } }
+        val x = page.exactCenterX(); val down = SystemClock.uptimeMillis(); val steps = 30
+        fun send(action: Int, y: Float) = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x, page.top + y * page.height(), 0).let { it.source = InputDevice.SOURCE_TOUCHSCREEN; ui.injectInputEvent(it, true); it.recycle() }
         send(MotionEvent.ACTION_DOWN, from)
         for (i in 1..steps) { SystemClock.sleep(14); send(MotionEvent.ACTION_MOVE, from + (to - from) * i / steps) }
         SystemClock.sleep(60)
@@ -260,6 +272,46 @@ class AppTest {
         main { hub.setLook("work", Look(ua = "chrome")) }
         waitFor("work as Chrome") { state.active == "work" && "work" !in state.loading }
         assertFalse("a page is not told it is in an app", js("work", "navigator.userAgent+navigator.userAgentData?.brands.map(b=>b.brand)").let { "wv" in it || "WebView" in it || "Version/" in it })
+    }
+
+    /** 127.0.0.1 counts as a secure page, which a page must be to ask for the microphone. */
+    @Test fun a_questionGoesWithThePageThatAskedIt() {
+        assertFalse("this runs before any test with a proxy: from then on a page on 127.0.0.1 gets no way through wisp's helper", Wall.up)
+        fresh("asker", "http://127.0.0.1:${stage.port}/mic")
+        val asks = "127.0.0.1 wants your microphone"
+        waitFor("the question") { shows(asks) }
+        shot("98-permission")
+        main { hub.go(stage.near("/page-next")) }
+        waitFor("it to go with its page") { stage.saw("/page-next").isNotEmpty() && !shows(asks) }
+        main { hub.go("http://127.0.0.1:${stage.port}/mic?2") }
+        waitFor("the question again") { shows(asks) }
+        fresh("other")
+        waitFor("it not to lie over another profile") { !shows(asks) }
+        // Closed with the back key, the page is told no.
+        main { hub.open("asker"); hub.go("http://127.0.0.1:${stage.port}/mic?3") }
+        waitFor("the question once more") { shows(asks) }
+        ins.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+        waitFor("the page to be told no") { stage.saw("/mic-said?NotAllowedError").isNotEmpty() }
+        // WebView may tell late that a page has started, after that page has asked: its question stays. An old one goes.
+        var told = 0
+        val quick = object : PermissionRequest() {
+            override fun getOrigin(): Uri = Uri.parse("https://quick.invalid")
+            override fun getResources() = arrayOf(RESOURCE_AUDIO_CAPTURE)
+            override fun grant(resources: Array<out String>?) {}
+            override fun deny() { told++ }
+        }
+        main { hub.onPermission("asker", quick); hub.onLoading("asker", true) }
+        waitFor("the quick question to stay") { shows("quick.invalid wants your microphone") }
+        SystemClock.sleep(1_600)
+        assertEquals("nobody has answered it", 0, told)
+        main { hub.onLoading("asker", true); hub.onLoading("asker", false) }
+        waitFor("the old question to go") { told == 1 && !shows("quick.invalid") }
+        // The MENU key opens nothing.
+        tap("Profiles"); tap("Find or create profile")
+        ins.sendKeyDownUpSync(KeyEvent.KEYCODE_MENU); SystemClock.sleep(500)
+        assertEquals("one window of wisp", 1, ui.windows.count { it.type == AccessibilityWindowInfo.TYPE_APPLICATION })
+        // The CALL key stopped the app on Android 12. Elsewhere it opens the dialler.
+        if (Build.VERSION.SDK_INT in 31..32) { ins.sendKeyDownUpSync(KeyEvent.KEYCODE_CALL); SystemClock.sleep(500) }
     }
 
     @Test fun b_aWholeProfileIsSharedOnceAndOnlyOnce() {
@@ -360,7 +412,7 @@ class AppTest {
         val dead = stage.proxy(ProxyKind.Socks5).copy(port = 9)
         // Typed in by hand, the whole line pasted into the host box.
         type(0, "sox")
-        tap("Proxy")
+        tap("Proxy"); waitFor("the proxy window") { boxes().size >= 2 }
         type(0, "socks5://${Stage.USER}:${Stage.PASS}@${stage.address}:${stage.proxy(ProxyKind.Socks5).port}")
         shot("30-proxy")
         tap("Save")
@@ -378,10 +430,22 @@ class AppTest {
         waitFor("web's page again") { stage.saw("/page-web", "http").size == 2 }
 
         // A page that asks for name lookups gets none: they would ask the phone's DNS, not the proxy.
-        val refused = Wall.refused()
-        main { hub.go(stage.far("/hints")) }
-        waitFor("the page with hints") { stage.saw("/hints", "http").isNotEmpty() }
-        waitFor("its lookups to be refused") { Wall.refused() >= refused + 6 }
+        // Now and then WebView gives a page view no lookups at all, for as long as that lives. So there are three tries, each with a
+        // new profile. But a try with only some of them refused is a leak, and so is one where Android was asked for a name after all.
+        for (n in 1..3) {
+            fresh("hints$n", stage.far("/page-hints$n"), stage.proxy(ProxyKind.Http))
+            waitFor("wisp's own test of its proxy, for which this process looks a name up", 60) { state.proxyHealth["hints$n"] != null }
+            val refused = Wall.refused(); val since = System.currentTimeMillis()
+            main { hub.go(stage.far("/hints?$n")) }
+            waitFor("the page with hints") { stage.saw("/hints", "http").size == n }
+            val all = runCatching { waitFor("its lookups to be refused") { Wall.refused() >= refused + 6 } }.isSuccess
+            if (all) break
+            assertEquals("lookups refused of 6, or none at all, in try $n", 0, Wall.refused() - refused)
+            runCatching { InetAddress.getByName("control-$since.${Stage.FAR}") } // shows that Android's log has them
+            waitFor("Android's log to have the control") { askedAndroid(since) > 0 }
+            assertEquals("names asked of Android in try $n, the control among them", 1, askedAndroid(since))
+            assertTrue("in three tries the page asked for no name", n < 3)
+        }
 
         // A profile without a proxy still goes out by itself meanwhile.
         fresh("plain")
@@ -478,11 +542,12 @@ class AppTest {
             waitFor("the proxy to pass its test", 60) { state.proxyHealth["s-${kind.label}"] == true }
         }
         shot("40-secure-page")
-        // With the last proxy gone WebView goes out by itself, and must be able to look names up again.
+        // With the last proxy gone pages still go through wisp's helper, until wisp starts again: see r.
         main { hub.delete("s-socks5"); hub.delete("s-http") }
-        waitFor("wisp's helper to be out of the way") { !state.counting }
         fresh("bare", "https://${Stage.REAL}/")
         waitFor("a secure page without any proxy", 40) { state.titles["bare"] == "Example Domain" }
+        assertTrue("wisp says that it counts", state.counting)
+        assertTrue("and does", main { hub.sitesOf("bare") }.any { it.first == Stage.REAL })
     }
 
     @Test fun f_aUserscriptIsInstalledAndRuns() {
@@ -524,14 +589,18 @@ class AppTest {
 
     /** A site asks "light or dark?": the answer is the phone's own setting, also when it changes while a page is open. */
     @Test fun i_pagesAreToldThePhonesLightOrDark() {
+        org.junit.Assume.assumeTrue("Android 10 lets only root switch the phone to dark", Build.VERSION.SDK_INT > 29)
         fun phone(dark: Boolean) = ui.executeShellCommand("cmd uimode night " + if (dark) "yes" else "no").close()
         fun told(name: String) = js(name, "matchMedia('(prefers-color-scheme: dark)').matches")
+        fun darkClock() = main { WindowCompat.getInsetsController(activity.window, activity.window.decorView).isAppearanceLightStatusBars }
         try {
             phone(false); SystemClock.sleep(1_500)
             fresh("lamp"); waitFor("lamp's page") { stage.saw("/page-lamp").isNotEmpty() && "lamp" !in state.loading }
             assertEquals("light phone", "false", told("lamp"))
+            assertTrue("a dark clock on a light bar", darkClock())
             phone(true)
             waitFor("the open page to turn dark") { told("lamp") == "true" }
+            waitFor("the clock in the bar to turn light") { !darkClock() }
             SystemClock.sleep(800); tap("Menu"); shot("71-dark-menu"); ins.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
             main { hub.sleep("lamp"); hub.open("lamp") }
             waitFor("lamp again") { stage.saw("/page-lamp").size == 2 && "lamp" !in state.loading }
@@ -613,13 +682,16 @@ class AppTest {
         // Of a secure site wisp says it; for one without https the helper's answer is the page.
         main { hub.go("https://nobody.${Stage.FAR}/") }
         waitFor("a site that does not exist to be named", 30) { state.message == "nobody.${Stage.FAR}: Could not look up the site." }
+        SystemClock.sleep(2_000)
+        assertEquals("it stays until the next page", "nobody.${Stage.FAR}: Could not look up the site.", state.message)
         main { hub.go("http://nobody.${Stage.FAR}/") }
-        waitFor("the same as a page", 30) { shows("wisp: Could not look up the site.") }
+        waitFor("the same as a page", 30) { "wisp: Could not look up the site." in js("names", "document.body.innerText") }
+        waitFor("the message about the page before it to go") { state.message == null }
         // The phone's own network is still in reach, by number.
         main { hub.go(stage.near("/page-near")) }
         waitFor("a page on the own network") { stage.saw("/page-near", "direct").isNotEmpty() }
         main { assertNull(hub.setDns(null)) }
-        waitFor("the helper to be gone") { !state.counting }
+        waitFor("the helper to be gone, unless a profile with a proxy was awake in this run") { state.counting == Wall.up }
         main { hub.go("https://${Stage.REAL}/?again") }
         waitFor("a page found by the phone", 40) { state.titles["names"] == "Example Domain" && state.sites["names"]?.endsWith("?again") == true }
     }
@@ -641,6 +713,19 @@ class AppTest {
         SystemClock.sleep(2_000)
         assertTrue("nothing asks", boxes().isEmpty() && !shows("Sign in to"))
         assertTrue(stage.saw("/members").size <= n + 1)
+    }
+
+    /** WebView goes on asking for a page's pictures for a moment after the page is gone, also when its profile was the last one with a proxy. */
+    @Test fun r_aDeletedProfilesPageNeverGoesDirect() {
+        for (n in 1..12) {
+            fresh("gone$n", stage.far("/many-$n"), stage.proxy(if (n % 2 == 0) ProxyKind.Http else ProxyKind.Socks5))
+            waitFor("page $n", 30) { stage.saw("/many-$n").isNotEmpty() }
+            SystemClock.sleep(n * 6L)
+            main { hub.delete("gone$n") }
+            SystemClock.sleep(500)
+        }
+        assertTrue("some pictures came through the proxies", stage.saw("/pic").any { it.via != "direct" })
+        assertEquals("requests around the proxies", emptyList<Any>(), stage.saw("/", "direct"))
     }
 
     @Test fun o_bookmarksAndHistoryHaveAScreen() {
@@ -686,7 +771,8 @@ class AppTest {
         hold("mail"); tap("Identity"); shot("63-identity"); ins.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
         hold("mail"); tap("Clear data"); shot("64-clear"); tap("Keep")
         hold("mail"); tap("Rename"); shot("65-rename"); tap("Cancel")
-        tap("Import"); type(0, "https://browser.yashnas.xyz/p/#broken"); tap("Open link")
+        tap("Import"); waitFor("the import window") { labels().contains("Import a profile") } // or the text lands in the search box behind it
+        type(0, "https://browser.yashnas.xyz/p/#broken"); tap("Open link")
         waitFor("a broken link to be refused") { shows("not a whole wisp share link") }
         shot("66-import"); ins.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
         tap("Back to the page")
