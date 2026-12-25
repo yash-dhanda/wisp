@@ -116,7 +116,7 @@ data class HubState(
     val dataTotal: Map<String, Long> = emptyMap(),
     val dataSessionAll: Long = 0,
     val dataAll: Long = 0,
-    /** Whether traffic goes through the helper now, so it is counted: some profile has a proxy, or counting is on for all. */
+    /** Whether traffic goes through the helper now, so it is counted: some profile has or had a proxy in this run, counting is on for all, or wisp looks names up. */
     val counting: Boolean = false,
     val countAll: Boolean = false,
     /** The page on screen: its site shows no ads, and how many requests for ads and trackers were stopped. */
@@ -988,7 +988,13 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
         if (was != up) publish()
     }
 
-    private fun wantOverride() = needsOverride(proxies.values) || locked.isNotEmpty() || countAll() || doh != null
+    /**
+     * Whether WebView may reach nothing but wisp's helper. Also when the last proxy is gone again: WebView goes on with the requests
+     * of a destroyed page for a moment, and without the helper those would go out directly. The helper refuses a deleted profile's.
+     */
+    private fun strict() = needsOverride(proxies.values) || locked.isNotEmpty() || Wall.up
+
+    private fun wantOverride() = strict() || countAll() || doh != null
 
     private fun countAll() = profiles.setting("count_all") == 1L
 
@@ -1039,7 +1045,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
     }
 
     /**
-     * Point WebView at the forwarder while any profile has a proxy, or take the override away when none does.
+     * Point WebView at the forwarder while it is needed (see wantOverride), or take the override away.
      * No page loads (see wake) until WebView has confirmed it. `then` runs once it has.
      */
     private fun applyOverride(then: () -> Unit = {}) {
@@ -1064,8 +1070,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
         proxyWait = true
         proxyFailed = false
         main.postDelayed(proxyTimeout, 5000)
-        if (!need) Wall.allowLookups()
-        ProxyNet.install(port, needsOverride(proxies.values) || locked.isNotEmpty(), ContextCompat.getMainExecutor(app)) { err ->
+        ProxyNet.install(port, strict(), ContextCompat.getMainExecutor(app)) { err ->
             if (gen == proxyGen) {
                 main.removeCallbacks(proxyTimeout)
                 proxyWait = false

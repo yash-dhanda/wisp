@@ -267,6 +267,10 @@ Name lookups with a proxy: WebView runs its network code in wisp's process and w
 `dns-prefetch` hint, proxy or not. Before a profile with a proxy opens, `libwall.so` (`cpp/wall.c`) replaces
 `getaddrinfo` in WebView's own library with a function that refuses while the switch is on.
 
+From the moment a profile with a proxy opens until wisp starts again, all profiles go through the helper, also when that
+profile is deleted: WebView goes on asking for a page's pictures for a moment after the page is gone. Pages on the phone
+itself (`127.0.0.1`) do not load in that time.
+
 Battery: awake profiles keep their pages running, so many YouTube-style profiles cost battery.
 Keep few awake, or let the pool sleep them.
 

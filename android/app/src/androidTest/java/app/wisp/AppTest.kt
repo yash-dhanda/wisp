@@ -499,11 +499,12 @@ class AppTest {
             waitFor("the proxy to pass its test", 60) { state.proxyHealth["s-${kind.label}"] == true }
         }
         shot("40-secure-page")
-        // With the last proxy gone WebView goes out by itself, and must be able to look names up again.
+        // With the last proxy gone pages still go through wisp's helper, until wisp starts again: see r.
         main { hub.delete("s-socks5"); hub.delete("s-http") }
-        waitFor("wisp's helper to be out of the way") { !state.counting }
         fresh("bare", "https://${Stage.REAL}/")
         waitFor("a secure page without any proxy", 40) { state.titles["bare"] == "Example Domain" }
+        assertTrue("wisp says that it counts", state.counting)
+        assertTrue("and does", main { hub.sitesOf("bare") }.any { it.first == Stage.REAL })
     }
 
     @Test fun f_aUserscriptIsInstalledAndRuns() {
@@ -647,7 +648,7 @@ class AppTest {
         main { hub.go(stage.near("/page-near")) }
         waitFor("a page on the own network") { stage.saw("/page-near", "direct").isNotEmpty() }
         main { assertNull(hub.setDns(null)) }
-        waitFor("the helper to be gone") { !state.counting }
+        waitFor("the helper to be gone, unless a profile with a proxy was awake in this run") { state.counting == Wall.up }
         main { hub.go("https://${Stage.REAL}/?again") }
         waitFor("a page found by the phone", 40) { state.titles["names"] == "Example Domain" && state.sites["names"]?.endsWith("?again") == true }
     }
@@ -708,6 +709,19 @@ class AppTest {
         assertEquals("one window of wisp", 1, ui.windows.count { it.type == AccessibilityWindowInfo.TYPE_APPLICATION })
         // The CALL key stopped the app on Android 12. Elsewhere it opens the dialler.
         if (Build.VERSION.SDK_INT in 31..32) { ins.sendKeyDownUpSync(KeyEvent.KEYCODE_CALL); SystemClock.sleep(500) }
+    }
+
+    /** WebView goes on asking for a page's pictures for a moment after the page is gone, also when its profile was the last one with a proxy. */
+    @Test fun r_aDeletedProfilesPageNeverGoesDirect() {
+        for (n in 1..12) {
+            fresh("gone$n", stage.far("/many-$n"), stage.proxy(if (n % 2 == 0) ProxyKind.Http else ProxyKind.Socks5))
+            waitFor("page $n", 30) { stage.saw("/many-$n").isNotEmpty() }
+            SystemClock.sleep(n * 6L)
+            main { hub.delete("gone$n") }
+            SystemClock.sleep(500)
+        }
+        assertTrue("some pictures came through the proxies", stage.saw("/pic").any { it.via != "direct" })
+        assertEquals("requests around the proxies", emptyList<Any>(), stage.saw("/", "direct"))
     }
 
     @Test fun o_bookmarksAndHistoryHaveAScreen() {

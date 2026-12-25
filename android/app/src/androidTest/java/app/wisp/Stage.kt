@@ -30,7 +30,7 @@ class Stage {
         val ear: DatagramSocket? by lazy { runCatching { DatagramSocket(0, InetAddress.getByName(own)) }.getOrNull()?.also { s -> thread(isDaemon = true) { val p = DatagramPacket(ByteArray(2048), 2048); while (true) { s.receive(p); heard.incrementAndGet() } } } }
         val heard = AtomicInteger()
         /** Read once, for the same reason: without UDP sockets Android cannot list the phone's networks any more. */
-        private val own: String by lazy { ownAddress() }
+        val own: String by lazy { ownAddress() }
         private fun ownAddress(): String = NetworkInterface.getNetworkInterfaces().toList().flatMap { it.inetAddresses.toList() }
             .firstOrNull { it is Inet4Address && !it.isLoopbackAddress && !it.isLinkLocalAddress }?.hostAddress ?: error("this device is on no network")
 
@@ -121,6 +121,7 @@ new Image().src='/tried?'+encodeURIComponent(said);
                 out, "200 OK", "text/html", page("Hints", (1..5).joinToString("") { "<link rel=dns-prefetch href='//tag$it-${path.hashCode()}.$FAR'>" }),
                 "Link: <http://head-${path.hashCode()}.$FAR>; rel=dns-prefetch\r\nX-DNS-Prefetch-Control: on\r\n",
             )
+            path.startsWith("/many") -> reply(out, "200 OK", "text/html", page("Many", (1..40).joinToString("") { "<img src='http://$address:$port/pic-$it-of$path'>" }))
             path.startsWith("/mic") -> reply(out, "200 OK", "text/html", page("Mic", "<script>navigator.mediaDevices.getUserMedia({audio:true}).catch(e=>new Image().src='/mic-said?'+e.name)</script>"))
             path.startsWith("/ads") -> reply(out, "200 OK", "text/html", page("Ads", ADS.joinToString("") { "<img src='http://$it/x.gif'>" }))
             path.startsWith("/members") ->
