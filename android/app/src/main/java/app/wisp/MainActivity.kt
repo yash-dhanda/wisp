@@ -95,8 +95,12 @@ class MainActivity : ComponentActivity(), HubHost {
     /** The phone turned light or dark: the clock and the battery in the bar need the other colour. The activity itself stays. */
     override fun onConfigurationChanged(newConfig: Configuration) { super.onConfigurationChanged(newConfig); enableEdgeToEdge() }
 
-    /** A phone's MENU key has nothing to open here. On Android 10 it opened an empty window that took every key after it. */
-    override fun dispatchKeyEvent(event: KeyEvent): Boolean = event.keyCode == KeyEvent.KEYCODE_MENU || super.dispatchKeyEvent(event)
+    /**
+     * A phone's MENU key has nothing to open here. On Android 10 it opened an empty window that took every key after it.
+     * The CALL key makes Android 12 stop the app: its own code for that key does what it no longer lets apps do.
+     */
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean =
+        event.keyCode == KeyEvent.KEYCODE_MENU || (event.keyCode == KeyEvent.KEYCODE_CALL && Build.VERSION.SDK_INT in 31..32) || super.dispatchKeyEvent(event)
 
     override fun onStop() { super.onStop(); hub.saveLogins() } // from here on Android may stop wisp at any time
 

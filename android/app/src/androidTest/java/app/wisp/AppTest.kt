@@ -361,7 +361,7 @@ class AppTest {
         val dead = stage.proxy(ProxyKind.Socks5).copy(port = 9)
         // Typed in by hand, the whole line pasted into the host box.
         type(0, "sox")
-        tap("Proxy")
+        tap("Proxy"); waitFor("the proxy window") { boxes().size >= 2 }
         type(0, "socks5://${Stage.USER}:${Stage.PASS}@${stage.address}:${stage.proxy(ProxyKind.Socks5).port}")
         shot("30-proxy")
         tap("Save")
@@ -382,7 +382,8 @@ class AppTest {
         val refused = Wall.refused()
         main { hub.go(stage.far("/hints")) }
         waitFor("the page with hints") { stage.saw("/hints", "http").isNotEmpty() }
-        waitFor("its lookups to be refused") { Wall.refused() >= refused + 6 }
+        try { waitFor("its lookups to be refused") { Wall.refused() >= refused + 6 } }
+        catch (e: AssertionError) { throw AssertionError("${Wall.refused() - refused} of 6 lookups were refused", e) }
 
         // A profile without a proxy still goes out by itself meanwhile.
         fresh("plain")
@@ -525,6 +526,7 @@ class AppTest {
 
     /** A site asks "light or dark?": the answer is the phone's own setting, also when it changes while a page is open. */
     @Test fun i_pagesAreToldThePhonesLightOrDark() {
+        org.junit.Assume.assumeTrue("Android 10 lets only root switch the phone to dark", Build.VERSION.SDK_INT > 29)
         fun phone(dark: Boolean) = ui.executeShellCommand("cmd uimode night " + if (dark) "yes" else "no").close()
         fun told(name: String) = js(name, "matchMedia('(prefers-color-scheme: dark)').matches")
         fun darkClock() = main { WindowCompat.getInsetsController(activity.window, activity.window.decorView).isAppearanceLightStatusBars }
@@ -668,6 +670,8 @@ class AppTest {
         tap("Profiles"); tap("Find or create profile")
         ins.sendKeyDownUpSync(KeyEvent.KEYCODE_MENU); SystemClock.sleep(500)
         assertEquals("one window of wisp", 1, ui.windows.count { it.type == AccessibilityWindowInfo.TYPE_APPLICATION })
+        // The CALL key stopped the app on Android 12. Elsewhere it opens the dialler.
+        if (Build.VERSION.SDK_INT in 31..32) { ins.sendKeyDownUpSync(KeyEvent.KEYCODE_CALL); SystemClock.sleep(500) }
     }
 
     @Test fun o_bookmarksAndHistoryHaveAScreen() {
@@ -713,7 +717,8 @@ class AppTest {
         hold("mail"); tap("Identity"); shot("63-identity"); ins.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
         hold("mail"); tap("Clear data"); shot("64-clear"); tap("Keep")
         hold("mail"); tap("Rename"); shot("65-rename"); tap("Cancel")
-        tap("Import"); type(0, "https://browser.yashnas.xyz/p/#broken"); tap("Open link")
+        tap("Import"); waitFor("the import window") { labels().contains("Import a profile") } // or the text lands in the search box behind it
+        type(0, "https://browser.yashnas.xyz/p/#broken"); tap("Open link")
         waitFor("a broken link to be refused") { shows("not a whole wisp share link") }
         shot("66-import"); ins.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
         tap("Back to the page")
