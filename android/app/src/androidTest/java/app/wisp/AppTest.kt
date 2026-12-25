@@ -617,8 +617,11 @@ class AppTest {
         // Of a secure site wisp says it; for one without https the helper's answer is the page.
         main { hub.go("https://nobody.${Stage.FAR}/") }
         waitFor("a site that does not exist to be named", 30) { state.message == "nobody.${Stage.FAR}: Could not look up the site." }
+        SystemClock.sleep(2_000)
+        assertEquals("it stays until the next page", "nobody.${Stage.FAR}: Could not look up the site.", state.message)
         main { hub.go("http://nobody.${Stage.FAR}/") }
         waitFor("the same as a page", 30) { shows("wisp: Could not look up the site.") }
+        waitFor("the message about the page before it to go") { state.message == null }
         // The phone's own network is still in reach, by number.
         main { hub.go(stage.near("/page-near")) }
         waitFor("a page on the own network") { stage.saw("/page-near", "direct").isNotEmpty() }

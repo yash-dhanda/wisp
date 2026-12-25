@@ -12,6 +12,7 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.HttpAuthHandler
@@ -38,6 +39,7 @@ private const val RETEST_MS = 20_000L // a failed test is tried again this much 
 private const val DATA_MS = 5_000L
 private const val LOGIN_MS = 1_000L // cookies are on the disk this long after a page changed them
 private const val NO_PROXY_HERE = "it uses a proxy, and this phone's Android System WebView cannot. Update it from the Play Store."
+private const val NOTE_MS = 1_500L // after a page that failed, its error page starts within this time
 private const val UPDATE_MS = 12 * 60 * 60 * 1000L
 
 /** The activity's side of things the Hub cannot do alone. */
@@ -198,6 +200,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
     }
     @Volatile private var doh: Doh? = profiles.dns()?.let { Doh(it) } // null: the phone's own DNS
     private val lastFail = ConcurrentHashMap<String, Pair<String, String>>() // per profile without a proxy: the last site that could not be reached, and why
+    private var pageNote: Triple<String, String, Long>? = null // the profile whose page did not load, what wisp said about it, and when
     private val unsaved = LinkedHashSet<String>() // profiles whose cookies may not be on the disk yet (main thread only)
     private val saver = Executors.newSingleThreadExecutor { r -> Thread(r, "wisp-logins").apply { isDaemon = true } }
     private val saveTick: Runnable = Runnable { saveLogins(unsaved.toList()) }
@@ -742,7 +745,10 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
     override fun onLoading(profile: String, loading: Boolean) {
         val l = live[profile]
         l?.loading = loading
-        if (loading) host?.closeQuestions(profile) // the page before this one asked them
+        if (loading) {
+            host?.closeQuestions(profile) // the page before this one asked them
+            forgetNote(profile)
+        }
         // A reload or a step back sends no new title: the end of the load counts as the visit too.
         if (l != null && !loading) { visited(profile, l, l.page.view.title.orEmpty()); loginsChanged(profile) }
         publish()
@@ -864,10 +870,20 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
         if (!isProxied(profile) && !overrideOn) return
         if (!isProxied(profile) && loginAnswered) { // no proxy of the user's: wisp's helper knows what went wrong
             val (site, why) = lastFail.remove(profile) ?: return
-            if (site == live[profile]?.page?.url?.let(::hostOf)) say("$site: $why")
+            if (site == live[profile]?.page?.url?.let(::hostOf)) noteOnPage(profile, "$site: $why")
             return
         }
-        proxyErrorAdvice(description, loginAnswered)?.let { message = "$profile: $it"; publish() }
+        proxyErrorAdvice(description, loginAnswered)?.let { noteOnPage(profile, "$profile: $it") }
+    }
+
+    private fun noteOnPage(profile: String, text: String) { pageNote = Triple(profile, text, SystemClock.uptimeMillis()); say(text) }
+
+    /** The next page of `profile` starts: what was said about the last one is over. Not at once, for WebView starts an error page of its own after a failure. */
+    private fun forgetNote(profile: String?) {
+        val (whose, text, at) = pageNote ?: return
+        if (profile != null && (whose != profile || SystemClock.uptimeMillis() - at < NOTE_MS)) return
+        pageNote = null
+        if (message == text) message = null
     }
 
     /** The saved proxy for a profile, without its password. */
@@ -988,6 +1004,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
         if (url != null && !ProxyNet.supported()) return "This phone's Android System WebView cannot do that. Update it from the Play Store."
         runCatching { profiles.setDns(url) }.onFailure { return "Could not save: ${it.message}" }
         doh = url?.let { Doh(it) }
+        forgetNote(null) // it may have been about the old one
         applyOverride()
         publish()
         return null
