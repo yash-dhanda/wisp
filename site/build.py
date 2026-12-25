@@ -72,7 +72,7 @@ MAC = {"file": "wisp-macos-arm64.zip", "version": "0.3.1", "date": "2026-12-13"}
 STEPS = {
     "windows": """<ol>
             <li>Extract the zip somewhere you will keep it, for example <code>C:\\Apps</code>.</li>
-            <li>Run <code>wisp.exe</code> from the folder it made. Keep the files next to it where they are.</li>
+            <li>Run <code>wisp.exe</code> from the folder it made.</li>
             <li>If Windows shows a blue SmartScreen box, choose More info, then Run anyway.</li>
             <li>To update, close wisp and replace the folder. Your profiles are kept elsewhere, in <code>%LOCALAPPDATA%\\wisp\\profiles</code>.</li></ol>""",
     "android": """<ol>
@@ -147,7 +147,7 @@ def notes_html(body):
             bullets.clear()
 
     for line in lines[:40]:
-        low = line.lower()
+        low = line.lower().replace("github.com/stevenblack/hosts", "")
         if not line.strip() or any(k in low for k in SKIP) or re.match(r"^\s*\d+\.\s", line) or line.strip() in ("Install", "**Install**"):
             flush()
             continue

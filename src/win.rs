@@ -6,40 +6,70 @@ use std::path::{Path, PathBuf};
 /// Ad and tracker blocking, and lite mode. WebView2 has no rule lists, so every request of a page
 /// is checked as it is made, and blocked ones get an empty 403 instead.
 pub mod adblock {
-    use crate::rules::{Kind, blocked_url, lite_blocks};
-    use std::{cell::Cell, collections::HashMap, rc::Rc};
-    use webview2_com::{Microsoft::Web::WebView2::Win32::*, WebResourceRequestedEventHandler, take_pwstr};
+    use crate::rules::{Kind, blocked_url, lite_blocks, site_of};
+    use std::{
+        cell::{Cell, RefCell},
+        collections::{BTreeSet, HashMap},
+        rc::Rc,
+    };
+    use webview2_com::{Microsoft::Web::WebView2::Win32::*, NavigationStartingEventHandler, WebResourceRequestedEventHandler, take_pwstr};
     use windows_core::{HSTRING, Interface, PWSTR};
     use wry::WebViewExtWindows;
 
+    /// What one webview's hook goes by.
+    #[derive(Default)]
+    struct Switch {
+        lite: Cell<bool>,
+        /// Sites that may show their ads in this profile.
+        ads_on: RefCell<BTreeSet<String>>,
+        /// Where the page itself is going: that is never an ad, whatever the lists say.
+        going: RefCell<String>,
+        /// Ads and trackers stopped on the page.
+        stopped: Cell<u32>,
+    }
+
     thread_local! {
-        /// Each hooked webview's lite switch, by its COM pointer. An entry whose hook is gone
+        /// Each hooked webview's switches, by its COM pointer. An entry whose hook is gone
         /// (its webview closed) holds the only count left and is dropped on the next `apply`.
-        static LITE: std::cell::RefCell<HashMap<usize, Rc<Cell<bool>>>> = Default::default();
+        static ALL: RefCell<HashMap<usize, Rc<Switch>>> = Default::default();
+    }
+
+    fn of<T>(view: &wry::WebView, read: impl FnOnce(&Switch) -> T) -> Option<T> {
+        let key = view.webview().as_raw() as usize;
+        ALL.with_borrow(|all| all.get(&key).map(|switch| read(switch)))
     }
 
     pub fn init(_: &std::path::Path) {}
 
     pub fn apply(view: &wry::WebView) {
-        let lite = Rc::new(Cell::new(false));
+        let switch = Rc::new(Switch::default());
         let webview = view.webview();
-        LITE.with_borrow_mut(|all| {
-            all.retain(|_, on| Rc::strong_count(on) > 1);
-            all.insert(webview.as_raw() as usize, lite.clone());
+        ALL.with_borrow_mut(|all| {
+            all.retain(|_, switch| Rc::strong_count(switch) > 1);
+            all.insert(webview.as_raw() as usize, switch.clone());
         });
         // SAFETY: COM calls on the thread that made the webview, as wry makes them.
-        if let Err(e) = unsafe { hook(&webview, view.environment(), lite) } {
+        if let Err(e) = unsafe { hook(&webview, view.environment(), switch) } {
             eprintln!("ad blocking is off for this page: {e}");
         }
     }
 
     /// Lite mode for this webview: images, media, fonts and other sites' scripts are blocked.
     pub fn set_lite(view: &wry::WebView, on: bool) {
-        let key = view.webview().as_raw() as usize;
-        LITE.with_borrow(|all| all.get(&key).map(|lite| lite.set(on)));
+        of(view, |s| s.lite.set(on));
     }
 
-    unsafe fn hook(webview: &ICoreWebView2, env: ICoreWebView2Environment, lite: Rc<Cell<bool>>) -> windows_core::Result<()> {
+    /// The sites that may show their ads in this webview.
+    pub fn set_ads_on(view: &wry::WebView, sites: BTreeSet<String>) {
+        of(view, |s| s.ads_on.replace(sites));
+    }
+
+    /// How many requests for ads and trackers were stopped on the page, or None where `site` may show them.
+    pub fn stopped(view: &wry::WebView, site: &str) -> Option<u32> {
+        of(view, |s| (!s.ads_on.borrow().contains(site)).then(|| s.stopped.get())).unwrap_or(Some(0))
+    }
+
+    unsafe fn hook(webview: &ICoreWebView2, env: ICoreWebView2Environment, switch: Rc<Switch>) -> windows_core::Result<()> {
         let every = HSTRING::from("*");
         unsafe {
             // Newer runtimes also send iframe and worker requests through the hook when asked to.
@@ -51,13 +81,37 @@ pub mod adblock {
                 )?,
                 Err(_) => webview.AddWebResourceRequestedFilter(&every, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)?,
             }
+            let start = switch.clone();
+            let starting = NavigationStartingEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let mut uri = PWSTR::null();
+                args.Uri(&mut uri)?;
+                let url = take_pwstr(uri);
+                start.going.replace(url.split('#').next().unwrap_or_default().to_string()); // as the request says it
+                start.stopped.set(0);
+                Ok(())
+            }));
+            webview.add_NavigationStarting(&starting, &mut 0)?;
             let handler = WebResourceRequestedEventHandler::create(Box::new(move |sender, args| {
                 let Some(args) = args else { return Ok(()) };
                 let mut uri = PWSTR::null();
                 args.Request()?.Uri(&mut uri)?;
                 let url = take_pwstr(uri);
-                let mut block = blocked_url(&url);
-                if !block && lite.get() {
+                if *switch.going.borrow() == url {
+                    return Ok(());
+                }
+                let page = || {
+                    let mut page = PWSTR::null();
+                    sender.as_ref().and_then(|webview| webview.Source(&mut page).ok()).map(|()| take_pwstr(page)).unwrap_or_default()
+                };
+                let ads_on = || {
+                    let sites = switch.ads_on.borrow();
+                    !sites.is_empty() && site_of(&page()).is_some_and(|at| sites.contains(&at))
+                };
+                let mut block = blocked_url(&url, page) && !ads_on();
+                if block {
+                    switch.stopped.set(switch.stopped.get().saturating_add(1));
+                } else if switch.lite.get() {
                     let mut context = COREWEBVIEW2_WEB_RESOURCE_CONTEXT::default();
                     args.ResourceContext(&mut context)?;
                     let kind = if context == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE
@@ -70,12 +124,7 @@ pub mod adblock {
                     } else {
                         Kind::Other
                     };
-                    let mut page = PWSTR::null();
-                    let page = match sender {
-                        Some(webview) => webview.Source(&mut page).map(|()| take_pwstr(page)).unwrap_or_default(),
-                        None => String::new(),
-                    };
-                    block = lite_blocks(kind, &url, &page);
+                    block = lite_blocks(kind, &url, &page());
                 }
                 if block {
                     let reply = env.CreateWebResourceResponse(None, 403, &HSTRING::from("Blocked"), &HSTRING::new())?;
@@ -148,22 +197,66 @@ pub fn second_lock(env: &Path, dir: &Path, name: &str) {
     }
 }
 
-/// Where a profile's WebView2 browser lives, and the arguments to start it with (None keeps wry's
-/// own). Without a proxy: the folder all such profiles share. With one, `relay` is what wisp's
+/// Give the browser in the folder `env` this DNS service (None: Windows looks names up), before it
+/// starts. Whether it has it now. One left over from wisp's last run writes that file when it ends, so
+/// if there is something to change it is waited for, `limit` at most.
+pub fn set_dns(env: &Path, url: Option<&str>, limit: std::time::Duration) -> bool {
+    use std::{os::windows::fs::OpenOptionsExt, time::Instant};
+    const IN_USE: i32 = 32; // ERROR_SHARING_VIOLATION
+    let data = env.join("EBWebView");
+    let (file, part, lock) = (data.join("Local State"), data.join("Local State.wisp"), data.join("lockfile"));
+    let read = || match std::fs::read_to_string(&file) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(String::new()),
+        text => text.ok(),
+    };
+    let has = |text: &str| crate::dns::current(text).as_deref() == url;
+    if read().is_some_and(|text| has(&text)) {
+        return true;
+    }
+    let end = Instant::now() + limit;
+    while std::fs::OpenOptions::new().read(true).share_mode(0).open(&lock).is_err_and(|e| e.raw_os_error() == Some(IN_USE)) {
+        if Instant::now() >= end {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let Some(text) = read() else { return false };
+    let Some(new) = crate::dns::with_dns(&text, url) else { return has(&text) };
+    // By a file of its own, so the browser's is never half written: the key to all cookies is in it.
+    let done = std::fs::create_dir_all(&data).and_then(|()| std::fs::write(&part, new)).and_then(|()| std::fs::rename(&part, &file));
+    if let Err(e) = &done {
+        eprintln!("wisp: the DNS setting could not be saved for the browser: {e}");
+        let _ = std::fs::remove_file(&part);
+    }
+    done.is_ok()
+}
+
+/// The folder of the profiles with a proxy.
+pub fn relay_env(root: &Path) -> PathBuf {
+    root.join(PROXIED).join(RELAY)
+}
+
+/// Where a profile's WebView2 browser lives, and the arguments to start it with, which replace wry's
+/// own. Without a proxy: the folder all such profiles share. With one, `relay` is what wisp's
 /// relay gave for it, and the folder is the one of all profiles on the relay. WebView2 reads the
 /// arguments once per folder and fails a webview that opens it with others (HRESULT 0x8007139F),
 /// so a proxy cannot be set on the shared folder, and all on the relay get the same ones.
 /// An error means the profile must not open at all, never without its proxy. `autoplay` is the
 /// builder's, which wry adds to its own arguments only, so it is added here to ours.
-pub fn environment(root: &Path, relay: Option<&Proxy>, autoplay: bool) -> Result<(PathBuf, Option<String>), String> {
-    let Some(relay) = relay else { return Ok((root.join(SHARED), None)) };
-    let mut args = crate::winproxy::browser_args(relay).ok_or("wisp's relay for proxies has no address.")?;
+pub fn environment(root: &Path, relay: Option<&Proxy>, autoplay: bool) -> Result<(PathBuf, String), String> {
+    let mut args = match relay {
+        Some(relay) => crate::winproxy::browser_args(relay).ok_or("wisp's relay for proxies has no address.")?,
+        None => crate::winproxy::base_args(),
+    };
     if autoplay {
         args.push_str(" --autoplay-policy=no-user-gesture-required");
     }
-    let dir = root.join(PROXIED).join(RELAY);
+    if relay.is_none() {
+        return Ok((root.join(SHARED), args));
+    }
+    let dir = relay_env(root);
     std::fs::create_dir_all(&dir).map_err(|e| format!("Could not make the browser folder for proxies: {e}"))?;
-    Ok((dir, Some(args)))
+    Ok((dir, args))
 }
 
 /// Answer every request of this webview with an empty page, so it can stand on any site's address
@@ -584,6 +677,33 @@ pub mod mem {
 mod tests {
     use super::*;
     use std::{fs, time::{Duration, Instant}};
+
+    #[test]
+    fn the_dns_choice_is_written_only_when_no_browser_has_the_folder() {
+        use std::{os::windows::fs::OpenOptionsExt, time::Duration};
+        let env = std::env::temp_dir().join(format!("wisp-dns-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&env);
+        let (file, lock) = (env.join("EBWebView").join("Local State"), env.join("EBWebView").join("lockfile"));
+        let (url, now) = ("https://1.1.1.1/dns-query", || crate::dns::current(&std::fs::read_to_string(&file).unwrap()));
+        assert!(super::set_dns(&env, None, Duration::ZERO));
+        assert!(!env.exists(), "nothing chosen: nothing written");
+        assert!(super::set_dns(&env, Some(url), Duration::ZERO));
+        assert_eq!(now().as_deref(), Some(url));
+        // As the browser holds it while it runs.
+        let hold = || std::fs::OpenOptions::new().write(true).create(true).truncate(true).share_mode(0).open(&lock).unwrap();
+        let held = hold();
+        assert!(super::set_dns(&env, Some(url), Duration::ZERO), "it has it already: no need to wait");
+        assert!(!super::set_dns(&env, None, Duration::from_millis(150)));
+        assert_eq!(now().as_deref(), Some(url), "not touched while the browser runs");
+        let done = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            drop(held);
+        });
+        assert!(super::set_dns(&env, None, Duration::from_secs(5)));
+        done.join().unwrap();
+        assert_eq!(now(), None);
+        std::fs::remove_dir_all(&env).unwrap();
+    }
 
     #[test]
     fn settle_waits_for_the_browser_to_let_go_and_no_longer() {

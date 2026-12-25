@@ -165,8 +165,12 @@ impl App {
 
     /// The `render` extra for the settings the hub owns.
     pub fn hub_extra(&self) -> String {
+        #[cfg(windows)]
+        let dns = format!(",dns:[{},{},{}]", us::js_string(&self.dns.0), us::js_string(&self.dns.1), self.dns.2);
+        #[cfg(not(windows))]
+        let dns = "";
         format!(
-            "pull:{},updates:{},update:{},busy:{}",
+            "pull:{},updates:{},update:{},busy:{}{dns}",
             self.hub.pull,
             self.hub.check_updates.load(Ordering::Relaxed),
             us::js_string(self.hub.update_shown()),

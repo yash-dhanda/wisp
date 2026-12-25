@@ -6,16 +6,15 @@ WebView2 on Windows).
 - Each profile has its own folder, so cookies, logins and storage never mix.
 - Only `limit` profiles stay in RAM. Past that, the least recently used one is
   unloaded and reopens on the same page when clicked.
-- Ad and tracker hosts in `src/blocked_hosts.txt` are blocked, with their subdomains. Autoplay is off. Android adds a list of
-  about 92,000 hosts, made by `scripts/update-adlist.sh` from [StevenBlack/hosts](https://github.com/StevenBlack/hosts) (MIT).
+- Ad and tracker hosts in `src/blocked_hosts.txt` are blocked, with their subdomains. Autoplay is off. Android and
+  Windows add a list of about 92,000 hosts, made by `scripts/update-adlist.sh` from [StevenBlack/hosts](https://github.com/StevenBlack/hosts) (MIT).
 - A pinned profile is never put to sleep automatically. Lite mode, per profile, blocks images,
   video, fonts and other sites' scripts to save RAM.
 
 ## Download (Windows)
 
 The latest Windows build is on the [Releases page](https://github.com/yash-dhanda/wisp/releases):
-download `wisp-windows-x64.zip`, extract it and run `wisp.exe`, keeping `WebView2Loader.dll` next
-to it. The exe is not signed, so SmartScreen may ask first: More info, then Run anyway.
+download `wisp-windows-x64.zip`, extract it and run `wisp.exe`. The exe is not signed, so SmartScreen may ask first: More info, then Run anyway.
 
 ## Run
 
@@ -168,6 +167,12 @@ those profiles go to sleep and reload when tapped. Unit tests: open the project 
 
 ## Windows build
 
+On Windows, with rustup's MSVC toolchain; releases are made this way:
+
+    powershell -ExecutionPolicy Bypass -File scripts\build-windows.ps1
+
+It makes `target\wisp-windows-x64.zip` with one file, `wisp.exe`, which needs nothing next to it.
+
 From Linux:
 
     scripts/build-windows.sh
@@ -176,12 +181,19 @@ It cross-builds with zig (needs nightly Rust with the `x86_64-pc-windows-gnu` ta
 `cargo install cargo-zigbuild`, llvm-rc and zip) and makes `target/wisp-windows-x64.zip`: `wisp.exe`
 plus `WebView2Loader.dll`, which the GNU target links as a DLL. It also remakes `assets/wisp.res`
 (icon and version info, from `assets/wisp.rc.in`) for the version in Cargo.toml; commit that file
-after a version bump. On Windows itself, `cargo build --release` works too and links the loader
-into the exe. The GitHub workflow is there as well, but Actions does not run on this account.
+after a version bump. The GitHub workflow is there as well, but Actions does not run on this account.
 On Windows all profiles share one WebView2 folder (`profiles\.webview2`), so they also share one
 browser and GPU process instead of starting their own; each profile is a separate WebView2 profile
 in it, which keeps cookies and site data apart. Deleting a profile removes its site data, or does
 so at the next start if WebView2 still holds it.
+
+DNS on Windows: WebView2 reads who looks names up from `EBWebView\Local State` in its folder, once, when it
+starts. wisp writes the service chosen in the sidebar there (`.dns` in the profiles folder) before the first
+page opens, so a change needs a new start of wisp. The folder of the profiles with a proxy always gets an
+address where nobody answers: they have no name to look up, and no page can make them.
+
+Hidden pages run at normal priority (`--disable-renderer-backgrounding`). At Chromium's idle priority they got no
+turn on a busy PC, and opening a profile, which waits for one, froze the window for up to 18 seconds.
 
 Profiles with a proxy share a second folder (`profiles\.webview2-proxy`), whose browser sends everything
 to a small relay inside wisp on 127.0.0.1. The relay knows each profile by a random password and passes

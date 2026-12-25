@@ -32,7 +32,7 @@ Paste the whole proxy | a | Any common form, such as user:pass@host:port, fills 
 Finds the proxy's type | a | Leave it on Auto and wisp asks the proxy whether it is HTTP or SOCKS5.
 Watches your proxies | a | It checks the proxy of every awake profile every few minutes and marks the ones that are down.
 Change proxy, stay signed in | wa | A new proxy, or none, leaves the profile's logins where they are.
-No name lookups around the proxy | a | A page can ask the engine to look up a site in advance. With a proxy, Android's engine gets no answer from the phone.
+No name lookups around the proxy | wa | A page can ask the engine to look up a site in advance. With a proxy, it gets no answer from your device.
 No address leak through WebRTC | wa | Video-call code can reveal your own address to a page. With a proxy, Windows allows it only through the proxy and Android blocks it completely.
 Counts the data | wa | See how much a profile has sent through its proxy. Android adds a list of the sites that used most.
 
@@ -44,8 +44,8 @@ Timezone and place follow the proxy | a | wisp looks up where the proxy comes ou
 Turn WebRTC off | a | For profiles without a proxy too.
 
 # DNS
-Choose who looks up names | a | Cloudflare, AdGuard, Google or your own DNS over HTTPS service, encrypted. For profiles without a proxy; with one, the proxy does it.
-Tried before it is saved | a | A service that does not answer is not accepted, so you cannot cut yourself off by a typing mistake.
+Choose who looks up names | wa | Cloudflare, AdGuard, Google or your own DNS over HTTPS service, encrypted. For profiles without a proxy; with one, the proxy does it.
+Tried before it is saved | wa | A service that does not answer is not accepted, so you cannot cut yourself off by a typing mistake.
 
 # Memory
 Asleep instead of closed | wa | A sleeping profile is only files on disk. It uses no memory, keeps its logins, and wakes on the page it was on.
@@ -82,8 +82,8 @@ Alt ← and Alt → | w | Back and forward. Ctrl [ and Ctrl ] do the same.
 Ctrl +, Ctrl −, Ctrl 0 | w | Zoom in, zoom out, normal size.
 
 # Blocking
-Blocks ads and trackers | wa | A built-in list of ad and tracking hosts is blocked before anything is requested. On Android it has about 92,000 of them.
-Switch it off for one site | a | For a site that does not work without its ads. The menu also counts what was stopped on the page.
+Blocks ads and trackers | wa | A built-in list of ad and tracking hosts is blocked before anything is requested. It has about 92,000 of them.
+Switch it off for one site | wa | For a site that does not work without its ads. wisp also counts what was stopped on the page.
 No sound until you play it | wa | Pages cannot start video or audio on their own.
 
 # Scripts

@@ -41,6 +41,8 @@ mod win;
 use win::{adblock, mem, quiet};
 #[cfg(any(windows, test))]
 mod winproxy;
+#[cfg(any(windows, test))]
+mod dns;
 mod network;
 mod json;
 mod update;
@@ -217,6 +219,9 @@ enum Msg {
     PorterSaid(u64, String),
     /// A background thread of `sharing` is done.
     Share(u64, sharing::Answer),
+    /// A DNS service the user chose was tried: its address, and why it cannot be used.
+    #[cfg(windows)]
+    Dns(String, Result<(), String>),
 }
 
 /// The app icon at 64 px, raw RGBA (assets/icon-64.rgba, rendered from assets/wisp.svg). The exe
@@ -389,6 +394,10 @@ struct App {
     /// Windows: what every profile with a proxy connects through. Started with the first one.
     #[cfg(windows)]
     relay: Option<relay::Relay>,
+    /// Windows: the DNS service the user chose, for profiles without a proxy ("": Windows' own). The one
+    /// the browser was started with, which only a new start of wisp changes. Whether one is being tried.
+    #[cfg(windows)]
+    dns: (String, String, bool),
     /// Asleep profiles waiting to wake in the background, next first (see `pump`).
     queue: VecDeque<String>,
     /// Free RAM, wisp's own RAM and RAM per awake profile, in KiB; 0 means unknown. Measuring
@@ -436,11 +445,24 @@ impl App {
     /// Marker files in a profile's folder.
     const PINNED: &str = "pinned";
     const LITE: &str = "lite";
+    /// In the profiles folder: the DNS service. Android's name for it too.
+    #[cfg(windows)]
+    const DNS: &str = ".dns";
+    /// In a profile's folder: the sites it shows with their ads, one per line. Android's name for it too.
+    #[cfg(windows)]
+    const ADS_ON: &str = "ads_on";
 
     fn new(host: Host, proxy: EventLoopProxy<Msg>, root: PathBuf) -> Res<Self> {
         fs::create_dir_all(&root)?;
         #[cfg(windows)]
         win::forget_pending(&root); // before any webview holds the shared folder
+        #[cfg(windows)]
+        let dns = {
+            let chosen = fs::read_to_string(root.join(Self::DNS)).ok().and_then(|text| dns::clean(&text));
+            let there = win::set_dns(&root.join(win::SHARED), chosen.as_deref(), Duration::from_secs(10));
+            let chosen = chosen.unwrap_or_default();
+            (chosen.clone(), if there { chosen } else { "?".to_string() }, false)
+        };
         adblock::init(&root.join(".filters"));
         let max_live = Self::setting(&root, ".max_live").unwrap_or(DEFAULT_MAX_LIVE);
         let floor_mb = Self::setting(&root, ".floor_mb").unwrap_or(Self::DEFAULT_FLOOR_MB);
@@ -453,7 +475,10 @@ impl App {
         #[cfg(windows)]
         let sidebar = Box::leak(Box::new(WebContext::new(Some(root.join(win::SIDEBAR)))));
         #[cfg(windows)]
-        let builder = WebViewBuilder::new_with_web_context(sidebar);
+        let builder = {
+            use wry::WebViewBuilderExtWindows;
+            WebViewBuilder::new_with_web_context(sidebar).with_additional_browser_args(crate::winproxy::base_args())
+        };
         #[cfg(not(windows))]
         let builder = WebViewBuilder::new();
         let ui = host.attach(
@@ -492,6 +517,8 @@ impl App {
             sharing: Default::default(),
             #[cfg(windows)]
             relay: None,
+            #[cfg(windows)]
+            dns,
             queue: VecDeque::new(),
             free_kb: 0,
             wisp_kb: 0,
@@ -776,13 +803,9 @@ impl App {
         #[cfg(windows)]
         let builder = {
             use wry::WebViewBuilderExtWindows;
-            let builder = builder.with_profile_name(webview2_name(&dir)?);
             // These replace wry's own arguments (win::environment repeats them), and must be the
             // same for every profile in one folder.
-            match env_args {
-                Some(args) => builder.with_additional_browser_args(args),
-                None => builder,
-            }
+            builder.with_profile_name(webview2_name(&dir)?).with_additional_browser_args(env_args)
         };
         let view = self.host.attach(builder)?;
         #[cfg(windows)]
@@ -797,6 +820,8 @@ impl App {
         }
         .map_err(|e| format!("The proxy login could not be set up ({e})."))?;
         adblock::apply(&view);
+        #[cfg(windows)]
+        adblock::set_ads_on(&view, Self::ads_on(&dir));
         if self.lite.contains(name) {
             set_lite(&view, true);
         }
@@ -1147,7 +1172,7 @@ impl App {
     /// the one of profiles with a proxy; its connections then go through the proxy saved for it,
     /// and nowhere if there is none (yet).
     #[cfg(windows)]
-    fn environment(&mut self, name: &str, proxied: bool) -> Res<(PathBuf, Option<String>)> {
+    fn environment(&mut self, name: &str, proxied: bool) -> Res<(PathBuf, String)> {
         if !proxied {
             return Ok(win::environment(&self.root, None, self.bench)?);
         }
@@ -1157,13 +1182,87 @@ impl App {
         }
         let relay = match &mut self.relay {
             Some(relay) => relay,
-            none => none.insert(relay::Relay::start(&self.root).map_err(|e| format!("wisp could not start its relay for proxies: {e}"))?),
+            none => {
+                // A second lock: whatever a page thinks of, this browser has nobody to ask for a name.
+                if !win::set_dns(&win::relay_env(&self.root), Some(dns::NOWHERE), Duration::from_secs(4)) {
+                    eprintln!("wisp: the browser for proxies could still look up names by itself");
+                }
+                none.insert(relay::Relay::start(&self.root).map_err(|e| format!("wisp could not start its relay for proxies: {e}"))?)
+            }
         };
         Ok(win::environment(&self.root, Some(&relay.admit(name, &net)), self.bench)?)
     }
 
     fn active_view(&self) -> Option<&WebView> {
         self.live.get(self.active.as_deref()?).map(|p| &p.view)
+    }
+
+    /// The sidebar's DNS choice: "" is Windows' own, anything else is tried first.
+    #[cfg(windows)]
+    fn set_dns(&mut self, typed: &str) -> Res {
+        if typed.is_empty() {
+            if let Err(e) = fs::remove_file(self.root.join(Self::DNS))
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                return Err(e.into());
+            }
+            self.dns.0.clear();
+            return Ok(());
+        }
+        let url = dns::clean(typed).ok_or("Type the address of a DNS over HTTPS service, like dns.example.com.")?;
+        if !std::mem::replace(&mut self.dns.2, true) {
+            let tx = self.proxy.clone();
+            std::thread::spawn(move || {
+                let tried = dns::check(&url);
+                let _ = tx.send_event(Msg::Dns(url, tried));
+            });
+        }
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    fn dns_tried(&mut self, url: String, tried: Result<(), String>) -> Res {
+        self.dns.2 = false;
+        tried?;
+        fs::write(self.root.join(Self::DNS), &url)?;
+        self.dns.0 = url;
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    fn ads_on(dir: &Path) -> BTreeSet<String> {
+        fs::read_to_string(dir.join(Self::ADS_ON)).unwrap_or_default().lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect()
+    }
+
+    /// Let the site that `name` is on show its ads there from now on, or stop them again: some sites
+    /// do not work without.
+    #[cfg(windows)]
+    fn set_ads(&mut self, name: &str, show: bool) -> Res {
+        let Some(p) = self.live.get(name) else { return Ok(()) };
+        let Some(site) = crate::rules::site_of(&p.view.url()?) else { return Err("Open a page first.".into()) };
+        let dir = self.root.join(name);
+        let mut sites = Self::ads_on(&dir);
+        if show { sites.insert(site) } else { sites.remove(&site) };
+        fs::write(dir.join(Self::ADS_ON), sites.iter().map(String::as_str).collect::<Vec<_>>().join("\n"))?;
+        adblock::set_ads_on(&p.view, sites);
+        p.view.reload()?;
+        Ok(())
+    }
+
+    /// For the sidebar, by profile: 0 or more ads and trackers stopped on its page, or -1 where they show.
+    fn ads(&self) -> String {
+        #[cfg(windows)]
+        let all: Vec<String> = self
+            .live
+            .iter()
+            .filter_map(|(name, p)| {
+                let site = crate::rules::site_of(&p.view.url().ok()?)?;
+                Some(format!("{name:?}:{}", adblock::stopped(&p.view, &site).map_or(-1, i64::from)))
+            })
+            .collect();
+        #[cfg(not(windows))]
+        let all: Vec<String> = Vec::new();
+        all.join(",")
     }
 
     /// Turn a profile's marker file `flag` on or off, and its set to match.
@@ -1424,6 +1523,10 @@ impl App {
                     p.view.reload()?; // the rule list applies from the next load
                 }
             }
+            #[cfg(windows)]
+            "dns" => self.set_dns(arg)?,
+            #[cfg(windows)]
+            "ads" | "noads" => self.set_ads(arg, cmd == "ads")?,
             "sleepall" => self.sleep_all(),
             "max" => {
                 self.max_live = arg.parse().map_err(|_| "The limit must be a whole number, or 0 for no limit.")?;
@@ -1476,7 +1579,8 @@ impl App {
         // Profiles with a proxy and where it points, for the row's "proxy" mark and its tooltip.
         let proxied: Vec<String> = self.net.iter().map(|(name, net)| format!("{name:?}:{:?}", self.net_label(name, net))).collect();
         let extra = format!(
-            "{{pinned:{pinned:?},lite:{lite:?},loading:{loading:?},sites:{{{}}},prev:{:?},wispMB:{},freeMB:{},floorMB:{},proxied:{{{}}},{}}}",
+            "{{pinned:{pinned:?},lite:{lite:?},loading:{loading:?},ads:{{{}}},sites:{{{}}},prev:{:?},wispMB:{},freeMB:{},floorMB:{},proxied:{{{}}},{}}}",
+            self.ads(),
             sites.join(","),
             self.previous.as_deref().unwrap_or(""),
             self.wisp_kb / 1024,
@@ -1538,6 +1642,8 @@ impl App {
             Msg::PorterAt(id, url) => self.porter_at(id, &url),
             Msg::PorterSaid(id, raw) => self.porter_said(id, &raw),
             Msg::Share(id, answer) => self.share_answer(id, answer),
+            #[cfg(windows)]
+            Msg::Dns(url, tried) => self.dns_tried(url, tried),
             Msg::Update(version) => {
                 self.hub_update_found(version);
                 Ok(())
