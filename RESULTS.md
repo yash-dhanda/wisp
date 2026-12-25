@@ -6,7 +6,7 @@ Emulators only, x86_64. By the laptop session, 2026-12-25 and 26. Part A is the 
 
 Release APK of `feat/android-0.3.1` at 6ac38b9: versionCode 17, sha256 45b3e27155682294ec87374e8d2633ccc1d8f9b0dd14484d5759b6394a9c08d1, same signer as 0.3.0. 141 unit tests, 0 failed. Only test files changed after that commit; the runs below use the tests of a994a49.
 
-**In short:** every on-device test passes on Android 10, 12, 13, 14, 15 and 16. The five faults of part A are gone, and so is a leak around the proxy that all earlier versions had. **Android 17 is not tested yet.**
+**In short:** every on-device test passes on Android 10, 12, 13, 14, 15 and 16. The five faults of part A are gone, and so is a leak around the proxy that all earlier versions had. **Android 17 and 18 were not run**, by the owner's decision.
 
 ## A leak around the proxy, in all earlier versions
 
@@ -36,14 +36,16 @@ WebView does not ask wisp about requests of a page that is gone. Closed within 6
 
 | Android | WebView | Tests |
 |---|---|---|
-| 17 (37.2) | | not run yet |
+| 18 and 17 | | not run |
 | 16 (36) | 133 | 20 of 20 |
 | 15 (35) | 133 | 20 of 20 |
 | 15 (35) | its own, 124 | 20 of 20 |
 | 14 (34) | 133 | 20 of 20 |
 | 13 (33) | 133 | 20 of 20 |
 | 12 (31) | 133 | 20 of 20 |
-| 10 (29) | 133 | 19 of 19, `i` skipped |
+| 10 (29) | 133 | 20 of 20, of which `i` skipped |
+
+The Android 15 run with 133 names 124 in its device record, which was written before Android had switched; its log shows only 133 in use.
 
 On Android 10, `i` (light or dark) is skipped: only root can switch it there. Done by hand, see below.
 
