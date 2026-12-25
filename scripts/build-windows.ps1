@@ -25,6 +25,9 @@ $out = 'target\wisp-windows-x64'
 if (Test-Path $out) { Remove-Item -Recurse $out }
 New-Item -ItemType Directory $out | Out-Null
 Copy-Item $exe $out
-Compress-Archive -Path $out -DestinationPath "$out.zip" -Force
+# Windows' own tar, not Compress-Archive: that one writes "\" between folder and file, which is no valid zip.
+if (Test-Path "$out.zip") { Remove-Item "$out.zip" }
+& "$env:SystemRoot\System32\tar.exe" -a -c -f "$out.zip" -C target wisp-windows-x64
+if ($LASTEXITCODE -ne 0) { throw 'the zip could not be made' }
 "built $out.zip (wisp $version)"
 Get-FileHash "$out\wisp.exe", "$out.zip" -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" }
