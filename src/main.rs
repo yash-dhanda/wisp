@@ -436,6 +436,9 @@ impl App {
     /// Marker files in a profile's folder.
     const PINNED: &str = "pinned";
     const LITE: &str = "lite";
+    /// In a profile's folder: the sites it shows with their ads, one per line. Android's name for it too.
+    #[cfg(windows)]
+    const ADS_ON: &str = "ads_on";
 
     fn new(host: Host, proxy: EventLoopProxy<Msg>, root: PathBuf) -> Res<Self> {
         fs::create_dir_all(&root)?;
@@ -797,6 +800,8 @@ impl App {
         }
         .map_err(|e| format!("The proxy login could not be set up ({e})."))?;
         adblock::apply(&view);
+        #[cfg(windows)]
+        adblock::set_ads_on(&view, Self::ads_on(&dir));
         if self.lite.contains(name) {
             set_lite(&view, true);
         }
@@ -1166,6 +1171,42 @@ impl App {
         self.live.get(self.active.as_deref()?).map(|p| &p.view)
     }
 
+    #[cfg(windows)]
+    fn ads_on(dir: &Path) -> BTreeSet<String> {
+        fs::read_to_string(dir.join(Self::ADS_ON)).unwrap_or_default().lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect()
+    }
+
+    /// Let the site that `name` is on show its ads there from now on, or stop them again: some sites
+    /// do not work without.
+    #[cfg(windows)]
+    fn set_ads(&mut self, name: &str, show: bool) -> Res {
+        let Some(p) = self.live.get(name) else { return Ok(()) };
+        let Some(site) = crate::rules::site_of(&p.view.url()?) else { return Err("Open a page first.".into()) };
+        let dir = self.root.join(name);
+        let mut sites = Self::ads_on(&dir);
+        if show { sites.insert(site) } else { sites.remove(&site) };
+        fs::write(dir.join(Self::ADS_ON), sites.iter().map(String::as_str).collect::<Vec<_>>().join("\n"))?;
+        adblock::set_ads_on(&p.view, sites);
+        p.view.reload()?;
+        Ok(())
+    }
+
+    /// For the sidebar, by profile: 0 or more ads and trackers stopped on its page, or -1 where they show.
+    fn ads(&self) -> String {
+        #[cfg(windows)]
+        let all: Vec<String> = self
+            .live
+            .iter()
+            .filter_map(|(name, p)| {
+                let site = crate::rules::site_of(&p.view.url().ok()?)?;
+                Some(format!("{name:?}:{}", adblock::stopped(&p.view, &site).map_or(-1, i64::from)))
+            })
+            .collect();
+        #[cfg(not(windows))]
+        let all: Vec<String> = Vec::new();
+        all.join(",")
+    }
+
     /// Turn a profile's marker file `flag` on or off, and its set to match.
     fn mark(&mut self, name: &str, flag: &str, on: bool) -> Res {
         let dir = self.root.join(name);
@@ -1424,6 +1465,8 @@ impl App {
                     p.view.reload()?; // the rule list applies from the next load
                 }
             }
+            #[cfg(windows)]
+            "ads" | "noads" => self.set_ads(arg, cmd == "ads")?,
             "sleepall" => self.sleep_all(),
             "max" => {
                 self.max_live = arg.parse().map_err(|_| "The limit must be a whole number, or 0 for no limit.")?;
@@ -1476,7 +1519,8 @@ impl App {
         // Profiles with a proxy and where it points, for the row's "proxy" mark and its tooltip.
         let proxied: Vec<String> = self.net.iter().map(|(name, net)| format!("{name:?}:{:?}", self.net_label(name, net))).collect();
         let extra = format!(
-            "{{pinned:{pinned:?},lite:{lite:?},loading:{loading:?},sites:{{{}}},prev:{:?},wispMB:{},freeMB:{},floorMB:{},proxied:{{{}}},{}}}",
+            "{{pinned:{pinned:?},lite:{lite:?},loading:{loading:?},ads:{{{}}},sites:{{{}}},prev:{:?},wispMB:{},freeMB:{},floorMB:{},proxied:{{{}}},{}}}",
+            self.ads(),
             sites.join(","),
             self.previous.as_deref().unwrap_or(""),
             self.wisp_kb / 1024,

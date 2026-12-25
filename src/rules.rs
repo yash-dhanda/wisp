@@ -1,9 +1,11 @@
 //! The ad and tracker host list. WebKitGTK (Linux) and macOS WebKit take it as a content-blocker
 //! rule list (`rules_json`); Windows checks each request against it (`blocked_url`).
 
-// ponytail: ~70 hand-picked ad/tracker hosts, matched by host only. Swap in EasyList
-// (adblock crate, content-blocking feature) when this list falls short.
+/// Hand-picked: these and their subdomains, on every page and every system.
 const HOSTS: &str = include_str!("blocked_hosts.txt");
+/// About 92,000 more, made by build.rs: sorted hashes of exactly these hosts. Windows only so far.
+#[cfg(any(windows, test))]
+static MORE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/adlist.bin"));
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -37,12 +39,39 @@ fn host_of(url: &str) -> Option<String> {
     Some(host.trim_end_matches('.').to_ascii_lowercase())
 }
 
-/// Whether `url` goes to a blocked host or one of its subdomains: the same match as each rule of
-/// `rules_json`, for Windows, which has no rule lists and asks per request.
-#[cfg_attr(not(any(windows, test)), allow(dead_code))]
-pub fn blocked_url(url: &str) -> bool {
+/// Whether `host` is on the big list.
+#[cfg(any(windows, test))]
+fn listed(host: &str) -> bool {
+    let want = host.bytes().fold(0xcbf2_9ce4_8422_2325, |h: u64, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)); // as in build.rs
+    let (mut from, mut to) = (0, MORE.len() / 8);
+    while from < to {
+        let mid = (from + to) / 2;
+        let at = u64::from_le_bytes(MORE[mid * 8..mid * 8 + 8].try_into().expect("8 bytes"));
+        match at.cmp(&want) {
+            std::cmp::Ordering::Equal => return true,
+            std::cmp::Ordering::Less => from = mid + 1,
+            std::cmp::Ordering::Greater => to = mid,
+        }
+    }
+    false
+}
+
+/// Whether `url` goes to a blocked host, for Windows, which has no rule lists and asks per request:
+/// one of the short list or a subdomain of it (the same match as each rule of `rules_json`), or one of
+/// the big list, unless `page` is on the same site. A company's own site works with what it lists.
+#[cfg(any(windows, test))]
+pub fn blocked_url(url: &str, page: impl FnOnce() -> String) -> bool {
     let Some(host) = host_of(url) else { return false };
-    hosts().any(|h| host == h || host.strip_suffix(h).is_some_and(|sub| sub.ends_with('.')))
+    if hosts().any(|h| host == h || host.strip_suffix(h).is_some_and(|sub| sub.ends_with('.'))) {
+        return true;
+    }
+    listed(&host) && host_of(&page()).is_none_or(|at| site(&at) != site(&host))
+}
+
+/// The site of the page at `url`, as the switch for ads names it.
+#[cfg(any(windows, test))]
+pub fn site_of(url: &str) -> Option<String> {
+    url.starts_with("http").then(|| host_of(url).map(|h| site(&h).to_string())).flatten().filter(|s| !s.is_empty())
 }
 
 /// What a request is for, as far as lite mode cares.
@@ -68,10 +97,16 @@ pub fn lite_blocks(kind: Kind, url: &str, page: &str) -> bool {
     }
 }
 
-/// A host's site: its last two labels. shortcut: wrong for two-part suffixes like `co.uk`, where
-/// it calls every `*.co.uk` one site; use the public suffix list if that matters.
+/// A host's site: its last two labels, or three under a country's `co.uk`, `com.br` and the like.
+/// shortcut: a fixed set of those instead of the public suffix list; use that list if it matters.
 fn site(host: &str) -> &str {
-    match host.rmatch_indices('.').nth(1) {
+    const SECOND: [&str; 14] = ["co", "com", "net", "org", "gov", "edu", "ac", "go", "ne", "or", "gob", "gen", "firm", "ind"];
+    if host.contains(':') || host.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+        return host; // an address
+    }
+    let mut parts = host.rsplit('.');
+    let long = parts.next().is_some_and(|top| top.len() == 2) && parts.next().is_some_and(|second| SECOND.contains(&second));
+    match host.rmatch_indices('.').nth(1 + usize::from(long)) {
         Some((i, _)) => &host[i + 1..],
         None => host,
     }
@@ -145,7 +180,7 @@ mod tests {
 
     #[test]
     fn blocked_url_matches_the_host_and_its_subdomains_only() {
-        use super::blocked_url as b;
+        let b = |url: &str| super::blocked_url(url, String::new);
         for hit in [
             "https://doubleclick.net/x",
             "https://ad.doubleclick.net/x?y=1",
@@ -168,6 +203,34 @@ mod tests {
         ] {
             assert!(!b(miss), "{miss} should not be blocked");
         }
+    }
+
+    #[test]
+    fn the_big_list_is_exact_and_leaves_its_hosts_alone_at_home() {
+        let b = |url: &str, page: &str| super::blocked_url(url, || page.to_string());
+        assert!(super::MORE.len() / 8 > 40_000 && super::MORE.len() % 8 == 0);
+        let news = "https://news.example/";
+        for hit in ["https://www.googletagmanager.com/gtm.js", "https://cdn.taboola.com/x", "https://WWW.GoogleTagManager.com:443/"] {
+            assert!(b(hit, news), "{hit} should be blocked");
+        }
+        for miss in ["https://www.google.com/", "https://github.com/", "https://js.stripe.com/v3/", "https://browser.yashnas.xyz/", "https://x.www.googletagmanager.com/"] {
+            assert!(!b(miss, news), "{miss} should not be blocked");
+        }
+        assert!(!b("https://api.branch.io/x", "https://dashboard.branch.io/"), "its own site works");
+        assert!(b("https://api.branch.io/x", news));
+        assert!(b("https://ad.doubleclick.net/", "https://doubleclick.net/"), "the short list holds everywhere");
+        // Each line of the file is found, so build.rs and this file agree on the hash.
+        let text = include_str!("../android/app/src/main/assets/adlist.txt");
+        assert!(text.lines().filter(|l| !l.is_empty() && !l.starts_with('#')).all(super::listed));
+    }
+
+    #[test]
+    fn a_site_is_its_last_two_labels_or_three_under_a_country() {
+        for (host, site) in [("a.b.example.com", "example.com"), ("example.com", "example.com"), ("www.bbc.co.uk", "bbc.co.uk"), ("bbc.co.uk", "bbc.co.uk"), ("co.uk", "co.uk"), ("a.t.co", "t.co"), ("10.0.1.5", "10.0.1.5"), ("localhost", "localhost")] {
+            assert_eq!(super::site(host), site);
+        }
+        assert_eq!(super::site_of("https://www.example.com/a").as_deref(), Some("example.com"));
+        assert_eq!(super::site_of("about:blank"), None);
     }
 
     #[test]
