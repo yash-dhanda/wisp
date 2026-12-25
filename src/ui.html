@@ -348,6 +348,10 @@
   .chk { display: flex; align-items: center; gap: 8px; cursor: pointer; }
   .chk input { margin: 0; width: 16px; height: 16px; accent-color: var(--accent); }
   .opts .btn { align-self: flex-start; height: 26px; padding: 0 10px; }
+  #o-dns-box:not([hidden]) { display: flex; flex-direction: column; gap: 6px; }
+  #o-dns, #o-dns-url { flex: 1; min-width: 0; height: 26px; padding: 0 6px; font: inherit; color: var(--text); background: var(--layer-focus); border: 0; border-radius: var(--r); box-shadow: var(--field); }
+  #o-dns option { background: var(--ground); color: var(--text); }
+  #o-dns-form:not([hidden]) { display: flex; gap: 6px; }
   .sdlg-list { margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; max-height: 46vh; overflow-y: auto; }
   .sc { padding: 8px 10px; border-radius: var(--r); background: var(--layer-focus); box-shadow: var(--card); display: flex; flex-direction: column; gap: 4px; min-width: 0; }
   .sc b { font-weight: 600; overflow-wrap: anywhere; }
@@ -467,6 +471,18 @@
     <label class="chk" title="Scrolling or dragging down at the top of a page reloads it, like Chrome. Changes apply at once."><input type="checkbox" id="o-pull"> Pull to refresh</label>
     <label class="chk" title="wisp itself asks browser.yashnas.xyz, directly and not through any profile's proxy, whether a newer version exists. Nothing else is sent."><input type="checkbox" id="o-upd"> Check for updates</label>
     <p class="note" id="o-upd-note">Update checks are wisp's own traffic: they go direct to browser.yashnas.xyz, never through a profile's proxy.</p>
+    <div id="o-dns-box" hidden>
+      <label class="chk" title="Who finds the addresses of sites, for profiles without a proxy. A proxy does that for its own profiles.">DNS
+        <select id="o-dns">
+          <option value="">Windows' own</option>
+          <option value="https://1.1.1.1/dns-query">Cloudflare</option>
+          <option value="https://94.140.14.14/dns-query">AdGuard, blocks ads too</option>
+          <option value="https://8.8.8.8/dns-query">Google</option>
+          <option value="own">Another…</option>
+        </select></label>
+      <form id="o-dns-form" hidden><input id="o-dns-url" aria-label="Address of a DNS over HTTPS service" placeholder="dns.example.com" autocomplete="off" spellcheck="false"><button class="btn">Use</button></form>
+      <p class="note" id="o-dns-note" role="status" hidden></p>
+    </div>
     <button class="btn" id="o-scripts" title="Userscripts: add, switch on and off, update">Scripts…</button>
     <button class="btn" id="o-add" title="Add a profile someone sent you as a link">Add a shared profile…</button>
   </div>
@@ -1381,7 +1397,30 @@
     $('upd').hidden = !S.update;
     $('upd-text').textContent = S.update ? 'Update available: ' + S.update : '';
     if (SC.open) scriptbusy(S.busy);
+    dns();
   }
+
+  // Windows: who looks up names. `picked`: the user chose "Another…" and is typing its address.
+  let picked = false;
+  function dns() {
+    $('o-dns-box').hidden = !S.dns;
+    if (!S.dns) return;
+    const [want, used, trying] = S.dns, box = $('o-dns');
+    const listed = [...box.options].some(o => o.value === want);
+    if (document.activeElement !== box) box.value = picked ? 'own' : listed ? want : 'own';
+    box.disabled = trying;
+    $('o-dns-form').hidden = !picked && listed;
+    if (!listed && !picked && document.activeElement !== $('o-dns-url')) $('o-dns-url').value = want.replace('https://', '');
+    const note = trying ? 'Trying it…' : want !== used ? 'Used from the next start of wisp.'
+      : want ? 'Encrypted. If pages stop loading, go back to Windows\' own and start wisp again.' : '';
+    $('o-dns-note').hidden = !note;
+    if ($('o-dns-note').textContent !== note) $('o-dns-note').textContent = note;
+  }
+  $('o-dns').onchange = e => {
+    picked = e.target.value === 'own';
+    if (picked) { $('o-dns-url').value = ''; dns(); $('o-dns-url').focus(); } else { e.target.blur(); post('dns:' + e.target.value); }
+  };
+  $('o-dns-form').onsubmit = () => { const u = $('o-dns-url').value.trim(); if (u) { picked = false; $('o-dns-url').blur(); post('dns:' + u); } return false; };
   $('o-pull').onchange = e => post('pull:' + (e.target.checked ? 1 : 0));
   $('o-upd').onchange = e => post('checkupd:' + (e.target.checked ? 1 : 0));
   $('upd-go').onclick = () => post('upd_open');
@@ -1632,7 +1671,8 @@
           pinned: names(x.pinned), lite: names(x.lite), loading: names(x.loading), sites, ads, proxied,
           prev: typeof x.prev === 'string' ? x.prev : '',
           wispMB: num(x.wispMB), freeMB: num(x.freeMB), floorMB: num(x.floorMB),
-          pull: x.pull !== false, updates: x.updates !== false, update: typeof x.update === 'string' ? x.update : '', busy: typeof x.busy === 'string' ? x.busy : '' };
+          pull: x.pull !== false, updates: x.updates !== false, update: typeof x.update === 'string' ? x.update : '',
+          dns: Array.isArray(x.dns) && x.dns.length === 3 && typeof x.dns[0] === 'string' ? x.dns : null, busy: typeof x.busy === 'string' ? x.busy : '' };
     P = new Set(S.pinned); L = new Set(S.lite); LD = new Set(S.loading);
     hub();
     showAds();

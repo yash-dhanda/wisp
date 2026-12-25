@@ -54,7 +54,7 @@ pub fn with_rule(text: &str) -> Option<String> {
 }
 
 /// Where the object under `key` of the outermost object begins in `text` (valid JSON), after its `{`.
-fn inside(text: &str, key: &str) -> Option<usize> {
+pub fn inside(text: &str, key: &str) -> Option<usize> {
     let s = text.as_bytes();
     let blank = |mut i: usize| {
         while s.get(i).is_some_and(u8::is_ascii_whitespace) {

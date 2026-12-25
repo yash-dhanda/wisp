@@ -187,6 +187,14 @@ browser and GPU process instead of starting their own; each profile is a separat
 in it, which keeps cookies and site data apart. Deleting a profile removes its site data, or does
 so at the next start if WebView2 still holds it.
 
+DNS on Windows: WebView2 reads who looks names up from `EBWebView\\Local State` in its folder, once, when it
+starts. wisp writes the service chosen in the sidebar there (`.dns` in the profiles folder) before the first
+page opens, so a change needs a new start of wisp. The folder of the profiles with a proxy always gets an
+address where nobody answers: they have no name to look up, and no page can make them.
+
+Hidden pages run at normal priority (`--disable-renderer-backgrounding`). At Chromium's idle priority they got no
+turn on a busy PC, and opening a profile, which waits for one, froze the window for up to 18 seconds.
+
 Profiles with a proxy share a second folder (`profiles\.webview2-proxy`), whose browser sends everything
 to a small relay inside wisp on 127.0.0.1. The relay knows each profile by a random password and passes
 its traffic to that profile's own proxy, which is how SOCKS5 proxies with a login work and why

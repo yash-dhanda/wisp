@@ -197,6 +197,45 @@ pub fn second_lock(env: &Path, dir: &Path, name: &str) {
     }
 }
 
+/// Give the browser in the folder `env` this DNS service (None: Windows looks names up), before it
+/// starts. Whether it has it now. One left over from wisp's last run writes that file when it ends, so
+/// if there is something to change it is waited for, `limit` at most.
+pub fn set_dns(env: &Path, url: Option<&str>, limit: std::time::Duration) -> bool {
+    use std::{os::windows::fs::OpenOptionsExt, time::Instant};
+    const IN_USE: i32 = 32; // ERROR_SHARING_VIOLATION
+    let data = env.join("EBWebView");
+    let (file, part, lock) = (data.join("Local State"), data.join("Local State.wisp"), data.join("lockfile"));
+    let read = || match std::fs::read_to_string(&file) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(String::new()),
+        text => text.ok(),
+    };
+    let has = |text: &str| crate::dns::current(text).as_deref() == url;
+    if read().is_some_and(|text| has(&text)) {
+        return true;
+    }
+    let end = Instant::now() + limit;
+    while std::fs::OpenOptions::new().read(true).share_mode(0).open(&lock).is_err_and(|e| e.raw_os_error() == Some(IN_USE)) {
+        if Instant::now() >= end {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let Some(text) = read() else { return false };
+    let Some(new) = crate::dns::with_dns(&text, url) else { return has(&text) };
+    // By a file of its own, so the browser's is never half written: the key to all cookies is in it.
+    let done = std::fs::create_dir_all(&data).and_then(|()| std::fs::write(&part, new)).and_then(|()| std::fs::rename(&part, &file));
+    if let Err(e) = &done {
+        eprintln!("wisp: the DNS setting could not be saved for the browser: {e}");
+        let _ = std::fs::remove_file(&part);
+    }
+    done.is_ok()
+}
+
+/// The folder of the profiles with a proxy.
+pub fn relay_env(root: &Path) -> PathBuf {
+    root.join(PROXIED).join(RELAY)
+}
+
 /// Where a profile's WebView2 browser lives, and the arguments to start it with, which replace wry's
 /// own. Without a proxy: the folder all such profiles share. With one, `relay` is what wisp's
 /// relay gave for it, and the folder is the one of all profiles on the relay. WebView2 reads the
@@ -215,7 +254,7 @@ pub fn environment(root: &Path, relay: Option<&Proxy>, autoplay: bool) -> Result
     if relay.is_none() {
         return Ok((root.join(SHARED), args));
     }
-    let dir = root.join(PROXIED).join(RELAY);
+    let dir = relay_env(root);
     std::fs::create_dir_all(&dir).map_err(|e| format!("Could not make the browser folder for proxies: {e}"))?;
     Ok((dir, args))
 }
@@ -638,6 +677,33 @@ pub mod mem {
 mod tests {
     use super::*;
     use std::{fs, time::{Duration, Instant}};
+
+    #[test]
+    fn the_dns_choice_is_written_only_when_no_browser_has_the_folder() {
+        use std::{os::windows::fs::OpenOptionsExt, time::Duration};
+        let env = std::env::temp_dir().join(format!("wisp-dns-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&env);
+        let (file, lock) = (env.join("EBWebView").join("Local State"), env.join("EBWebView").join("lockfile"));
+        let (url, now) = ("https://1.1.1.1/dns-query", || crate::dns::current(&std::fs::read_to_string(&file).unwrap()));
+        assert!(super::set_dns(&env, None, Duration::ZERO));
+        assert!(!env.exists(), "nothing chosen: nothing written");
+        assert!(super::set_dns(&env, Some(url), Duration::ZERO));
+        assert_eq!(now().as_deref(), Some(url));
+        // As the browser holds it while it runs.
+        let hold = || std::fs::OpenOptions::new().write(true).create(true).truncate(true).share_mode(0).open(&lock).unwrap();
+        let held = hold();
+        assert!(super::set_dns(&env, Some(url), Duration::ZERO), "it has it already: no need to wait");
+        assert!(!super::set_dns(&env, None, Duration::from_millis(150)));
+        assert_eq!(now().as_deref(), Some(url), "not touched while the browser runs");
+        let done = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            drop(held);
+        });
+        assert!(super::set_dns(&env, None, Duration::from_secs(5)));
+        done.join().unwrap();
+        assert_eq!(now(), None);
+        std::fs::remove_dir_all(&env).unwrap();
+    }
 
     #[test]
     fn settle_waits_for_the_browser_to_let_go_and_no_longer() {

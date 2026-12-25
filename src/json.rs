@@ -2,7 +2,7 @@
 //! list (`update`), what a page hands back (`userscripts`, `sharing`), a shared profile and
 //! cookie files (`share`). Writing needs no code of its own: `userscripts::js_string` is valid JSON.
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Json {
     Str(String),
     Obj(Vec<(String, Json)>),
