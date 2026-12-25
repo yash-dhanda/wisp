@@ -208,7 +208,7 @@ mod tests {
     #[test]
     fn the_big_list_is_exact_and_leaves_its_hosts_alone_at_home() {
         let b = |url: &str, page: &str| super::blocked_url(url, || page.to_string());
-        assert!(super::MORE.len() / 8 > 40_000 && super::MORE.len() % 8 == 0);
+        assert!(super::MORE.len() / 8 > 40_000 && super::MORE.len().is_multiple_of(8));
         let news = "https://news.example/";
         for hit in ["https://www.googletagmanager.com/gtm.js", "https://cdn.taboola.com/x", "https://WWW.GoogleTagManager.com:443/"] {
             assert!(b(hit, news), "{hit} should be blocked");

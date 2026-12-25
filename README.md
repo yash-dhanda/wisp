@@ -187,7 +187,7 @@ browser and GPU process instead of starting their own; each profile is a separat
 in it, which keeps cookies and site data apart. Deleting a profile removes its site data, or does
 so at the next start if WebView2 still holds it.
 
-DNS on Windows: WebView2 reads who looks names up from `EBWebView\\Local State` in its folder, once, when it
+DNS on Windows: WebView2 reads who looks names up from `EBWebView\Local State` in its folder, once, when it
 starts. wisp writes the service chosen in the sidebar there (`.dns` in the profiles folder) before the first
 page opens, so a change needs a new start of wisp. The folder of the profiles with a proxy always gets an
 address where nobody answers: they have no name to look up, and no page can make them.
