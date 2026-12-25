@@ -77,8 +77,9 @@ class AppTest {
     /** What is on the screen, the top window first. UiAutomation answers from a copy that misses changes, so that is thrown away first. */
     private fun nodes(topOnly: Boolean = false, web: Boolean = true): List<AccessibilityNodeInfo> {
         if (Build.VERSION.SDK_INT >= 34) ui.clearCache() else ui.serviceInfo = ui.serviceInfo
-        val windows = ui.windows.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }.sortedByDescending { it.layer }
-        return (if (topOnly) windows.take(1) else windows).flatMap { inside(it.root, web) }
+        // Android 12 goes on listing its print window, empty, after that has closed.
+        val windows = ui.windows.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }.sortedByDescending { it.layer }.mapNotNull { it.root }
+        return (if (topOnly) windows.take(1) else windows).flatMap { inside(it, web) }
     }
     /** wisp's own text boxes in the window on top. A page may have some too. */
     private fun boxes() = nodes(true, web = false).filter { it.isEditable }
