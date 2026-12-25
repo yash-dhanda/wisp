@@ -71,6 +71,7 @@ class HubTest {
         val before = site.exactly("/ck?")
         main { hub.setHome(site.page("home")); hub.open("n") }
         waitFor("the new profile's start page") { site.count("/page-home") == 1 && site.exactly("/ck?") == before + 1 }
+        waitFor("it to be in the history, which waits for its title") { main { hub.state.value.history.size } == 1 }
         // Clearing an awake profile signs it out: its page comes back without its cookie.
         main { hub.go(site.page("x")) }
         waitFor("n's second page") { main { hub.state.value.history.size } == 2 }

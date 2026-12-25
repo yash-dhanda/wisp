@@ -430,9 +430,11 @@ class AppTest {
         waitFor("web's page again") { stage.saw("/page-web", "http").size == 2 }
 
         // A page that asks for name lookups gets none: they would ask the phone's DNS, not the proxy.
-        // On a busy computer WebView now and then leaves out all hints of a page, so there are three tries. But a try with only
-        // some of them refused is a leak, and so is one where Android was asked for a name after all.
+        // Now and then WebView gives a page view no lookups at all, for as long as that lives. So there are three tries, each with a
+        // new profile. But a try with only some of them refused is a leak, and so is one where Android was asked for a name after all.
         for (n in 1..3) {
+            fresh("hints$n", stage.far("/page-hints$n"), stage.proxy(ProxyKind.Http))
+            waitFor("wisp's own test of its proxy, for which this process looks a name up", 60) { state.proxyHealth["hints$n"] != null }
             val refused = Wall.refused(); val since = System.currentTimeMillis()
             main { hub.go(stage.far("/hints?$n")) }
             waitFor("the page with hints") { stage.saw("/hints", "http").size == n }
