@@ -8,6 +8,7 @@ import android.content.ContentUris
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
+import android.graphics.Rect
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -188,9 +189,9 @@ class AppTest {
             .useLines { lines -> lines.count { "Handler::run: " in it && " ${Process.myUid()} " in it } }
 
     private fun drag(from: Float, to: Float) {
-        val dm = app.resources.displayMetrics
-        val x = dm.widthPixels / 2f; val down = SystemClock.uptimeMillis(); val steps = 30
-        fun send(action: Int, y: Float) = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x, y * dm.heightPixels, 0).let { it.source = InputDevice.SOURCE_TOUCHSCREEN; ui.injectInputEvent(it, true); it.recycle() }
+        val page = main { hub.pageOf(state.active!!)!!.let { v -> IntArray(2).also(v::getLocationOnScreen).let { (x, y) -> Rect(x, y, x + v.width, y + v.height) } } }
+        val x = page.exactCenterX(); val down = SystemClock.uptimeMillis(); val steps = 30
+        fun send(action: Int, y: Float) = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x, page.top + y * page.height(), 0).let { it.source = InputDevice.SOURCE_TOUCHSCREEN; ui.injectInputEvent(it, true); it.recycle() }
         send(MotionEvent.ACTION_DOWN, from)
         for (i in 1..steps) { SystemClock.sleep(14); send(MotionEvent.ACTION_MOVE, from + (to - from) * i / steps) }
         SystemClock.sleep(60)
