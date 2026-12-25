@@ -390,6 +390,26 @@ impl Lab {
                     ensure(reached <= through, &format!("{reached} requests, {through} of them through the proxy"))
                 })?;
             }
+            if cfg!(windows) && *kind == Kind::Http {
+                self.check("ads are stopped until the user lets a site show them", |lab| {
+                    // What was not stopped reaches the proxy, which sends every name to the test's own site.
+                    let ads = || mock.asked().iter().filter(|a| a.contains("doubleclick.net") || a.contains("googletagmanager.com")).count();
+                    const SHIELD: &str = "[$('ads').hidden, $('ads').textContent.trim(), $('ads').getAttribute('aria-pressed')].join()";
+                    let from = lab.site.seen().len();
+                    lab.say(&format!("go:http://{FAR}/ads"))?;
+                    lab.asked("/ads-over", &[], from)?;
+                    lab.shows(SHIELD, "false,2,true")?;
+                    ensure(ads() == 0, "an ad was asked for")?;
+                    lab.click("$('ads').click()")?;
+                    lab.until("the ads to be asked for", |_, _| (ads() == 2).then_some(()))?;
+                    lab.shows(SHIELD, "false,,false")?;
+                    let from = lab.site.seen().len();
+                    lab.click("$('ads').click()")?;
+                    lab.asked("/ads-over", &[], from)?;
+                    lab.shows(SHIELD, "false,2,true")?;
+                    ensure(ads() == 2, "an ad was asked for although they are stopped again")
+                })?;
+            }
             self.check(&format!("a {name} proxy that says no loads nothing, and says why"), |lab| {
                 lab.say(&format!("netset:{name}\t{name}\t127.0.0.1\t{port}\talice\twrong"))?;
                 let from = lab.site.seen().len();
@@ -567,6 +587,10 @@ fn answer(mut s: TcpStream, seen: &Mutex<Vec<(String, String)>>, shares: &Mutex<
         if path.starts_with("/local") {
             more = "Content-Type: text/html\r\n".to_string();
             body = format!("<link rel=icon href='data:,'><script>new Image().src='http://127.0.0.1:{}/leak'</script>", s.local_addr().ok()?.port()).into_bytes();
+        }
+        if path == "/ads" {
+            more = "Content-Type: text/html\r\nCache-Control: no-store\r\n".to_string();
+            body = b"<link rel=icon href='data:,'><script>Promise.all(['ad.doubleclick.net','www.googletagmanager.com'].map(h=>new Promise(r=>{const i=new Image();i.onload=i.onerror=r;i.src='http://'+h+'/x.gif?'+Math.random();document.documentElement.append(i)}))).then(()=>fetch('/ads-over'))</script>".to_vec();
         }
         if path.starts_with("/udp?") {
             more = "Content-Type: text/html\r\n".to_string();
