@@ -121,6 +121,7 @@ new Image().src='/tried?'+encodeURIComponent(said);
                 out, "200 OK", "text/html", page("Hints", (1..5).joinToString("") { "<link rel=dns-prefetch href='//tag$it-${path.hashCode()}.$FAR'>" }),
                 "Link: <http://head-${path.hashCode()}.$FAR>; rel=dns-prefetch\r\nX-DNS-Prefetch-Control: on\r\n",
             )
+            path.startsWith("/mic") -> reply(out, "200 OK", "text/html", page("Mic", "<script>navigator.mediaDevices.getUserMedia({audio:true}).catch(e=>new Image().src='/mic-said?'+e.name)</script>"))
             path.startsWith("/ads") -> reply(out, "200 OK", "text/html", page("Ads", ADS.joinToString("") { "<img src='http://$it/x.gif'>" }))
             path.startsWith("/members") ->
                 if (parseBasic(head.header("Authorization")) == USER to PASS) reply(out, "200 OK", "text/html", page("Members"))

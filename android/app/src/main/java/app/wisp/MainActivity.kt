@@ -11,6 +11,7 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -20,6 +21,7 @@ import android.os.PowerManager
 import android.print.PrintManager
 import android.provider.Settings
 import android.text.InputType
+import android.view.KeyEvent
 import android.view.View
 import android.view.WindowManager
 import android.webkit.PermissionRequest
@@ -90,6 +92,12 @@ class MainActivity : ComponentActivity(), HubHost {
     private val askBrowser = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {}
 
     override fun onStart() { super.onStart(); runCatching { hub.keeperUpdate() } } // retry a background start Android refused
+    /** The phone turned light or dark: the clock and the battery in the bar need the other colour. The activity itself stays. */
+    override fun onConfigurationChanged(newConfig: Configuration) { super.onConfigurationChanged(newConfig); enableEdgeToEdge() }
+
+    /** A phone's MENU key has nothing to open here. On Android 10 it opened an empty window that took every key after it. */
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean = event.keyCode == KeyEvent.KEYCODE_MENU || super.dispatchKeyEvent(event)
+
     override fun onStop() { super.onStop(); hub.saveLogins() } // from here on Android may stop wisp at any time
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -237,21 +245,32 @@ class MainActivity : ComponentActivity(), HubHost {
         return try { pickFiles.launch(params.createIntent()); true } catch (_: ActivityNotFoundException) { files = null; false }
     }
 
+    /** The questions of pages that are on screen now, by profile. */
+    private val questions = ArrayList<Pair<String, AlertDialog>>()
+    private fun AlertDialog.Builder.ask(profile: String, closed: () -> Unit) {
+        val d = create()
+        questions.add(profile to d)
+        d.setOnDismissListener { questions.removeAll { it.second === d }; closed() }
+        d.show()
+    }
+    override fun closeQuestions(profile: String) { for ((p, d) in questions.toList()) if (p == profile) runCatching { d.dismiss() } }
+
     override fun askPermission(profile: String, request: PermissionRequest) {
+        var answered = false
         val wants = request.resources.mapNotNull { label(it) }.distinct()
         if (wants.isEmpty()) return request.deny()
         AlertDialog.Builder(this)
             .setTitle("${request.origin.host} wants your ${wants.joinToString(" and ")}")
             .setMessage("Only in the profile $profile, while this page is open.")
             .setPositiveButton("Allow") { _, _ ->
+                answered = true
                 pending?.deny()
                 pending = request
                 val android = request.resources.mapNotNull { androidPermission(it) }.toTypedArray()
                 if (android.isEmpty()) grantWhatAndroidAllows() else askAndroid.launch(android)
             }
-            .setNegativeButton("Block") { _, _ -> request.deny() }
-            .setOnCancelListener { request.deny() }
-            .show()
+            .setNegativeButton("Block", null)
+            .ask(profile) { if (!answered) runCatching { request.deny() } } // Block, back, a tap beside it, or its page is gone
     }
 
     override fun askLogin(profile: String, host: String, safe: Boolean, done: (Pair<String, String>?) -> Unit) {
@@ -267,8 +286,7 @@ class MainActivity : ComponentActivity(), HubHost {
             .setView(box)
             .setPositiveButton("Sign in") { _, _ -> answer(user.text.toString() to pass.text.toString()) }
             .setNegativeButton("Cancel", null)
-            .setOnDismissListener { answer(null) } // Cancel, back, or a tap beside it
-            .show()
+            .ask(profile) { answer(null) } // Cancel, back, a tap beside it, or its page is gone
     }
 
     private fun label(resource: String) = when (resource) {

@@ -46,6 +46,8 @@ interface HubHost {
     fun askPermission(profile: String, request: PermissionRequest)
     /** The site at `host` wants a name and password. `safe`: the page is an https one. `done` gets what was typed, or null. */
     fun askLogin(profile: String, host: String, safe: Boolean, done: (Pair<String, String>?) -> Unit)
+    /** Take away what a page of `profile` asks (askPermission, askLogin): that page is gone or not on screen any more. */
+    fun closeQuestions(profile: String)
     fun showFullscreen(view: View?, callback: WebChromeClient.CustomViewCallback?)
     fun download(profile: String, engineId: String, url: String, userAgent: String, contentDisposition: String, mimeType: String)
     /** Open a link in another app. `from`: the profile with a proxy it comes from, whose user is asked first, since the other app does not use that proxy. */
@@ -293,7 +295,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
 
     private fun show(name: String) {
         if (active != name) {
-            active?.let { snapshot(it) }
+            active?.let { snapshot(it); host?.closeQuestions(it) }
             previous = active
             active = name
         }
@@ -330,7 +332,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
         guarded("flushValues") { l.page.bridge?.flush() }
         guarded("removeView") { (l.page.view.parent as? ViewGroup)?.removeView(l.page.view) }
         l.page.view.destroy() // first: a dead WebView must never be left alive by a later failure
-        if (active == name) { active = null; fullscreenOn = false; host?.showFullscreen(null, null) }
+        if (active == name) { active = null; fullscreenOn = false; host?.showFullscreen(null, null); host?.closeQuestions(name) }
         guarded("saveAwake") { saveAwake() }
         guarded("keeperUpdate") { keeperUpdate() }
     }
@@ -740,6 +742,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
     override fun onLoading(profile: String, loading: Boolean) {
         val l = live[profile]
         l?.loading = loading
+        if (loading) host?.closeQuestions(profile) // the page before this one asked them
         // A reload or a step back sends no new title: the end of the load counts as the visit too.
         if (l != null && !loading) { visited(profile, l, l.page.view.title.orEmpty()); loginsChanged(profile) }
         publish()
@@ -795,6 +798,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
         val h = host
         if (h == null || profile != active) request.deny() else h.askPermission(profile, request)
     }
+    override fun onPermissionGone(profile: String) { host?.closeQuestions(profile) }
     override fun onSiteLogin(profile: String, handler: HttpAuthHandler, host: String?) {
         val h = this.host
         val page = live[profile]?.page?.url.orEmpty()

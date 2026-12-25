@@ -19,6 +19,7 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import androidx.core.view.WindowCompat
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
@@ -526,12 +527,15 @@ class AppTest {
     @Test fun i_pagesAreToldThePhonesLightOrDark() {
         fun phone(dark: Boolean) = ui.executeShellCommand("cmd uimode night " + if (dark) "yes" else "no").close()
         fun told(name: String) = js(name, "matchMedia('(prefers-color-scheme: dark)').matches")
+        fun darkClock() = main { WindowCompat.getInsetsController(activity.window, activity.window.decorView).isAppearanceLightStatusBars }
         try {
             phone(false); SystemClock.sleep(1_500)
             fresh("lamp"); waitFor("lamp's page") { stage.saw("/page-lamp").isNotEmpty() && "lamp" !in state.loading }
             assertEquals("light phone", "false", told("lamp"))
+            assertTrue("a dark clock on a light bar", darkClock())
             phone(true)
             waitFor("the open page to turn dark") { told("lamp") == "true" }
+            waitFor("the clock in the bar to turn light") { !darkClock() }
             SystemClock.sleep(800); tap("Menu"); shot("71-dark-menu"); ins.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
             main { hub.sleep("lamp"); hub.open("lamp") }
             waitFor("lamp again") { stage.saw("/page-lamp").size == 2 && "lamp" !in state.loading }
@@ -641,6 +645,29 @@ class AppTest {
         SystemClock.sleep(2_000)
         assertTrue("nothing asks", boxes().isEmpty() && !shows("Sign in to"))
         assertTrue(stage.saw("/members").size <= n + 1)
+    }
+
+    /** 127.0.0.1 counts as a secure page, which a page must be to ask for the microphone. */
+    @Test fun q_aQuestionGoesWithThePageThatAskedIt() {
+        fresh("asker", "http://127.0.0.1:${stage.port}/mic")
+        val asks = "127.0.0.1 wants your microphone"
+        waitFor("the question") { shows(asks) }
+        shot("98-permission")
+        main { hub.go(stage.near("/page-next")) }
+        waitFor("it to go with its page") { stage.saw("/page-next").isNotEmpty() && !shows(asks) }
+        main { hub.go("http://127.0.0.1:${stage.port}/mic?2") }
+        waitFor("the question again") { shows(asks) }
+        fresh("other")
+        waitFor("it not to lie over another profile") { !shows(asks) }
+        // Closed with the back key, the page is told no.
+        main { hub.open("asker"); hub.go("http://127.0.0.1:${stage.port}/mic?3") }
+        waitFor("the question once more") { shows(asks) }
+        ins.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+        waitFor("the page to be told no") { stage.saw("/mic-said?NotAllowedError").isNotEmpty() }
+        // The MENU key opens nothing.
+        tap("Profiles"); tap("Find or create profile")
+        ins.sendKeyDownUpSync(KeyEvent.KEYCODE_MENU); SystemClock.sleep(500)
+        assertEquals("one window of wisp", 1, ui.windows.count { it.type == AccessibilityWindowInfo.TYPE_APPLICATION })
     }
 
     @Test fun o_bookmarksAndHistoryHaveAScreen() {

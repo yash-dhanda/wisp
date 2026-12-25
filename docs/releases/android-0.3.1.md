@@ -1,0 +1,8 @@
+**Three small faults fixed, found by testing on Android 8 to 16.**
+
+**If you have 0.2.0 or older:** the Update button in the app downloads this version but does not open the installer. Get the file from browser.yashnas.xyz and open it over the old app. Your profiles and logins stay. From 0.3.0 the button works.
+
+**Fixed**
+- The clock and battery at the top could not be read after the phone changed between light and dark while wisp was open.
+- A site's question, for example for the microphone, stayed on the screen after its page was gone. Now it goes with the page, and with a change of profile.
+- On Android 10, the MENU key of a phone or keyboard could open an empty window that blocked every other key.
