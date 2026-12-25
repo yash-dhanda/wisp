@@ -39,7 +39,7 @@ private const val RETEST_MS = 20_000L // a failed test is tried again this much 
 private const val DATA_MS = 5_000L
 private const val LOGIN_MS = 1_000L // cookies are on the disk this long after a page changed them
 private const val NO_PROXY_HERE = "it uses a proxy, and this phone's Android System WebView cannot. Update it from the Play Store."
-private const val NOTE_MS = 1_500L // after a page that failed, its error page starts within this time
+private const val NOTE_MS = 1_500L // WebView tells late that a page has started: what came this shortly before belongs to that page
 private const val UPDATE_MS = 12 * 60 * 60 * 1000L
 
 /** The activity's side of things the Hub cannot do alone. */
@@ -48,8 +48,8 @@ interface HubHost {
     fun askPermission(profile: String, request: PermissionRequest)
     /** The site at `host` wants a name and password. `safe`: the page is an https one. `done` gets what was typed, or null. */
     fun askLogin(profile: String, host: String, safe: Boolean, done: (Pair<String, String>?) -> Unit)
-    /** Take away what a page of `profile` asks (askPermission, askLogin): that page is gone or not on screen any more. */
-    fun closeQuestions(profile: String)
+    /** Take away what a page of `profile` asked up to `until` (askPermission, askLogin): that page is gone or not on screen any more. */
+    fun closeQuestions(profile: String, until: Long = Long.MAX_VALUE)
     fun showFullscreen(view: View?, callback: WebChromeClient.CustomViewCallback?)
     fun download(profile: String, engineId: String, url: String, userAgent: String, contentDisposition: String, mimeType: String)
     /** Open a link in another app. `from`: the profile with a proxy it comes from, whose user is asked first, since the other app does not use that proxy. */
@@ -746,7 +746,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
         val l = live[profile]
         l?.loading = loading
         if (loading) {
-            host?.closeQuestions(profile) // the page before this one asked them
+            host?.closeQuestions(profile, SystemClock.uptimeMillis() - NOTE_MS) // the page before this one asked them
             forgetNote(profile)
         }
         // A reload or a step back sends no new title: the end of the load counts as the visit too.

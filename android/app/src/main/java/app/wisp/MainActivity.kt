@@ -18,6 +18,7 @@ import android.os.Bundle
 import android.os.Environment
 import android.os.PersistableBundle
 import android.os.PowerManager
+import android.os.SystemClock
 import android.print.PrintManager
 import android.provider.Settings
 import android.text.InputType
@@ -249,15 +250,15 @@ class MainActivity : ComponentActivity(), HubHost {
         return try { pickFiles.launch(params.createIntent()); true } catch (_: ActivityNotFoundException) { files = null; false }
     }
 
-    /** The questions of pages that are on screen now, by profile. */
-    private val questions = ArrayList<Pair<String, AlertDialog>>()
+    /** The questions of pages that are on screen now: whose, since when, and the window. */
+    private val questions = ArrayList<Triple<String, Long, AlertDialog>>()
     private fun AlertDialog.Builder.ask(profile: String, closed: () -> Unit) {
         val d = create()
-        questions.add(profile to d)
-        d.setOnDismissListener { questions.removeAll { it.second === d }; closed() }
+        questions.add(Triple(profile, SystemClock.uptimeMillis(), d))
+        d.setOnDismissListener { questions.removeAll { it.third === d }; closed() }
         d.show()
     }
-    override fun closeQuestions(profile: String) { for ((p, d) in questions.toList()) if (p == profile) runCatching { d.dismiss() } }
+    override fun closeQuestions(profile: String, until: Long) { for ((p, at, d) in questions.toList()) if (p == profile && at <= until) runCatching { d.dismiss() } }
 
     override fun askPermission(profile: String, request: PermissionRequest) {
         var answered = false

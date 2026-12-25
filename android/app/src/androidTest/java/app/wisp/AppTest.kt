@@ -19,6 +19,7 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import android.webkit.PermissionRequest
 import androidx.core.view.WindowCompat
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -670,6 +671,20 @@ class AppTest {
         waitFor("the question once more") { shows(asks) }
         ins.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
         waitFor("the page to be told no") { stage.saw("/mic-said?NotAllowedError").isNotEmpty() }
+        // WebView may tell late that a page has started, after that page has asked: its question stays. An old one goes.
+        var told = 0
+        val quick = object : PermissionRequest() {
+            override fun getOrigin(): Uri = Uri.parse("https://quick.invalid")
+            override fun getResources() = arrayOf(RESOURCE_AUDIO_CAPTURE)
+            override fun grant(resources: Array<out String>?) {}
+            override fun deny() { told++ }
+        }
+        main { hub.onPermission("asker", quick); hub.onLoading("asker", true) }
+        waitFor("the quick question to stay") { shows("quick.invalid wants your microphone") }
+        SystemClock.sleep(1_600)
+        assertEquals("nobody has answered it", 0, told)
+        main { hub.onLoading("asker", true); hub.onLoading("asker", false) }
+        waitFor("the old question to go") { told == 1 && !shows("quick.invalid") }
         // The MENU key opens nothing.
         tap("Profiles"); tap("Find or create profile")
         ins.sendKeyDownUpSync(KeyEvent.KEYCODE_MENU); SystemClock.sleep(500)
