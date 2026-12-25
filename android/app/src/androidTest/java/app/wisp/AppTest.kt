@@ -273,6 +273,46 @@ class AppTest {
         assertFalse("a page is not told it is in an app", js("work", "navigator.userAgent+navigator.userAgentData?.brands.map(b=>b.brand)").let { "wv" in it || "WebView" in it || "Version/" in it })
     }
 
+    /** 127.0.0.1 counts as a secure page, which a page must be to ask for the microphone. */
+    @Test fun a_questionGoesWithThePageThatAskedIt() {
+        assertFalse("this runs before any test with a proxy: from then on a page on 127.0.0.1 gets no way through wisp's helper", Wall.up)
+        fresh("asker", "http://127.0.0.1:${stage.port}/mic")
+        val asks = "127.0.0.1 wants your microphone"
+        waitFor("the question") { shows(asks) }
+        shot("98-permission")
+        main { hub.go(stage.near("/page-next")) }
+        waitFor("it to go with its page") { stage.saw("/page-next").isNotEmpty() && !shows(asks) }
+        main { hub.go("http://127.0.0.1:${stage.port}/mic?2") }
+        waitFor("the question again") { shows(asks) }
+        fresh("other")
+        waitFor("it not to lie over another profile") { !shows(asks) }
+        // Closed with the back key, the page is told no.
+        main { hub.open("asker"); hub.go("http://127.0.0.1:${stage.port}/mic?3") }
+        waitFor("the question once more") { shows(asks) }
+        ins.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+        waitFor("the page to be told no") { stage.saw("/mic-said?NotAllowedError").isNotEmpty() }
+        // WebView may tell late that a page has started, after that page has asked: its question stays. An old one goes.
+        var told = 0
+        val quick = object : PermissionRequest() {
+            override fun getOrigin(): Uri = Uri.parse("https://quick.invalid")
+            override fun getResources() = arrayOf(RESOURCE_AUDIO_CAPTURE)
+            override fun grant(resources: Array<out String>?) {}
+            override fun deny() { told++ }
+        }
+        main { hub.onPermission("asker", quick); hub.onLoading("asker", true) }
+        waitFor("the quick question to stay") { shows("quick.invalid wants your microphone") }
+        SystemClock.sleep(1_600)
+        assertEquals("nobody has answered it", 0, told)
+        main { hub.onLoading("asker", true); hub.onLoading("asker", false) }
+        waitFor("the old question to go") { told == 1 && !shows("quick.invalid") }
+        // The MENU key opens nothing.
+        tap("Profiles"); tap("Find or create profile")
+        ins.sendKeyDownUpSync(KeyEvent.KEYCODE_MENU); SystemClock.sleep(500)
+        assertEquals("one window of wisp", 1, ui.windows.count { it.type == AccessibilityWindowInfo.TYPE_APPLICATION })
+        // The CALL key stopped the app on Android 12. Elsewhere it opens the dialler.
+        if (Build.VERSION.SDK_INT in 31..32) { ins.sendKeyDownUpSync(KeyEvent.KEYCODE_CALL); SystemClock.sleep(500) }
+    }
+
     @Test fun b_aWholeProfileIsSharedOnceAndOnlyOnce() {
         fresh("giver", "/in"); waitFor("giver to sign in") { stage.saw("/saw?ck=tmp%3D2&ls=t0k3n").isNotEmpty() }
         fresh("other", "/page-other")
@@ -670,45 +710,6 @@ class AppTest {
         SystemClock.sleep(2_000)
         assertTrue("nothing asks", boxes().isEmpty() && !shows("Sign in to"))
         assertTrue(stage.saw("/members").size <= n + 1)
-    }
-
-    /** 127.0.0.1 counts as a secure page, which a page must be to ask for the microphone. */
-    @Test fun q_aQuestionGoesWithThePageThatAskedIt() {
-        fresh("asker", "http://127.0.0.1:${stage.port}/mic")
-        val asks = "127.0.0.1 wants your microphone"
-        waitFor("the question") { shows(asks) }
-        shot("98-permission")
-        main { hub.go(stage.near("/page-next")) }
-        waitFor("it to go with its page") { stage.saw("/page-next").isNotEmpty() && !shows(asks) }
-        main { hub.go("http://127.0.0.1:${stage.port}/mic?2") }
-        waitFor("the question again") { shows(asks) }
-        fresh("other")
-        waitFor("it not to lie over another profile") { !shows(asks) }
-        // Closed with the back key, the page is told no.
-        main { hub.open("asker"); hub.go("http://127.0.0.1:${stage.port}/mic?3") }
-        waitFor("the question once more") { shows(asks) }
-        ins.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
-        waitFor("the page to be told no") { stage.saw("/mic-said?NotAllowedError").isNotEmpty() }
-        // WebView may tell late that a page has started, after that page has asked: its question stays. An old one goes.
-        var told = 0
-        val quick = object : PermissionRequest() {
-            override fun getOrigin(): Uri = Uri.parse("https://quick.invalid")
-            override fun getResources() = arrayOf(RESOURCE_AUDIO_CAPTURE)
-            override fun grant(resources: Array<out String>?) {}
-            override fun deny() { told++ }
-        }
-        main { hub.onPermission("asker", quick); hub.onLoading("asker", true) }
-        waitFor("the quick question to stay") { shows("quick.invalid wants your microphone") }
-        SystemClock.sleep(1_600)
-        assertEquals("nobody has answered it", 0, told)
-        main { hub.onLoading("asker", true); hub.onLoading("asker", false) }
-        waitFor("the old question to go") { told == 1 && !shows("quick.invalid") }
-        // The MENU key opens nothing.
-        tap("Profiles"); tap("Find or create profile")
-        ins.sendKeyDownUpSync(KeyEvent.KEYCODE_MENU); SystemClock.sleep(500)
-        assertEquals("one window of wisp", 1, ui.windows.count { it.type == AccessibilityWindowInfo.TYPE_APPLICATION })
-        // The CALL key stopped the app on Android 12. Elsewhere it opens the dialler.
-        if (Build.VERSION.SDK_INT in 31..32) { ins.sendKeyDownUpSync(KeyEvent.KEYCODE_CALL); SystemClock.sleep(500) }
     }
 
     /** WebView goes on asking for a page's pictures for a moment after the page is gone, also when its profile was the last one with a proxy. */
