@@ -46,6 +46,8 @@ pub fn run(only: &str) -> Check {
     let _ = fs::remove_dir_all(&root);
     crate::stores::track();
     let el = EventLoopBuilder::<Msg>::with_user_event().build();
+    #[cfg(target_os = "macos")]
+    crate::mac::quit::install(el.create_proxy());
     let window = WindowBuilder::new().with_title("wisp app test").build(&el).map_err(|e| e.to_string())?;
     let mut app = App::new(Host::new(window), el.create_proxy(), root.clone()).map_err(|e| e.to_string())?;
     app.account.free = true;
@@ -797,6 +799,14 @@ impl Lab {
             lab.say(&format!("go:{page}?quit"))?;
             lab.asked("/in?quit", &["sid=secret1"], from)?;
             lab.settled("work")?;
+            // On macOS as from the Dock: asked what AppKit asks, the answer is "later", and the rest
+            // is what closing the window does.
+            #[cfg(target_os = "macos")]
+            let now = {
+                ensure(lab.act(|_| crate::mac::quit::ask())? == crate::mac::quit::LATER, "Quit from the Dock would end wisp with that unsent")?;
+                lab.until("the Quit to reach wisp", |app, _| app.by_dock.then(|| app.account.quit_now()))?
+            };
+            #[cfg(not(target_os = "macos"))]
             let now = lab.act(|app| {
                 app.save_awake();
                 app.account_quit()

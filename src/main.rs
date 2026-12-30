@@ -221,6 +221,9 @@ enum Msg {
     /// A wisp shortcut picked in the macOS menu bar: its word (see `mac::menu`).
     #[cfg(target_os = "macos")]
     Menu(&'static str),
+    /// Quit from the Dock, or a log out, which wisp answers once the last changes are sent.
+    #[cfg(target_os = "macos")]
+    Quit,
     /// The first page of a waking profile has arrived: (profile, address).
     Arrived(String, String),
     /// A profile finished loading a page.
@@ -407,6 +410,9 @@ struct App {
     max_live: usize,
     /// Free RAM to keep, in MB, 0 for none. Under it the pool puts profiles to sleep.
     floor_mb: u64,
+    /// The user quit from the Dock: AppKit waits to be told that wisp may end.
+    #[cfg(target_os = "macos")]
+    by_dock: bool,
     /// Profiles with a `pinned` / `lite` marker file in their folder. Read from disk once at
     /// start and changed together with the markers, so `sync` and `evict` touch no files.
     pinned: BTreeSet<String>,
@@ -549,6 +555,8 @@ impl App {
             active: None,
             max_live,
             floor_mb,
+            #[cfg(target_os = "macos")]
+            by_dock: false,
             pinned: BTreeSet::new(),
             lite: BTreeSet::new(),
             net: BTreeMap::new(),
@@ -1741,6 +1749,8 @@ impl App {
                 done => done.map(drop),
             },
             #[cfg(target_os = "macos")]
+            Msg::Quit => return self.dock_quit(),
+            #[cfg(target_os = "macos")]
             Msg::Menu(word) => match self.menu(word) {
                 Ok(false) => return,
                 done => done.map(drop),
@@ -2245,12 +2255,22 @@ fn main() -> Res {
     // Bench profiles are throwaway: keep them out of the real profile folder.
     let root = match bench {
         Some(_) => std::env::temp_dir().join(format!("wisp-bench-{}", std::process::id())),
-        None => data_root(),
+        // A debug build can be tried by hand in a folder of its own. Being outside wisp's own, it
+        // has the test Keychain entry too (`network::secret::service`) and no account server.
+        None => match std::env::var_os("WISP_DATA").filter(|_| cfg!(debug_assertions)).map(PathBuf::from) {
+            Some(dir) if dir.is_absolute() && !dir.starts_with(data_root()) => dir,
+            Some(_) => return Err("WISP_DATA must be a full path outside wisp's own folder".into()),
+            None => data_root(),
+        },
     };
 
     let event_loop = EventLoopBuilder::<Msg>::with_user_event().build();
     #[cfg(target_os = "macos")]
     mac::menu::install(event_loop.create_proxy());
+    #[cfg(target_os = "macos")]
+    if bench.is_none() {
+        mac::quit::install(event_loop.create_proxy());
+    }
     let builder = WindowBuilder::new().with_title("wisp").with_inner_size(LogicalSize::new(1280, 800));
     #[cfg(target_os = "macos")]
     let builder = mac::window::configure(builder);
@@ -2281,7 +2301,14 @@ fn main() -> Res {
     }
     // Bench: set once the run is over; from then on the loop only turns to remove its data stores.
     let mut removal: Option<stores::Removal> = None;
+    // The Dock's Quit has been answered: AppKit ends wisp in a moment.
+    #[cfg(target_os = "macos")]
+    let mut answered = false;
     event_loop.run(move |event, _, flow| {
+        #[cfg(target_os = "macos")]
+        if answered {
+            return;
+        }
         if let Some(r) = removal.as_mut() {
             if r.done() {
                 let _ = fs::remove_dir_all(&root);
@@ -2327,6 +2354,13 @@ fn main() -> Res {
         }
         if app.account.quit_now() {
             app.close_all();
+            #[cfg(target_os = "macos")]
+            if app.by_dock {
+                mac::quit::allow();
+                answered = true;
+                *flow = ControlFlow::Wait;
+                return;
+            }
             *flow = ControlFlow::Exit;
         }
         if *flow == ControlFlow::Exit {
