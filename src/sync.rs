@@ -1005,6 +1005,8 @@ mod tests {
             let said = |status, text: &str| (status, text.to_string(), Vec::new());
             let Some(state) = kept.sessions.iter().find(|(t, _)| *t == token).map(|(_, s)| *s) else { return said(401, r#"{"error":"Log in again."}"#) };
             let works = state == "active" || state == "handover";
+            // Replaced, and the password was changed since: the server takes nothing more, and tells only a PUT so.
+            let (shut, state) = (state == "shut", if state == "shut" { "replaced" } else { state });
             let version: u64 = head("X-Wisp-Version").parse().unwrap_or(0);
             match (method, path) {
                 ("GET", "/state") => said(200, &format!(r#"{{"state":"{state}","other":{}}}"#, if state == "active" { "null" } else { r#"{"device":"iPhone","at":5}"# })),
@@ -1020,6 +1022,9 @@ mod tests {
                     let id = path.strip_prefix("/records/").unwrap().to_string();
                     let old = kept.records.get(&id).cloned();
                     let have = old.as_ref().map_or(0, |o| o.0);
+                    if shut && method == "PUT" {
+                        return said(409, r#"{"error":"The password was changed. Log in again to save this.","version":0}"#);
+                    }
                     if !works && !(method == "PUT" && state == "replaced" && old.is_none()) {
                         return said(403, r#"{"error":"You logged in on another device.","state":"replaced"}"#);
                     }
@@ -1461,6 +1466,41 @@ mod tests {
         a.leave().unwrap();
         assert_eq!(a.files.names(), ["mute"], "what could not be sent stays");
         assert_eq!(wire.alive().len(), 2);
+    }
+
+    /// It was away while another device took over and changed the password: the server takes nothing from it any more.
+    #[test]
+    fn a_device_shut_out_by_a_new_password_keeps_all_it_had_not_sent() {
+        let lost = |only: &'static str| move |method: &str, path: &str| (method == "PUT" && path.ends_with(only)).then(|| Err("The connection to the server was lost.".into()));
+        let wire = Fake::default();
+        let mut a = with_bookmarks(&wire);
+        a.sign_in("same", "s");
+        wire.lie(lost(COMMON));
+        assert!(a.sync(&wire, Goal::Full).is_err());
+        a.sign_in("work", "2");
+        a.sign_in("draft", "d");
+        a.sign_in("late", "l");
+        wire.lie(lost(""));
+        assert!(a.sync(&wire, Goal::Full).is_err());
+        assert!(a.files.item(Some("draft".into())).sending.is_some(), "tried once already: a 403 now would pass for a lost answer");
+        assert!(a.files.item(None).sending.is_some());
+        wire.honest();
+        let puts = wire.kept.lock().unwrap().puts;
+
+        wire.set(&a.token, "shut");
+        for _ in 0..2 {
+            let Ok(End::Replaced(_, left)) = a.sync(&wire, Goal::Look) else { panic!() };
+            assert_eq!(left.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["draft", "late", "work", SHARED]);
+            a.leave().unwrap();
+            assert_eq!(a.all(), pairs(&[("draft", "d"), ("late", "l"), ("work", "2")]), "only what is safe there goes");
+            assert_eq!(bookmarks(&a).as_deref(), Some(BOOKMARKS));
+        }
+        assert_eq!(wire.kept.lock().unwrap().puts, puts, "nothing got in");
+        // Logged in here with the new password.
+        wire.set(&a.token, "active");
+        synced(a.sync(&wire, Goal::Full));
+        assert_eq!(a.all(), pairs(&[("draft", "d"), ("late", "l"), ("same", "s"), ("work", "2")]));
+        assert!(a.files.unsaved().is_empty());
     }
 
     #[test]
@@ -1997,5 +2037,56 @@ mod tests {
         Session { wire: &wire, user: &user, token: &b.token }.erase(&root).unwrap();
         assert_eq!(run(&mut b, Goal::Full), Err(Fault::LoggedOut));
         assert_eq!(b.all().len(), 4, "the account is gone, what is here is not");
+    }
+
+    /// The same against `site/worker/dev.sh`, by a password change and by the recovery code.
+    #[test]
+    fn a_device_shut_out_by_the_real_server_keeps_all_it_had_not_sent() {
+        struct NoPut<'a>(&'a dyn Wire);
+        impl Wire for NoPut<'_> {
+            fn send(&self, method: &str, path: &str, headers: &[(&str, &str)], body: &[u8], most: usize) -> Say {
+                if method == "PUT" { Err("The connection to the server was lost.".into()) } else { self.0.send(method, path, headers, body, most) }
+            }
+        }
+        let Some(wire) = account::local_server() else { return };
+        for by_code in [false, true] {
+            let user = format!("s{}", account::hex_of(&account::random::<6>()));
+            let (root, newer, data, code) = (account::Root::new(&user, "correct horse"), account::Root::new(&user, "a new password"), account::random(), account::random());
+            let token = account::create(&wire, &account::New { user: &user, root: &root, data: &data, recovery: &code, device: "Mac" }).unwrap();
+            let run = |d: &mut Device, wire: &dyn Wire, goal| {
+                let token = d.token.clone();
+                Sync { session: Session { wire, user: &user, token: &token }, data, desk: d }.run(goal)
+            };
+            let mut a = Device::new("", data);
+            a.token = token;
+            a.sign_in("same", "s");
+            a.sign_in("work", "1");
+            synced(run(&mut a, &wire, Goal::Full));
+            a.sign_in("work", "2");
+            a.sign_in("draft", "d");
+            assert!(run(&mut a, &NoPut(&wire), Goal::Full).is_err());
+            assert!(a.files.item(Some("draft".into())).sending.is_some());
+
+            let b = if by_code {
+                account::recover(&wire, &user, &code, &newer, "PC").unwrap().0.session
+            } else {
+                let b = account::login(&wire, &user, &root, "PC").unwrap().session;
+                let there = Session { wire: &wire, user: &user, token: &b };
+                there.now().unwrap();
+                there.password(&root, &newer, &data).unwrap();
+                b
+            };
+            assert!(matches!(run(&mut a, &wire, Goal::Look), Ok(End::Replaced(Some(o), t)) if o.device == "PC" && t.iter().map(|t| t.name.as_str()).eq(["draft", "work"])));
+            a.leave().unwrap();
+            assert_eq!(a.all(), pairs(&[("draft", "d"), ("work", "2")]));
+            let there = Session { wire: &wire, user: &user, token: &b };
+            assert_eq!(there.records().unwrap().len(), 2, "nothing got in");
+            there.release().unwrap();
+
+            a.token = account::login(&wire, &user, &newer, "Mac").unwrap().session;
+            synced(run(&mut a, &wire, Goal::Full));
+            assert_eq!(a.all(), pairs(&[("draft", "d"), ("same", "s"), ("work", "2")]));
+            Session { wire: &wire, user: &user, token: &a.token }.erase(&newer).unwrap();
+        }
     }
 }

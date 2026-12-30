@@ -1,7 +1,7 @@
 // wisp accounts: a username's profiles, sealed on the device with a key this server never sees, for the one device that is logged in.
 // The design, with every request and state: docs/superpowers/specs/2026-12-30-accounts-design.md.
 import { DurableObject } from "cloudflare:workers";
-import { headers, json, readUpTo } from "./common.js";
+import { headers, json, readUpTo, sender } from "./common.js";
 
 const MB = 1024 * 1024;
 const MAX_RECORD = 6 * MB;
@@ -15,7 +15,7 @@ const SEEN_MS = 45_000; // a device heard from this recently is probably still r
 const WAIT_MS = 40_000;
 const TRIES = 10;
 const LOCK_MS = 15 * 60_000;
-const OLD_SESSIONS = 10; // so many replaced devices still learn that they were
+const OLD_SESSIONS = 10; // so many replaced and shut out devices still learn that they were
 
 const b64 = (bytes) => btoa(String.fromCharCode(...new Uint8Array(bytes))).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
 const hash = async (text) => b64(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)));
@@ -54,11 +54,16 @@ export class Account extends DurableObject {
     return ok({ session: token }, 201);
   }
 
-  /** Whether `secret` is the account's `column`. Null when it is; else the answer to give. Wrong ones are counted. */
+  /**
+   * Whether `secret` is the account's `column`. Null when it is; else the answer to give. Wrong passwords are counted.
+   * Recovery codes are not, and no lock stops them: nobody can guess 160 random bits, and it is the owner's way in while
+   * a stranger's wrong passwords keep the account locked.
+   */
   async refuse(column, secret, what) {
     const given = await hash(secret);
     const acc = this.account();
     if (!acc) return wrong(what);
+    if (column === "recovery") return same(acc.recovery, given) ? null : wrong(what);
     if (acc.locked > Date.now()) return no("Too many wrong tries. Wait 15 minutes.", 429);
     if (same(acc[column], given)) {
       if (acc.fails) this.sql.exec("UPDATE account SET fails = 0");
@@ -82,8 +87,18 @@ export class Account extends DurableObject {
     const a = await hash(auth);
     const refused = await this.refuse("recovery", recovery_auth, "recovery code");
     if (refused) return refused;
-    this.sql.exec("UPDATE account SET auth = ?, wrapped = ?", a, wrapped);
+    this.sql.exec("UPDATE account SET auth = ?, wrapped = ?, fails = 0, locked = 0", a, wrapped);
+    this.shutOut();
     return this.enter(device);
+  }
+
+  /**
+   * The password is new: whoever got in with the old one is out, but for the session `but`. The rows stay, as "shut": an
+   * honest device among them must learn that it was replaced, not only that it has to log in again.
+   */
+  shutOut(but = "") {
+    this.sql.exec("UPDATE session SET at = ? WHERE state IN ('active', 'waiting') AND id != ?", Date.now(), but);
+    this.sql.exec("UPDATE session SET state = 'shut' WHERE id != ?", but);
   }
 
   /** A new session: active at once, or waiting while the device that is active now is still there to send its changes. */
@@ -98,7 +113,7 @@ export class Account extends DurableObject {
       this.sql.exec("UPDATE session SET state = 'replaced', at = ? WHERE state = 'waiting'", now); // only the newest one waits
       if (!wait) this.sql.exec("UPDATE session SET state = 'replaced', at = ? WHERE state = 'active'", now);
       this.sql.exec("INSERT INTO session VALUES (?, ?, ?, ?, ?)", id, wait ? "waiting" : "active", device, now, now);
-      this.sql.exec("DELETE FROM session WHERE state = 'replaced' AND id NOT IN (SELECT id FROM session WHERE state = 'replaced' ORDER BY at DESC LIMIT ?)", OLD_SESSIONS);
+      this.sql.exec("DELETE FROM session WHERE state IN ('replaced', 'shut') AND id NOT IN (SELECT id FROM session WHERE state IN ('replaced', 'shut') ORDER BY at DESC LIMIT ?)", OLD_SESSIONS);
     });
     return ok({ session: token, wrapped: this.account().wrapped, ...this.describe(id) });
   }
@@ -120,11 +135,11 @@ export class Account extends DurableObject {
     if (w && (w.at + WAIT_MS <= Date.now() || !this.active())) this.promote(w.id);
   }
 
-  /** What `GET /state` says about a session. */
+  /** What `GET /state` says about a session. One that is shut out hears "replaced", which every wisp knows. */
   describe(id) {
     const me = this.sql.exec("SELECT * FROM session WHERE id = ?", id).toArray()[0];
     const next = this.waiting();
-    const state = me.state === "active" && next ? "handover" : me.state;
+    const state = me.state === "active" && next ? "handover" : me.state === "shut" ? "replaced" : me.state;
     const other = state === "waiting" || state === "replaced" ? this.active() : state === "handover" ? next : null;
     return { state, other: other ? { device: other.device, at: other.at } : null };
   }
@@ -134,10 +149,14 @@ export class Account extends DurableObject {
     const id = await hash(token);
     if (!this.account()) return null;
     this.settle();
-    if (!this.sql.exec("SELECT 1 FROM session WHERE id = ?", id).toArray().length) return null;
+    const me = this.sql.exec("SELECT state FROM session WHERE id = ?", id).toArray()[0];
+    if (!me) return null;
     this.sql.exec("UPDATE session SET seen = ? WHERE id = ?", Date.now(), id);
-    return { id, ...this.describe(id) };
+    return { id, shut: me.state === "shut", ...this.describe(id) };
   }
+
+  /** Whether a token is of any use, asked before a big body is read. */
+  async knows(token) { return !!(await this.session(token)); }
 
   busy() {
     const now = Date.now();
@@ -147,10 +166,10 @@ export class Account extends DurableObject {
 
   /** Everything a logged-in device asks. `bytes` is a record's new content. */
   async ask(token, method, path, { body, bytes, version } = {}) {
-    if (this.busy()) return no("Too many requests. Wait a minute.", 429);
     const s = await this.session(token);
-    if (!s) return unknown();
-    const { id, state, other } = s;
+    if (!s) return unknown(); // not counted: anybody can send these, and the allowance is the owner's
+    if (this.busy()) return no("Too many requests. Wait a minute.", 429);
+    const { id, state, other, shut } = s;
     if (method === "GET" && path === "/state") return ok({ state, other });
     if (method === "POST" && path === "/release") {
       this.sql.exec("DELETE FROM session WHERE id = ? AND state != 'active'", id);
@@ -165,6 +184,9 @@ export class Account extends DurableObject {
     const works = state === "active" || state === "handover";
     const record = path.startsWith("/records/") ? path.slice(9) : null;
     if (record !== null && !RECORD.test(record)) return no("Not found", 404);
+    // Not a 403: a wisp whose earlier answer got lost takes that for "the server has it already", and would remove the profile.
+    // This says "not saved", whatever is here, so the profile stays on the device.
+    if (method === "PUT" && record && shut) return no("The password was changed. Log in again to save this.", 409, { version: 0 });
     if (method === "PUT" && record && (works || state === "replaced")) return this.put(record, version, bytes, works);
     if (!works) return no(state === "waiting" ? "The other device is still sending its changes." : "You logged in on another device.", 403, { state, other });
     if (method === "POST" && path === "/password") {
@@ -172,6 +194,7 @@ export class Account extends DurableObject {
       const refused = await this.refuse("auth", body.old_auth, "password");
       if (refused) return refused;
       this.sql.exec("UPDATE account SET auth = ?, wrapped = ?", a, body.wrapped);
+      this.shutOut(id);
       return ok();
     }
     if (method === "GET" && path === "/records") {
@@ -275,7 +298,7 @@ export async function account(request, env) {
 
   if (Object.hasOwn(OPEN, path)) {
     if (request.method !== "POST") return json({ error: "Not found" }, 404);
-    const who = request.headers.get("cf-connecting-ip") ?? "local";
+    const who = sender(request.headers.get("cf-connecting-ip"));
     const limited = async (limit) => limit && !(await limit.limit({ key: who })).success;
     if ((await limited(env.ACCOUNT_LIMIT)) || (path === "/new" && (await limited(env.ACCOUNT_NEW_LIMIT)))) return json({ error: "Too many tries. Wait a minute." }, 429);
     const [method, ...names] = OPEN[path];
@@ -305,6 +328,7 @@ export async function account(request, env) {
   if (request.method === "PUT") {
     const tooBig = () => json({ error: "This profile is too big to sync (6 MB at most).", code: "big" }, 413);
     if (Number(request.headers.get("content-length") ?? 0) > MAX_RECORD) return tooBig();
+    if (!(await stub.knows(token))) return json({ error: "Log in again." }, 401);
     more.bytes = await readUpTo(request, MAX_RECORD);
     if (!more.bytes) return tooBig();
     if (more.bytes.byteLength < 33 || new TextDecoder("latin1").decode(more.bytes.subarray(0, 4)) !== MAGIC) return bad();

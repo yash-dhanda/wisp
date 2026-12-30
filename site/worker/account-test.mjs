@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import * as k from "./account-crypto.mjs";
+import { sender } from "./common.js";
 
 const base = (process.argv[2] ?? "http://127.0.0.1:8799") + "/api/account";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -28,6 +29,22 @@ async function login(a, device = "iPhone") {
   const [s, b] = await post("/login", { user: a.user, auth: a.body.auth, device });
   assert.equal(s, 200, JSON.stringify(b));
   return { device: new Device(a.user, b.session), ...b };
+}
+/** The requests that give account `a` a new password: from a logged-in device, and with the recovery code. */
+const renewed = (a) => k.newAccount(a.user, "a new password", a.data, a.recovery).body;
+const change = (a, device) => { const n = renewed(a); return device.do("POST", "/password", JSON.stringify({ old_auth: a.body.auth, auth: n.auth, wrapped: n.wrapped })); };
+const recover = (a) => { const n = renewed(a); return post("/recover", { user: a.user, recovery_auth: a.body.recovery_auth, auth: n.auth, wrapped: n.wrapped, device: "owner" }); };
+/** What a device that got in with the old password may still do: ask, and leave. A PUT gets 409, not 403, which wisp could take for "the server has it". */
+async function isShut(a, device, there) {
+  const fresh = id();
+  assert.equal(await device.state(), "replaced");
+  assert.equal((await device.do("POST", "/now"))[0], 403);
+  for (const path of ["/records", "/records/" + there]) assert.equal((await device.do("GET", path))[0], 403, path);
+  assert.equal((await device.do("DELETE", "/records/" + there, undefined, 2))[0], 403);
+  for (const [rid, v] of [[fresh, 1], [there, 1], [there, 2]]) {
+    const [s, b] = await device.do("PUT", "/records/" + rid, sealed(a, rid, v, "planted"), v);
+    assert.deepEqual([s, b.version, b.state], [409, 0, undefined]);
+  }
 }
 const sealed = (a, rid, version, text) => k.seal(k.recordKey(a.data, rid), text, k.recordExtra(rid, version));
 
@@ -178,6 +195,81 @@ const checks = {
     assert.equal(await a.one.state(), 401);
     const again = await made(a.user);
     assert.deepEqual((await again.one.do("GET", "/records"))[1].records, [], "the name is free and nothing is left");
+  },
+  async "nobody can lock the owner out of the recovery code"() {
+    const a = await made();
+    for (let i = 0; i < 10; i++) await post("/login", { user: a.user, auth: b64rand(), device: "x" });
+    const right = { user: a.user, auth: a.body.auth, device: "x" };
+    assert.equal((await post("/login", right))[0], 429);
+    assert.equal((await post("/recover/open", { user: a.user, recovery_auth: a.body.recovery_auth }))[0], 200);
+    assert.equal((await post("/login", right))[0], 429, "looking opens no lock");
+    assert.equal((await recover(a))[0], 200);
+    assert.equal((await post("/login", { ...right, auth: renewed(a).auth }))[0], 200, "the new password works at once");
+    const b = await made();
+    for (let i = 0; i < 11; i++) assert.equal((await post("/recover/open", { user: b.user, recovery_auth: b64rand() }))[0], 403);
+    assert.equal((await post("/login", { user: b.user, auth: b.body.auth, device: "x" }))[0], 200, "wrong codes do not lock the password");
+  },
+  async "requests with a made-up session do not use up the owner's"() {
+    const a = await made(), junk = new Device(a.user, b64rand());
+    let left = 3001;
+    await Promise.all(Array.from({ length: 24 }, async () => { while (left-- > 0) await junk.state(); }));
+    assert.equal(await a.one.state(), "active");
+  },
+  async "a made-up session is refused before its profile is read"() {
+    const a = await made();
+    const bytes = Buffer.alloc(6 * 1024 * 1024, "x"); // read, this would be a 400
+    assert.equal((await new Device(a.user, b64rand()).do("PUT", "/records/" + id(), bytes, 1))[0], 401);
+    assert.equal((await new Device(name(), b64rand()).do("PUT", "/records/" + id(), bytes, 1))[0], 401);
+    assert.equal((await a.one.do("PUT", "/records/" + id(), bytes, 1))[0], 400);
+  },
+  async "a new password shuts out who got in with the old one"() {
+    const a = await made(), r = id();
+    await a.one.do("PUT", "/records/" + r, sealed(a, r, 1, "mine"), 1);
+    const old = await login(a, "old"), waits = await login(a, "thief"); // the second login replaces the first
+    assert.equal(waits.state, "waiting");
+    assert.equal((await change(a, a.one))[0], 200);
+    assert.equal(await a.one.state(), "active");
+    for (const d of [old, waits]) await isShut(a, d.device, r);
+    assert.deepEqual((await a.one.do("GET", "/records"))[1].records.map((x) => [x.id, x.version, x.gone]), [[r, 1, false]], "nothing was planted or changed");
+    assert.equal((await waits.device.do("POST", "/release"))[0], 200);
+    assert.equal(await waits.device.state(), 401);
+    assert.equal(await a.one.state(), "active");
+  },
+  async "so does the recovery code, and it waits for nobody"() {
+    const a = await made(), r = id();
+    await a.one.do("PUT", "/records/" + r, sealed(a, r, 1, "mine"), 1);
+    const thief = await login(a, "thief");
+    await thief.device.do("POST", "/now");
+    const [s, b] = await recover(a);
+    assert.deepEqual([s, b.state, b.other], [200, "active", null]);
+    for (const d of [a.one, thief.device]) await isShut(a, d, r);
+    const owner = new Device(a.user, b.session);
+    assert.deepEqual((await owner.do("GET", "/records"))[1].records.map((x) => [x.id, x.version, x.gone]), [[r, 1, false]]);
+  },
+  async "a login with the old password at the moment it changes gets nothing"() {
+    for (let i = 0; i < 40; i++) {
+      const a = await made();
+      const [[changed], ...ins] = await Promise.all([sleep(i % 8).then(() => change(a, a.one)), ...Array.from({ length: 8 }, () => post("/login", { user: a.user, auth: a.body.auth, device: "thief" }))]);
+      assert.equal(changed, 200);
+      for (const [s, b] of ins) if (s === 200) assert.equal(await new Device(a.user, b.session).state(), "replaced");
+      assert.equal(await a.one.state(), "active");
+    }
+  },
+  async "only the last ten that were shut out are remembered"() {
+    const a = await made(), all = [a.one];
+    for (let i = 0; i < 12; i++) all.push(new Device(a.user, (await recover(a))[1].session));
+    const states = [];
+    for (const d of all) states.push(await d.state());
+    assert.deepEqual(states, [401, 401, ...Array(10).fill("replaced"), "active"]);
+  },
+  async "one home counts as one sender, however many IPv6 addresses it has"() {
+    assert.equal(sender("203.0.113.7"), "203.0.113.7");
+    assert.equal(sender("2001:db8:1:2:aaaa::1"), sender("2001:db8:1:2:3:4:5:6"));
+    assert.notEqual(sender("2001:db8:1:2::1"), sender("2001:db8:1:3::1"));
+    assert.equal(sender("2001:db8::1"), sender("2001:db8:0:0:ffff::"), "zeros that were left out count");
+    assert.equal(sender("2001:DB8:01:2::1"), sender("2001:db8:1:2::1"));
+    assert.notEqual(sender("::ffff:203.0.113.7"), sender("::ffff:203.0.113.8"), "an IPv4 address in IPv6 clothes");
+    assert.equal(sender(null), "local");
   },
   async "the example keys are what this code makes"() {
     const v = JSON.parse(fs.readFileSync(new URL("account-vectors.json", import.meta.url)));

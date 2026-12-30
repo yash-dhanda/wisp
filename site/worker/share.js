@@ -6,7 +6,7 @@
 //   POST   /api/share/<id>/take -> the bytes, and the share is gone
 //   DELETE /api/share/<id>      X-Wisp-Revoke: the token the sender got
 import { DurableObject } from "cloudflare:workers";
-import { headers, json, readUpTo } from "./common.js";
+import { headers, json, readUpTo, sender } from "./common.js";
 
 export const MAX_BYTES = 6 * 1024 * 1024;
 const CHUNK = 1024 * 1024; // a SQLite row in a Durable Object holds at most 2 MB
@@ -88,7 +88,7 @@ export class Share extends DurableObject {
 
 export async function share(request, env) {
   const path = new URL(request.url).pathname.slice("/api/share".length);
-  const who = request.headers.get("cf-connecting-ip") ?? "local";
+  const who = sender(request.headers.get("cf-connecting-ip"));
   if (env.SHARE_LIMIT && !(await env.SHARE_LIMIT.limit({ key: who })).success) return json({ error: "Too many tries. Wait a minute." }, 429);
 
   if (path === "" || path === "/") {
