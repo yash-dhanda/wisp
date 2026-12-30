@@ -577,7 +577,7 @@ mod tests {
     fn only_a_whole_answer_with_status_200_says_replaced() {
         let good = r#"{"state":"replaced","other":{"device":"iPhone","at":1700000000000}}"#;
         assert_eq!(state(&says(200, good)), Ok((State::Replaced, Some(Other { device: "iPhone".into(), at: 1_700_000_000_000 }))));
-        for (status, body) in [(201, good), (302, good), (401, good), (403, good), (404, good), (500, good), (503, good)] {
+        for (status, body) in [(201, good), (202, good), (204, good), (206, good), (302, good), (401, good), (403, good), (404, good), (500, good), (503, good)] {
             assert!(state(&says(status, body)).is_err(), "{status}");
         }
         for body in [

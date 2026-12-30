@@ -817,7 +817,37 @@ impl Lab {
             lab.idle(1500);
             ensure(lab.site.seen().len() == from && !lab.app.live.contains_key("far-2"), "a profile without its proxy opened")
         })?;
+        self.check("bookmarks that could not be saved are named when logging out, and a replaced device keeps them", |lab| {
+            let shared = crate::sync::SHARED;
+            let unsaved = |app: &App| app.account.files.unsaved().iter().any(|n| n == shared);
+            lab.act(|app| app.account.bookmarks_unsaved().map_err(|e| e.to_string()))??;
+            lab.app.account.api = Some("http://127.0.0.1:9/api/account".to_string());
+            lab.click("$('o-acct').click(); $('a-to-logout').click(); $('a-logout-go').click()")?;
+            lab.shows("[A.gate, $('a-leave-ask').hidden, $('a-leave-names').lastChild.textContent].join()", &format!("leave,false,{shared}"))?;
+            lab.click("$('a-stay-go').click()")?;
+            lab.shows("A.gate", "")?;
+            lab.app.account.api = Some(api.to_string());
+            lab.click("$('o-acct').click(); $('a-sync').click()")?;
+            lab.until("them to be sent", |app, _| (app.account.idle() && !unsaved(app)).then_some(()))?;
+            lab.click("acctClose()")?;
+            // The server has some by now, so it takes no others from a device that is replaced.
+            lab.act(|app| app.account.bookmarks_unsaved().map_err(|e| e.to_string()))??;
+            let wire = crate::account::Net(api.to_string());
+            let root = crate::account::Root::new(&user, &format!("{password}3"));
+            let there = crate::account::login(&wire, &user, &root, "Elsewhere").map_err(|e| e.text())?;
+            crate::account::Session { wire: &wire, user: &user, token: &there.session }.now().map_err(|e| e.text())?;
+            lab.act(App::sync_look)?;
+            lab.shows("[A.gate, A.view].join()", "start,login")?;
+            lab.holds(&format!("$('a-intro').textContent.startsWith('You logged in on Elsewhere') && $('a-intro').textContent.endsWith('still here: {shared}.')"))?;
+            ensure(lab.app.names().is_empty() && unsaved(&lab.app), "a profile stayed, or the bookmarks went")?;
+            lab.click(&format!("$('a-user').value='{user}'; $('a-pass').value='{password}3'; $('a-login-go').click()"))?;
+            lab.shows("[A.gate, $('a-now').hidden].join()", "wait,false")?;
+            lab.click("$('a-now').click()")?;
+            lab.shows("[A.gate, S.all.join('+')].join()", ",brand-new+far+far-2+office+office-2")?;
+            lab.synced()
+        })?;
         self.check("logging out anyway removes what is here, and the account still has the rest", |lab| {
+            lab.act(|app| app.account.bookmarks_unsaved().map_err(|e| e.to_string()))??;
             lab.app.account.api = Some("http://127.0.0.1:9/api/account".to_string());
             lab.say("ren:brand-new:newer")?;
             lab.click("$('o-acct').click(); $('a-to-logout').click(); $('a-logout-go').click()")?;
@@ -825,6 +855,7 @@ impl Lab {
             lab.click("$('a-leave-go').click()")?;
             lab.shows("A.gate", "start")?;
             ensure(lab.app.names().is_empty(), "a profile is still here")?;
+            ensure(lab.app.account.files.items().is_empty(), "the bookmarks are still here")?;
             lab.app.account.api = Some(api.to_string());
             lab.click(&format!("$('a-which-login').click(); $('a-user').value='{user}'; $('a-pass').value='{password}3'; $('a-login-go').click()"))?;
             lab.shows("[A.gate, $('a-now').hidden].join()", "wait,false")?;
@@ -839,6 +870,7 @@ impl Lab {
             lab.click(&format!("$('o-acct').click(); $('a-to-erase').click(); $('a-e-pass').value='{password}3'; $('a-erase-go').click()"))?;
             lab.shows("[A.gate, A.view].join()", "start,make")?;
             lab.holds("$('a-intro').textContent.includes('deleted from the server')")?;
+            ensure(lab.app.account.files.unsaved().iter().any(|n| n == crate::sync::SHARED), "the bookmarks went with the account")?;
             ensure(lab.app.names() == ["brand-new", "far", "far-2", "office", "office-2"], &format!("{:?}", lab.app.names()))
         })?;
         self.check("an account made again under the same name gets them as new, and what waited opens signed in", |lab| {

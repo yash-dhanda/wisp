@@ -56,7 +56,7 @@ const SETTLE_LIMIT: Duration = Duration::from_secs(4);
 
 /// Both scripts answer `[origin of the page, answer]`: a page that comes late must not be taken for
 /// the one asked for now.
-const READ_SITE: &str = "(()=>{const o=[];try{for(let i=0;i<localStorage.length;i++){const k=localStorage.key(i);o.push([k,localStorage.getItem(k)])}}catch(e){}\
+const READ_SITE: &str = "(()=>{const o=[];try{for(let i=0;i<localStorage.length;i++){const k=localStorage.key(i);o.push([k,localStorage.getItem(k)])}}catch(e){return JSON.stringify([location.origin,null])}\
                          return JSON.stringify([location.origin,o])})()";
 
 /// What came back from a background thread.
@@ -137,7 +137,8 @@ struct Round {
     missed: Vec<String>,
     writing: bool,
     got: Storage,
-    /// Sites that said what they have, also when that is nothing.
+    /// Sites that said what they have, also when that is nothing. What the account has of all others,
+    /// asked or not, stays (`record::merge`).
     asked: BTreeSet<String>,
 }
 
@@ -179,6 +180,8 @@ impl Round {
             if said.str() != Some("ok") {
                 self.missed.push(from.to_string()); // the browser refused it; a second try would end the same
             }
+        } else if said.arr().is_none() {
+            self.missed.push(from.to_string()); // the browser did not let it look, which is not "nothing"
         } else {
             self.asked.insert(from.to_string());
             let items = share::pairs(said);
@@ -1234,6 +1237,30 @@ mod tests {
         let mut r = round(false, &[a, b, "https://c.example"]);
         r.next(true);
         assert_eq!((at(&r), r.missed.len()), (None, 3));
+    }
+
+    #[test]
+    fn sites_there_was_no_room_or_time_to_ask_keep_what_the_account_had() {
+        let known: Vec<String> = (0..SITES_MAX + 50).map(|n| format!("s{n}.example")).collect();
+        let cookies: Vec<Cookie> = known.iter().map(|d| Cookie { name: "n".into(), value: "v".into(), domain: d.clone(), host_only: true, path: "/".into(), ..Cookie::default() }).collect();
+        let had: Vec<String> = known.iter().map(|d| format!(r#"["https://{d}",[["k","old"]]]"#)).collect();
+        let base = format!(r#"{{"wisp":"1","storage":[{}]}}"#, had.join(","));
+        let todo = sites(None, &cookies, "");
+        assert_eq!(todo.len(), SITES_MAX);
+        // The first ones answer, one of them that the browser does not let it look. Then time is over.
+        let mut r = round(false, &todo.iter().map(String::as_str).collect::<Vec<_>>());
+        for n in 0..20 {
+            let from = at(&r).unwrap().to_string();
+            assert!(r.said(&from, &json::parse(if n == 7 { "null" } else { "[]" }).unwrap()));
+            r.next(n == 19);
+        }
+        assert!(at(&r).is_none() && r.asked.len() == 19);
+        let local = crate::record::Local { name: "work".into(), ..Default::default() };
+        let text = crate::record::merge(Some(&base), &local, Some(&Logins { cookies, storage: r.got, asked: r.asked })).unwrap();
+        let left = Shared::from_json(&text).unwrap().storage;
+        assert_eq!(left.len(), known.len() - 19, "only those that said they have nothing are gone");
+        assert!(left.iter().any(|(o, i)| *o == todo[7] && i[0].1 == "old"));
+        assert!(r.missed.contains(&todo[7]));
     }
 
     #[test]

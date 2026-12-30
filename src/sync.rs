@@ -104,6 +104,16 @@ impl Item {
     pub fn changed(&self) -> bool {
         self.version == 0 || self.settings || self.logins
     }
+
+    /// It has something the server does not have, or may not have.
+    pub fn unsaved(&self) -> bool {
+        self.changed() || self.awake || self.big
+    }
+
+    /// What to call it to the user.
+    pub fn title(self) -> String {
+        self.name.unwrap_or_else(|| SHARED.to_string())
+    }
 }
 
 /// The account's files under the profiles' folder.
@@ -501,8 +511,8 @@ impl Files {
     }
 
     /// The profile is new to the account of key `new`: another id, version 0. Its record is locked
-    /// again for that, for what waits in it is nowhere else. False: it waits and cannot be opened with
-    /// `old`. Then it stays as it is, counts as not saved, and opens again with the key it came with.
+    /// again for that, for what waits in it is nowhere else, nor are bookmarks that were not saved.
+    /// False: it is one of these and cannot be opened with `old`. Then it stays as it is, counts as not saved, and opens again with the key it came with.
     fn renew(&self, name: Option<&str>, old: &Key, new: &Key) -> io::Result<bool> {
         let dir = self.dir(name);
         self.unlink(&dir.join(SENDING))?;
@@ -516,7 +526,7 @@ impl Files {
                     self.write(&dir.join(ID), id.as_bytes())?;
                 }
             }
-            Some(None) if held.is_some_and(|h| h.waits) => {
+            Some(None) if held.is_some_and(|h| h.waits) || (name.is_none() && self.item(None).unsaved()) => {
                 self.note(name, "s")?;
                 return Ok(false);
             }
@@ -545,12 +555,17 @@ impl Files {
     /// The profiles that may go from here once another device took over or the user logged out: the
     /// server has them as they are.
     pub fn safe(&self) -> Vec<String> {
-        self.items().into_iter().filter(|i| !(i.changed() || i.awake || i.big)).filter_map(|i| i.name).collect()
+        self.items().into_iter().filter(|i| !i.unsaved()).filter_map(|i| i.name).collect()
     }
 
-    /// Those with something the server does not have, or may not have.
+    /// The titles of those with something the server does not have, or may not have.
     pub fn unsaved(&self) -> Vec<String> {
-        self.items().into_iter().filter(|i| i.changed() || i.awake || i.big).filter_map(|i| i.name).collect()
+        self.items().into_iter().filter(Item::unsaved).map(Item::title).collect()
+    }
+
+    /// As `safe`, for the shared record: it goes if the server has it as it is.
+    pub fn let_go(&self) -> io::Result<()> {
+        if self.item(None).unsaved() { Ok(()) } else { self.discard(None) }
     }
 
     /// The device is not logged in any more. What it knows of the account goes with the last profile.
@@ -665,6 +680,9 @@ pub enum Goal {
     Full,
 }
 
+/// What the user knows the shared record as. No profile can have a name with spaces.
+pub const SHARED: &str = "Bookmarks and settings";
+
 /// A profile that could not be synced, and why.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Trouble {
@@ -723,7 +741,7 @@ impl<D: Desk> Sync<'_, D> {
         let list = self.session.records()?;
         let list: BTreeMap<&str, &Remote> = list.iter().map(|r| (r.id.as_str(), r)).collect();
         let mut left = Vec::new();
-        let mut trouble = |item: Option<&Item>, why: &str| left.push(Trouble { name: item.and_then(|i| i.name.clone()).unwrap_or_default(), why: why.to_string() });
+        let mut trouble = |item: Option<&Item>, why: &str| left.push(Trouble { name: item.cloned().map(Item::title).unwrap_or_default(), why: why.to_string() });
 
         // What the server has that is newer.
         let (items, removed) = self.desk.files(|f| Ok((f.items(), f.removed())))?;
@@ -771,10 +789,10 @@ impl<D: Desk> Sync<'_, D> {
         }
 
         // One the server does not know, not even as deleted, is new to it.
-        let lost: Vec<String> = self.desk.files(|f| Ok(f.items()))?.into_iter().filter(|i| i.version > 0 && !list.contains_key(i.id.as_str())).filter_map(|i| i.name).collect();
+        let lost: Vec<Option<String>> = self.desk.files(|f| Ok(f.items()))?.into_iter().filter(|i| i.version > 0 && !list.contains_key(i.id.as_str())).map(|i| i.name).collect();
         for name in lost {
             let data = self.data;
-            self.desk.files(move |f| f.renew(Some(&name), &data, &data))?;
+            self.desk.files(move |f| f.renew(name.as_deref(), &data, &data))?;
         }
 
         // What changed here.
@@ -899,7 +917,7 @@ impl<D: Desk> Sync<'_, D> {
                 }
             };
             match why {
-                Some(why) => left.push(Trouble { name: item.name.unwrap_or_default(), why }),
+                Some(why) => left.push(Trouble { name: item.title(), why }),
                 None => {
                     let name = item.name;
                     self.desk.files(move |f| f.unlink(&f.dir(name.as_deref()).join(CHANGED)))?;
@@ -1146,7 +1164,7 @@ mod tests {
             for name in self.files.safe() {
                 self.remove(name)?;
             }
-            Ok(())
+            self.files.let_go().map_err(io_fault)
         }
     }
 
@@ -1323,7 +1341,7 @@ mod tests {
     /// Everything a server, or something in front of it, can say besides the truth.
     fn bad_answers() -> Vec<Say> {
         let good = r#"{"state":"replaced","other":{"device":"iPhone","at":5}}"#;
-        let mut all: Vec<Say> = [401, 403, 404, 409, 413, 429, 500, 502, 503].into_iter().flat_map(|status| [Ok((status, br#"{"error":"No."}"#.to_vec())), Ok((status, good.as_bytes().to_vec())), Ok((status, b"<html>".to_vec()))]).collect();
+        let mut all: Vec<Say> = [201, 202, 203, 204, 206, 299, 302, 401, 403, 404, 409, 413, 429, 500, 502, 503].into_iter().flat_map(|status| [Ok((status, br#"{"error":"No."}"#.to_vec())), Ok((status, good.as_bytes().to_vec())), Ok((status, b"<html>".to_vec()))]).collect();
         all.extend((0..good.len()).map(|n| Ok((200, good.as_bytes()[..n].to_vec()))));
         all.extend(["<html><body>replaced</body></html>", "{}", "[]", r#"{"records":[]"#, r#"{"state":"gone"}"#].map(|t| Ok((200, t.as_bytes().to_vec()))));
         all.push(Err("The server did not answer in time.".into()));
@@ -1497,6 +1515,93 @@ mod tests {
         synced(a.sync(&wire, Goal::Full));
         assert_eq!(a.all(), pairs(&[("new", "n"), ("same", "s"), ("work", "2")]));
         assert!(a.files.unsaved().is_empty());
+    }
+
+    /// A device with one profile and bookmarks of another account, which this server never had.
+    fn with_bookmarks(wire: &Fake) -> Device {
+        let (old, new) = (account::random(), account::random());
+        let a = Device::new("a", new).with(wire, "active");
+        a.sign_in("work", "1");
+        let sealed = account::seal_record(&old, COMMON, 4, BOOKMARKS);
+        a.files.took(COMMON, &Held { version: 4, mark: record::mark(BOOKMARKS).unwrap(), waits: false, used: false, sealed }).unwrap();
+        a.files.move_over(&old, &new).unwrap();
+        a
+    }
+    const BOOKMARKS: &str = r#"{"wisp":"1","bookmarks":[["https://a.example","A"]],"home":"https://h.example"}"#;
+
+    fn bookmarks(a: &Device) -> Option<String> {
+        a.files.held(None).and_then(|h| account::open_record(&a.data, COMMON, h.version, &h.sealed))
+    }
+
+    #[test]
+    fn bookmarks_that_could_not_be_saved_are_named_and_stay() {
+        let refusals: [Say; 4] = [
+            Ok((409, br#"{"error":"Another version was saved first.","version":1}"#.to_vec())),
+            Ok((500, br#"{"error":"No."}"#.to_vec())),
+            Ok((200, b"<html>Sign in to the Wi-Fi</html>".to_vec())),
+            Err("The connection to the server was lost.".into()),
+        ];
+        for said in refusals {
+            let wire = Fake::default();
+            let mut a = with_bookmarks(&wire);
+            let refuse = |wire: &Fake| {
+                let say = said.clone();
+                wire.lie(move |method, path| (method == "PUT" && path.ends_with(COMMON)).then(|| say.clone()));
+            };
+            refuse(&wire);
+            // Logging out sends everything first, and names them.
+            assert!(a.sync(&wire, Goal::Full).is_err(), "{said:?}");
+            assert_eq!(a.files.unsaved(), [SHARED], "{said:?}");
+            // Another device takes over: they are not handed over, and stay.
+            wire.set(&a.token, "handover");
+            assert!(a.sync(&wire, Goal::Look).is_err(), "{said:?}");
+            wire.set(&a.token, "replaced");
+            if let Ok(End::Replaced(_, left)) = a.sync(&wire, Goal::Look) {
+                assert_eq!(left.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), [SHARED], "{said:?}");
+            }
+            a.leave().unwrap();
+            assert!(a.files.names().is_empty(), "the profile was sent");
+            assert_eq!(bookmarks(&a).as_deref(), Some(BOOKMARKS), "{said:?}");
+            // Logged in here again.
+            wire.honest();
+            wire.set(&a.token, "active");
+            synced(a.sync(&wire, Goal::Full));
+            assert!(a.files.unsaved().is_empty());
+            let there = wire.kept.lock().unwrap().records[COMMON].clone();
+            assert_eq!(account::open_record(&a.data, COMMON, there.0, &there.1).as_deref(), Some(BOOKMARKS));
+            a.leave().unwrap();
+            assert!(a.files.items().is_empty(), "the server has all of it");
+        }
+    }
+
+    #[test]
+    fn bookmarks_the_server_lost_are_not_taken_for_saved() {
+        let wire = Fake::default();
+        let mut a = with_bookmarks(&wire);
+        synced(a.sync(&wire, Goal::Full));
+        assert!(a.files.unsaved().is_empty());
+        wire.kept.lock().unwrap().records.remove(COMMON);
+        wire.lie(|method, _| (method == "PUT").then(|| Err("The connection to the server was lost.".into())));
+        assert!(a.sync(&wire, Goal::Quiet).is_err());
+        assert_eq!(a.files.unsaved(), [SHARED]);
+        a.leave().unwrap();
+        assert_eq!(bookmarks(&a).as_deref(), Some(BOOKMARKS));
+        wire.honest();
+        synced(a.sync(&wire, Goal::Quiet));
+        assert!(a.files.unsaved().is_empty() && wire.kept.lock().unwrap().records.contains_key(COMMON));
+    }
+
+    #[test]
+    fn unsaved_bookmarks_that_do_not_open_are_named_and_not_dropped() {
+        let wire = Fake::default();
+        let mut a = with_bookmarks(&wire);
+        let (lost, new) = (account::random(), account::random());
+        a.files.move_over(&lost, &new).unwrap();
+        assert_eq!(bookmarks(&a).as_deref(), Some(BOOKMARKS), "with the key they came with");
+        a.data = new;
+        let Ok(End::Synced(left)) = a.sync(&wire, Goal::Full) else { panic!() };
+        assert_eq!(left.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), [SHARED]);
+        assert_eq!(a.files.unsaved(), [SHARED]);
     }
 
     #[test]

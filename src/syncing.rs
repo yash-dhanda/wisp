@@ -16,7 +16,7 @@ use crate::{
     record::{self, Logins},
     share::Shared,
     sharing::{Then, put_cookies},
-    sync::{About, Desk, End, Files, Goal, Held, Now, Place, Sync, Trouble},
+    sync::{About, Desk, End, Files, Goal, Held, Item, Now, Place, SHARED, Sync, Trouble},
     userscripts::js_string,
     vault::{Secrets, Vault},
 };
@@ -64,7 +64,7 @@ enum Leave {
     No,
     /// Everything is being sent.
     Syncing,
-    /// These profiles have something that is not on the server, and why.
+    /// These have something that is not on the server, and why.
     Asking(Vec<String>, String),
 }
 
@@ -229,13 +229,15 @@ impl Syncing {
         self.key_needed()
     }
 
-    /// Logins that wait for a first opening open only with the key they came with.
+    /// Logins that wait for a first opening, and bookmarks that were not saved, open only with the key
+    /// they came with.
     fn key_needed(&self) -> Res {
-        let names: Vec<String> = if self.unread { self.files.items().into_iter().filter(|i| i.waits).filter_map(|i| i.name).collect() } else { Vec::new() };
+        let needs = |i: &Item| i.waits || (i.name.is_none() && i.unsaved());
+        let names: Vec<String> = if self.unread { self.files.items().into_iter().filter(needs).map(Item::title).collect() } else { Vec::new() };
         if names.is_empty() {
             return Ok(());
         }
-        Err(format!("wisp cannot read the key on this device now, and without it the logins of {} would be lost. Unlock your computer's password store and try again.", names.join(", ")).into())
+        Err(format!("wisp cannot read the key on this device now, and without it these would be lost: {}. Unlock your computer's password store and try again.", names.join(", ")).into())
     }
 
     /// Everything here is locked with `data` from now on.
@@ -264,6 +266,15 @@ impl Syncing {
     #[cfg(any(windows, target_os = "macos"))]
     pub fn idle(&self) -> bool {
         self.running.is_none() && self.next.is_none() && self.about.synced > 0 && !self.about.first
+    }
+
+    /// For the app test: bookmarks that the server does not have, as after a login to another account.
+    #[cfg(any(windows, target_os = "macos"))]
+    pub fn bookmarks_unsaved(&mut self) -> Res {
+        let text = r#"{"wisp":"1","bookmarks":[["https://a.example","A"]]}"#;
+        let data = self.secrets.data.ok_or("no key")?;
+        let sealed = account::seal_record(&data, account::COMMON, 0, text);
+        Ok(self.files.took(account::COMMON, &Held { version: 0, mark: "none".into(), waits: false, used: false, sealed })?)
     }
 
     /// For the app test: no secret of it stays on this computer.
@@ -774,6 +785,9 @@ impl App {
                 self.account.problem = format!("{name} could not be removed from this device: {e}");
             }
         }
+        if let Err(e) = self.account.files.let_go() {
+            self.account.problem = e.to_string();
+        }
         if self.account.about.place == Place::Leaving {
             self.account_out();
         }
@@ -896,6 +910,7 @@ impl App {
                     self.account.problem = format!("{name} could not be removed from this device: {e}");
                 }
             }
+            let _ = self.account.files.discard(None);
         }
         self.account_empty();
     }
@@ -1068,6 +1083,10 @@ impl App {
                     app.account_hush();
                     app.account.problem.clear();
                     app.account.note = "The account and everything it kept are deleted from the server. The profiles are still on this device.".to_string();
+                    let files = &app.account.files;
+                    if files.held(None).is_some() {
+                        files.note(None, "s")?; // the server has the bookmarks no more
+                    }
                     app.account_out();
                     Ok(true)
                 })
@@ -1118,6 +1137,7 @@ impl App {
             ("syncing", (a.running.is_some_and(|g| g != Goal::Look) || a.next.is_some_and(|g| g != Goal::Look)).to_string()),
             ("step", format!("[{},{},{}]", js_string(a.step.0), a.step.1, a.step.2)),
             ("count", if gate == "start" { a.files.names().len() } else { 0 }.to_string()),
+            ("shared", js_string(if gate == "start" && a.files.held(None).is_some() { SHARED } else { "" })),
             ("busy", js_string(a.busy)),
             ("error", js_string(&a.error)),
             ("problem", js_string(&a.problem)),
@@ -1232,6 +1252,17 @@ mod tests {
         assert!(s.key_needed().unwrap_err().to_string().contains("one"));
         s.unread = false;
         assert!(s.key_needed().is_ok());
+    }
+
+    #[test]
+    fn nobody_logs_in_over_the_key_of_unsaved_bookmarks() {
+        let (_dir, mut s) = device();
+        s.unread = true;
+        let held = |version| Held { version, mark: "m".into(), waits: false, used: false, sealed: vec![1] };
+        s.files.took(account::COMMON, &held(3)).unwrap();
+        assert!(s.key_needed().is_ok(), "the server has them");
+        s.files.took(account::COMMON, &held(0)).unwrap();
+        assert!(s.key_needed().unwrap_err().to_string().contains(crate::sync::SHARED));
     }
 
     #[test]

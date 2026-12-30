@@ -757,7 +757,7 @@
     <div class="stack" id="a-leave-view" hidden>
       <div class="busy-line" id="a-leave-busy" role="status"><i class="spin" aria-hidden="true"></i><p id="a-leave-text"></p></div>
       <div class="stack" id="a-leave-ask" hidden>
-        <p>These profiles have changes that are not saved:</p>
+        <p>These have changes that are not saved:</p>
         <ul class="names" id="a-leave-names"></ul>
         <p class="note" id="a-leave-why"></p>
         <p class="danger-note">If you log out anyway, what is not saved is gone for good.</p>
@@ -1963,8 +1963,10 @@
     $('a-title').textContent = start && v === 'make' ? (s.count ? 'Make an account to keep using wisp' : 'Welcome to wisp') : v === 'wait' && s.gate === 'pull' && !s.step[0] ? 'Logged in' : A_TITLES[v];
     let intro = '';
     if (start && (v === 'make' || v === 'login')) {
-      const names = s.troubles.map(t => t[0]).filter(Boolean);
-      const left = !s.count ? '' : ' Not saved to your account, and still here: ' + (names.length === s.count ? names.join(', ') : profiles(s.count)) + '.';
+      const names = s.troubles.map(t => t[0]).filter(n => n && n !== s.shared);
+      const still = !s.count ? [] : names.length === s.count ? names : [profiles(s.count)];
+      if (s.shared) still.push(s.shared);
+      const left = still.length ? ' Not saved to your account, and still here: ' + still.join(', ') + '.' : '';
       if (s.moved) intro = (s.other ? 'You logged in on ' + s.other : 'You logged in on another device') + ', so your profiles moved there.' + left;
       else if (s.note) intro = s.note;
       else if (s.count && v === 'make') intro = (s.count === 1 ? 'Your profile moves' : 'Your ' + profiles(s.count) + ' move') + ' into it, and you can log in with the same username and password on your other devices.';
