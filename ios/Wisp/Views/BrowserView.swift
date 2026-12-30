@@ -32,6 +32,7 @@ struct BrowserView: View {
             if let m = s.message, active != nil {
                 Banner(text: m) { hub.dismissMessage() }
             }
+            if !editing { UpdateNotice(updates: hub.updates) }
             if editing, active != nil {
                 SuggestionList(typed: text == prefill ? "" : text) { url in
                     hub.go(url)

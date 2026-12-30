@@ -18,6 +18,13 @@ struct WispApp: App {
         #if DEBUG // the screen tests keep share links on a server of their own
         if let api = ProcessInfo.processInfo.environment["WISP_SHARE_API"].flatMap(URL.init(string:)) { sharing.api = api }
         #endif
+        #if DEBUG // the unit tests run inside wisp, and the screen tests have a download site of their own
+        let environment = ProcessInfo.processInfo.environment
+        if let site = environment["WISP_UPDATE_SITE"].flatMap(URL.init(string:)) { hub.updates.site = site }
+        if environment["XCTestConfigurationFilePath"] == nil { hub.updates.start() }
+        #else
+        hub.updates.start()
+        #endif
         hub.takeShareLink = { sharing.offer($0, from: $1) }
         _hub = StateObject(wrappedValue: hub)
         _sharing = StateObject(wrappedValue: sharing)

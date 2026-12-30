@@ -12,6 +12,7 @@ final class ScreensTests: XCTestCase {
         app = XCUIApplication()
         shares = try ShareServer() // share links are made and opened here, never on the real server
         app.launchEnvironment["WISP_SHARE_API"] = "http://127.0.0.1:\(shares.port)/api/share"
+        app.launchEnvironment["WISP_UPDATE_SITE"] = "http://127.0.0.1:\(shares.port)" // answers 404: no notice
         XCUIDevice.shared.orientation = .portrait
         app.launch()
     }
