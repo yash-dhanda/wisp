@@ -8,6 +8,7 @@ extension Hub {
         var sites = profiles.adsOn(name)
         if on { sites.remove(site) } else { sites.insert(site) }
         do { try profiles.setAdsOn(name, sites) } catch { return say("Could not save: \(error.localizedDescription)") }
+        account?.touch(name)
         ads.setAdsOn(view, sites)
         view.reload()
         publish()

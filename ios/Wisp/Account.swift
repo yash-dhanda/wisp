@@ -323,12 +323,18 @@ final class AccountAPI: NSObject, URLSessionTaskDelegate, Sendable {
 
     func erase(_ me: Me, keys: LoginKeys) async throws { _ = try await ask("DELETE", "", me, body: ["auth": base64url(keys.auth)]) }
 
+    /// JSON's true is a 1 to Foundation, and is no version.
+    private func wholeNumber(_ value: Any?) -> Int? {
+        guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() else { return nil }
+        return value as? Int
+    }
+
     /// All of them or none: half a list would look like deleted profiles.
     func records(_ me: Me) async throws -> [RemoteRecord] {
         let m = try await ask("GET", "/records", me)
         guard let rows = m["records"] as? [[String: Any]] else { throw AccountFault.unreadable }
         return try rows.map { r in
-            guard let id = r["id"] as? String, RecordFile.validID(id), let version = r["version"] as? Int, version > 0, let gone = r["gone"] as? Bool else { throw AccountFault.unreadable }
+            guard let id = r["id"] as? String, RecordFile.validID(id), let version = wholeNumber(r["version"]), version > 0, let gone = r["gone"] as? Bool else { throw AccountFault.unreadable }
             return RemoteRecord(id: id, version: version, gone: gone)
         }
     }

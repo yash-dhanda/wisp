@@ -84,7 +84,7 @@ struct ProfileRecord: @unchecked Sendable {
         m["name"] = p.name
         m["from"] = "ios"
         if p.lastURL != profile.lastURL { m["last_url"] = p.lastURL }
-        if p.seed != profile.seed, p.seed != nil { m["seed"] = new["seed"] }
+        if p.seed != profile.seed, p.seed != nil, profile.seed != nil || m["seed"] == nil { m["seed"] = new["seed"] }
         if p.history != profile.history || m["history"] == nil { m["history"] = new["history"] }
 
         if p.proxy.kind != .none {
@@ -157,8 +157,8 @@ func versionToSend(here: Int, _ remote: RemoteRecord?) -> Int? {
     return remote.version == here ? here + 1 : nil
 }
 
-/// Whether a profile may be removed from a phone that logged out or was replaced: only when the server has it.
-func mayGo(version: Int, tooBig: Bool) -> Bool { version > 0 && !tooBig }
+/// Whether a profile may be removed from a phone that was replaced: only when the server took all of it. A 409 is not that.
+func mayGo(version: Int, unsent: Bool, tooBig: Bool) -> Bool { version > 0 && !unsent && !tooBig }
 
 /// Seconds until the next try after so many failures in a row.
 func pauseAfter(_ failures: Int, beat: Double) -> Double { min(300, beat * pow(2, Double(min(max(failures - 1, 0), 10)))) }
@@ -175,6 +175,13 @@ func freeName(_ name: String, taken: (String) -> Bool) -> String {
 
 // MARK: - On disk
 
+/// A profile that could not be synced, and why.
+struct Unsynced: Codable, Equatable, Identifiable {
+    var name: String
+    var why: String
+    var id: String { name }
+}
+
 /// What this phone knows of its account, next to the profiles. Nothing secret.
 struct AccountNote: Codable, Equatable {
     /// See `AccountSecrets.install`.
@@ -186,8 +193,10 @@ struct AccountNote: Codable, Equatable {
     var leaving = false
     /// Another device took over.
     var moved: OtherDevice?
-    /// Profiles that had changes when it did.
-    var late: [String] = []
+    /// What this phone still has because the account does not, and why.
+    var kept: [Unsynced] = []
+    /// Logged in, and the records here are not looked through yet: some may be of another data key.
+    var sorting = false
     var synced: Date?
     /// Records of profiles the user deleted here, and their versions, until the server knows.
     var deleted: [String: Int] = [:]
@@ -201,8 +210,10 @@ struct AccountNote: Codable, Equatable {
 extension Profiles {
     /// Its cookies and site storage are still in `account_record`. They go to WebKit when it is first opened.
     static let waiting = "account_waiting"
-    /// It may have changed since the last sync.
+    /// It has changes that the server did not take yet.
     static let used = "account_used"
+    /// It was awake at the last sync, so it may have changed after that, but nothing says so.
+    static let awake = "account_awake"
     /// It is too big to send.
     static let big = "account_big"
     /// Where a profile from the account is made, out of sight, so that there is never half of one.
@@ -272,10 +283,20 @@ extension Profiles {
         return head.version
     }
 
+    /// Origins whose storage WebKit did not take. That it holds nothing of theirs says nothing about the record then.
+    func unplaced(_ name: String) -> Set<String> {
+        Set(((try? String(contentsOf: file(name, "account_unplaced"), encoding: .utf8)) ?? "").split(separator: "\n").map(String.init))
+    }
+
+    func setUnplaced(_ name: String, _ origins: Set<String>) throws {
+        let f = file(name, "account_unplaced")
+        if origins.isEmpty { try remove(f) } else { try origins.sorted().joined(separator: "\n").write(to: f, atomically: true, encoding: .utf8) }
+    }
+
     /// Every bit of the account but the last record, which has what only other wisps know.
     func forgetAccount(_ name: String) throws {
         try setAccountID(name, nil)
         try dropRecord(name, sending: true)
-        for flag in [Self.used, Self.big] { setFlag(name, flag, false) }
+        for flag in [Self.used, Self.awake, Self.big] { setFlag(name, flag, false) }
     }
 }

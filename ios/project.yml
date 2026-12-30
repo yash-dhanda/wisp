@@ -61,7 +61,7 @@ targets:
   WispScreens:
     type: bundle.ui-testing
     platform: iOS
-    sources: [WispScreens, WispTests/PageServer.swift, WispTests/ShareServer.swift, WispTests/UpdateServer.swift]
+    sources: [WispScreens, WispTests/PageServer.swift, WispTests/ShareServer.swift, WispTests/UpdateServer.swift, WispTests/LocalNet.swift, WispTests/AccountServer.swift]
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES

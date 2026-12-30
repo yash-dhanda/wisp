@@ -151,9 +151,10 @@ final class SyncTests: XCTestCase {
 
     /// Only a profile that the server has goes from a phone that was replaced or logged out.
     func testWhatMayGo() {
-        XCTAssertTrue(mayGo(version: 1, tooBig: false))
-        XCTAssertFalse(mayGo(version: 0, tooBig: false))
-        XCTAssertFalse(mayGo(version: 3, tooBig: true))
+        XCTAssertTrue(mayGo(version: 1, unsent: false, tooBig: false))
+        XCTAssertFalse(mayGo(version: 0, unsent: false, tooBig: false))
+        XCTAssertFalse(mayGo(version: 3, unsent: true, tooBig: false), "a 409, for one")
+        XCTAssertFalse(mayGo(version: 3, unsent: false, tooBig: true))
     }
 
     func testHowLongToWaitAfterFailures() {
