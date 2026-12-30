@@ -246,11 +246,14 @@ final class AccountKeeper: ObservableObject {
         let changed = !touched.isEmpty || note.marks || !note.deleted.isEmpty || missing || note.synced == nil
         let due = soon != nil || failures > 0 || Date().timeIntervalSince(lastSync) >= every
         soon = nil
-        await sync(changed && due ? .quiet : .look)
+        // A replaced device sends what was new on it whenever it gets through, so the list is read now and then anyway.
+        let stale = Date().timeIntervalSince(lastSync) >= every
+        await sync(changed && due || stale ? .quiet : .look)
     }
 
-    private func finishInBackground() {
+    func finishInBackground() {
         guard phase == .open, me != nil, !needsLogin else { return }
+        try? save { $0.unheard = true } // until this sync is through: wisp may be killed during it
         var id = UIBackgroundTaskIdentifier.invalid
         let work = Task {
             await sync(.full)
@@ -323,9 +326,14 @@ final class AccountKeeper: ObservableObject {
             if phase == .joining || depth != .look { try await exchange(depth) }
         case .handover: // at once, and all of it: the other device waits 40 seconds
             try await exchange(.full)
-            try await api.release(me)
-            try fuse("released")
-            let after = try await api.state(me)
+            var after = try await api.state(me)
+            // It may have stopped waiting. A release from a replaced device forgets its session, and then this iPhone would
+            // be told "Log in again" and go on with profiles that the other one has.
+            if after.state == .handover {
+                try await api.release(me)
+                try fuse("released")
+                after = try await api.state(me)
+            }
             if after.state == .replaced { try await moveOut(after.other) }
         case .replaced:
             try await moveOut(standing.other)
@@ -451,7 +459,7 @@ final class AccountKeeper: ObservableObject {
     /// The bookmarks: the server's, and at the first time also those that were only here.
     private func receive(_ got: CommonRecord, _ file: RecordFile) throws {
         if profiles.record(nil, sending: true) == file { return try profiles.sent(nil) }
-        let mine = hub.state.bookmarks.isEmpty ? profiles.bookmarks() : hub.state.bookmarks
+        let mine = profiles.bookmarks() // not `hub.state`, which stands still while the account's screens are up
         let extra = profiles.version(nil) == 0 ? mine.filter { m in !got.bookmarks.contains { $0.url == m.url } } : []
         if !extra.isEmpty { try save { $0.marks = true } }
         hub.setBookmarks(got.bookmarks + extra)
@@ -470,7 +478,7 @@ final class AccountKeeper: ObservableObject {
             try fuse("deleted one there")
             try save { $0.deleted[id] = nil }
         }
-        try await sendCommon(me, data, remote[RecordFile.common])
+        if let trouble = try await sendCommon(me, data, remote[RecordFile.common]) { found.append(trouble) }
         let order = Dictionary(hub.state.recent.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
         let names = profiles.names().sorted { (order[$0] ?? .max, $0) < (order[$1] ?? .max, $1) }.filter { name in
             (profiles.version(name) == 0 && !profiles.flag(name, Profiles.big)) || touched.contains(name) || (depth == .full && hub.live[name] != nil)
@@ -492,11 +500,14 @@ final class AccountKeeper: ObservableObject {
     private func send(_ name: String, _ me: AccountAPI.Me, _ data: Data, _ remote: RemoteRecord?) async throws -> Unsynced? {
         let id = try profiles.needAccountID(name)
         try fuse("gave it an id")
-        let here = profiles.version(name)
-        guard let version = versionToSend(here: here, remote) else { return nil } // told in pull
+        var here = profiles.version(name)
+        guard var next = versionToSend(here: here, remote) else { return nil } // told in pull
         let count = touches[name, default: 0]
         touched.remove(name)
         do {
+            let resent = try await sendAgain(name, id, next, me)
+            if resent { (here, next) = (next, next + 1) }
+            guard let name = find(id, name) else { return nil }
             let held = profiles.record(name)
             var base: ProfileRecord?
             if let held { base = await open(held) }
@@ -505,13 +516,14 @@ final class AccountKeeper: ObservableObject {
                 if let remote, remote.version == here { base = await open(try await api.get(me, id)) }
             }
             let now = try await hub.now(name, known: base?.profile)
-            let had = base, same = here > 0 && remote != nil
+            let had = base, same = here > 0 && (remote != nil || resent), version = next
             let file: RecordFile? = try await aside {
                 let record = try had?.with(now) ?? ProfileRecord(new: now)
                 if same, let had, record.mark == had.mark { return nil }
                 return try RecordFile(id: id, version: version, plain: record.json(), data: data)
             }
             guard let file else {
+                if let there = find(id, name) { profiles.setFlag(there, Profiles.big, false) } // what the account has fits
                 settled(find(id, name), count)
                 return nil
             }
@@ -531,9 +543,10 @@ final class AccountKeeper: ObservableObject {
         } catch AccountFault.big {
             guard let there = find(id, name) else { return nil }
             profiles.setFlag(there, Profiles.big, true)
+            try? profiles.dropRecord(there, sending: true)
             return tooBig(there)
         } catch AccountFault.full(let words) {
-            if let there = find(id, name) { touched.insert(there) }
+            if let there = find(id, name) { touched.insert(there); try? profiles.dropRecord(there, sending: true) } // refused: not on its way
             return Unsynced(name: name, why: words)
         } catch AccountFault.conflict {
             // Not sent, whatever the server has. The next round fetches that and settles it.
@@ -550,6 +563,16 @@ final class AccountKeeper: ObservableObject {
         }
     }
 
+    /// A request that was given up on can still arrive. So a version has one content until the server has answered for it:
+    /// what was on its way goes again, as it was, before anything newer. True when the server took it.
+    private func sendAgain(_ name: String?, _ id: String, _ version: Int, _ me: AccountAPI.Me) async throws -> Bool {
+        guard phase != .moving, let pending = profiles.record(name, sending: true), pending.id == id, pending.version == version else { return false }
+        try await api.put(me, pending)
+        try fuse("sent again")
+        try profiles.sent(name.map { find(id, $0) ?? $0 })
+        return true
+    }
+
     /// The server has it as it was read. One that is awake, or changed meanwhile, may be different already.
     private func settled(_ name: String?, _ count: Int) {
         guard let name else { return }
@@ -563,19 +586,34 @@ final class AccountKeeper: ObservableObject {
 
     private static let late = "It has changes that the other device does not have."
 
-    private func sendCommon(_ me: AccountAPI.Me, _ data: Data, _ remote: RemoteRecord?) async throws {
-        let here = profiles.version(nil), pages = profiles.bookmarks()
-        guard note.marks || (remote == nil && !(pages.isEmpty && here == 0)), let version = versionToSend(here: here, remote) else { return }
-        let base = profiles.record(nil).flatMap { f in (try? Self.plain(f, secrets?.keys ?? [])).flatMap { try? CommonRecord(json: $0) } }
-        let record = (base ?? CommonRecord()).with(pages)
-        if remote == nil || base == nil || record.mark != base?.mark {
-            let file = try RecordFile(id: RecordFile.common, version: version, plain: record.json(), data: data)
-            try profiles.saveRecord(nil, file, sending: true)
-            do { try await api.put(me, file) } catch AccountFault.conflict { return conflicts = true }
-            try fuse("sent the bookmarks")
-            try profiles.sent(nil)
+    /// Returns why the bookmarks cannot be sent, when the profiles can still go.
+    private func sendCommon(_ me: AccountAPI.Me, _ data: Data, _ remote: RemoteRecord?) async throws -> Unsynced? {
+        var here = profiles.version(nil), listed = remote
+        let pages = profiles.bookmarks()
+        guard note.marks || (remote == nil && !(pages.isEmpty && here == 0)), var version = versionToSend(here: here, remote) else { return nil }
+        do {
+            if try await sendAgain(nil, RecordFile.common, version, me) {
+                listed = RemoteRecord(id: RecordFile.common, version: version)
+                (here, version) = (version, version + 1)
+            }
+            let base = profiles.record(nil).flatMap { f in (try? Self.plain(f, secrets?.keys ?? [])).flatMap { try? CommonRecord(json: $0) } }
+            let record = (base ?? CommonRecord()).with(pages)
+            if listed == nil || base == nil || record.mark != base?.mark {
+                let file = try RecordFile(id: RecordFile.common, version: version, plain: record.json(), data: data)
+                try profiles.saveRecord(nil, file, sending: true)
+                try await api.put(me, file)
+                try fuse("sent the bookmarks")
+                try profiles.sent(nil)
+            }
+        } catch AccountFault.conflict {
+            conflicts = true
+            return nil
+        } catch AccountFault.big(let words), AccountFault.full(let words) {
+            try? profiles.dropRecord(nil, sending: true)
+            return Unsynced(name: "Bookmarks", why: words)
         }
         if profiles.bookmarks() == pages { try save { $0.marks = false } }
+        return nil
     }
 
     // MARK: - Another device took over
@@ -603,7 +641,7 @@ final class AccountKeeper: ObservableObject {
         hub.closeAll()
         let marks = profiles.bookmarks()
         // The bookmarks: sent when the account has none. Changes it does not have stay here and join the next login.
-        do { if profiles.version(nil) == 0 { try await sendCommon(me, data, nil) } } catch AccountFault.notActive(.replaced) {}
+        do { if profiles.version(nil) == 0 { _ = try await sendCommon(me, data, nil) } } catch AccountFault.notActive(.replaced) {}
         let unsentMarks = !marks.isEmpty && (note.marks || profiles.version(nil) == 0)
         for name in profiles.names() where profiles.flag(name, Profiles.big) && !kept.contains(where: { $0.name == name }) { kept.append(tooBig(name)) }
         try fuse("before removing")
@@ -614,8 +652,9 @@ final class AccountKeeper: ObservableObject {
             try fuse("removed one")
         }
         unsynced = kept
-        try forgetSession { $0 = AccountNote(user: $0.user, moved: who ?? OtherDevice(device: "another device"), kept: kept) }
-        if unsentMarks { hub.setBookmarks(marks) }
+        // Bookmarks that the account does not have stay on the disk all along, wherever wisp is stopped.
+        if unsentMarks { try profiles.dropRecord(nil) }
+        try forgetSession(bookmarksToo: !unsentMarks) { $0 = AccountNote(user: $0.user, moved: who ?? OtherDevice(device: "another device"), kept: kept) }
         phase = .moved
     }
 
@@ -825,9 +864,8 @@ final class AccountKeeper: ObservableObject {
             for name in self.profiles.names() where self.profiles.version(name) > 0 && self.profiles.flag(name, Profiles.waiting) && !self.touched.contains(name) {
                 self.hub.remove(name)
             }
-            let marks = self.profiles.bookmarks()
-            try? self.forgetSession { $0 = AccountNote() }
-            self.hub.setBookmarks(marks)
+            try? self.profiles.dropRecord(nil)
+            try? self.forgetSession(bookmarksToo: false) { $0 = AccountNote() } // the bookmarks here stay
             self.phase = .start
         }
     }
