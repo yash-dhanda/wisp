@@ -58,6 +58,8 @@ final class Hub: NSObject, ObservableObject {
     let proxies: ProxyStore
     let ads = AdBlock()
     let data: DataUse
+    /// The cookies that would be gone with a sleeping profile's store.
+    let sessionCookies: SessionCookies
     /// Who looks names up for profiles without a proxy; nil: the phone itself.
     var lookup: NameLookup? { didSet { reroute() } }
     /// Asks the user about share links: the text they came in, and the profile it was in. False when there are none.
@@ -105,6 +107,7 @@ final class Hub: NSObject, ObservableObject {
         self.profiles = profiles
         proxies = ProxyStore(profiles: profiles)
         data = DataUse(profiles, proxies)
+        sessionCookies = SessionCookies(profiles)
         bookmarks = profiles.bookmarks()
         lookup = Hub.savedLookup(profiles) // before any page loads
         let all = profiles.names()
@@ -120,6 +123,7 @@ final class Hub: NSObject, ObservableObject {
             MainActor.assumeIsolated { self?.memoryWarning() }
         }
         startData()
+        startCookies()
         publish()
     }
 
@@ -205,6 +209,7 @@ final class Hub: NSObject, ObservableObject {
         store.proxyConfigurations = configurations(way, name, id)
         config.websiteDataStore = store
         sessions[id] = Session(store: store, way: way)
+        sessionCookies.watch(store) // after the proxy: the profile's way out is on the store before anything touches it
         config.allowsInlineMediaPlayback = true
         config.preferences.isElementFullscreenEnabled = true
         config.mediaTypesRequiringUserActionForPlayback = .all
@@ -229,7 +234,7 @@ final class Hub: NSObject, ObservableObject {
         account?.touch(name)
         ads.watch(view, adsOn: profiles.adsOn(name), url: profiles.lastUrl(name))
         let url = URL(string: profiles.lastUrl(name) ?? home) ?? URL(string: home)!
-        fill(name, l) { [weak self] in
+        let load: () -> Void = { [weak self] in
             guard let self else { return }
             guard let cookies = self.waiting.removeValue(forKey: name) else {
                 view.load(URLRequest(url: l.wanted ?? url))
@@ -239,6 +244,7 @@ final class Hub: NSObject, ObservableObject {
                 if self?.live[name] === l { view.load(URLRequest(url: l.wanted ?? url)) }
             }
         }
+        afterCookies(name, l, store) { [weak self] in self?.fill(name, l, then: load) }
     }
 
     private func show(_ name: String) {
@@ -271,6 +277,7 @@ final class Hub: NSObject, ObservableObject {
         l.watch.forEach { $0.invalidate() }
         l.view.stopLoading()
         l.view.removeFromSuperview()
+        keepCookies(l.view.configuration.websiteDataStore) // the store goes with the page: held until they are written
         owner.removeValue(forKey: ObjectIdentifier(l.view))
         ads.forget(l.view)
         if active == name { active = nil }
@@ -305,6 +312,7 @@ final class Hub: NSObject, ObservableObject {
         waiting.removeValue(forKey: name)
         proxies.forget(name)
         forgetData(name)
+        if let id { sessionCookies.forget(id) }
         profiles.delete(name)
         if let id { removeStore(id, tries: 3) }
         publish()
@@ -433,6 +441,8 @@ final class Hub: NSObject, ObservableObject {
         if let store = sessions[id]?.store { return store }
         let store = WKWebsiteDataStore(forIdentifier: id)
         store.proxyConfigurations = configurationsNow(name, id)
+        sessionCookies.watch(store)
+        sessionCookies.hold(store)
         return store
     }
 
@@ -478,21 +488,24 @@ final class Hub: NSObject, ObservableObject {
 
     private func put(_ cookies: [WebCookie], into store: WKWebsiteDataStore, of name: String, then: @escaping () -> Void) {
         let made = cookies.compactMap(httpCookie)
-        var left = made.count
         let done = { [weak self] in
             let n = "\(made.count) cookie\(made.count == 1 ? "" : "s")"
             self?.message = made.count == cookies.count ? "Added \(n) to \(name)." : "Added \(n) to \(name). WebKit refused the others."
+            self?.keepCookies(store)
             then()
             self?.publish()
         }
         if made.isEmpty { return done() }
-        for c in made {
-            store.httpCookieStore.setCookie(c) {
-                MainActor.assumeIsolated {
-                    left -= 1
-                    if left == 0 { done() }
+        Task {
+            let had = await store.httpCookieStore.allCookies()
+            for c in made {
+                // WebKit keeps an HttpOnly cookie over a new one that is not, so that one goes first.
+                for old in had where old.isHTTPOnly && !c.isHTTPOnly && SessionCookies.identity(old) == SessionCookies.identity(c) {
+                    await store.httpCookieStore.deleteCookie(old)
                 }
+                await store.httpCookieStore.setCookie(c)
             }
+            done()
         }
     }
 
