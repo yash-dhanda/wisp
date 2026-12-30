@@ -54,6 +54,8 @@ final class Hub: NSObject, ObservableObject {
     /// after its proxy changes, so one made with another proxy has to be gone before the profile loads again.
     private struct Session { weak var store: WKWebsiteDataStore?; let proxy: ProxySpec }
     private var sessions: [UUID: Session] = [:]
+    /// Cookies waiting for a profile's page to be made, so that they are there for its first request.
+    private var waiting: [String: [WebCookie]] = [:]
     private var proxied: [String: String] = [:]
     private var leaving: Leaving?
     private var bookmarks: [Page]
@@ -191,7 +193,13 @@ final class Hub: NSObject, ObservableObject {
         live[name] = l
         owner[ObjectIdentifier(view)] = name
         let url = URL(string: profiles.lastUrl(name) ?? home) ?? URL(string: home)!
-        view.load(URLRequest(url: url))
+        guard let cookies = waiting.removeValue(forKey: name) else {
+            view.load(URLRequest(url: url))
+            return
+        }
+        put(cookies, into: store, of: name) { [weak self] in
+            if self?.live[name] === l { view.load(URLRequest(url: url)) }
+        }
     }
 
     private func show(_ name: String) {
@@ -245,6 +253,7 @@ final class Hub: NSObject, ObservableObject {
         stopDownloads(name)
         proxied.removeValue(forKey: name)
         if leaving?.profile == name { leaving = nil }
+        waiting.removeValue(forKey: name)
         proxies.forget(name)
         profiles.delete(name)
         if let id { removeStore(id, tries: 3) }
@@ -348,6 +357,50 @@ final class Hub: NSObject, ObservableObject {
     private func titled(_ view: WKWebView) {
         guard let url = address(view), let title = view.title else { return }
         setHistory(owner[ObjectIdentifier(view)]) { retitle($0, url, title) }
+    }
+
+    // MARK: cookies
+
+    /// Put pasted cookies into a profile: from a cookie extension, a cookies.txt, or a plain "a=1; b=2" line for
+    /// `site`. A sleeping profile is opened, with them in place before its first request. Returns why not.
+    func importCookies(_ name: String, _ text: String, site: String) -> String? {
+        guard profiles.exists(name) else { return "No profile named \(name)." }
+        var at = site.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !at.contains("://") { at = "https://" + at }
+        let host = URLComponents(string: at)?.host ?? ""
+        let list = parseCookieText(text, site: host.contains(".") ? at : nil, now: Int64(Date().timeIntervalSince1970))
+        guard !list.isEmpty else {
+            return "wisp found no cookies in that. It reads the JSON a cookie extension exports, a cookies.txt file, or name=value pairs with the site filled in."
+        }
+        if let view = live[name]?.view {
+            put(list, into: view.configuration.websiteDataStore, of: name) { view.reload() }
+            return nil
+        }
+        waiting[name] = list
+        open(name)
+        if live[name] != nil { return nil }
+        waiting.removeValue(forKey: name)
+        return message
+    }
+
+    private func put(_ cookies: [WebCookie], into store: WKWebsiteDataStore, of name: String, then: @escaping () -> Void) {
+        let made = cookies.compactMap(httpCookie)
+        var left = made.count
+        let done = { [weak self] in
+            let n = "\(made.count) cookie\(made.count == 1 ? "" : "s")"
+            self?.message = made.count == cookies.count ? "Added \(n) to \(name)." : "Added \(n) to \(name). WebKit refused the others."
+            then()
+            self?.publish()
+        }
+        if made.isEmpty { return done() }
+        for c in made {
+            store.httpCookieStore.setCookie(c) {
+                MainActor.assumeIsolated {
+                    left -= 1
+                    if left == 0 { done() }
+                }
+            }
+        }
     }
 
     // MARK: proxy

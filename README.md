@@ -165,6 +165,10 @@ profile keeps its own history (the last 200 pages), which goes with the profile 
 Both show under the address bar as you type, and in "Bookmarks and History" in the menu, where you can
 search, swipe a line away or clear the profile's history. The files are the same as Android's.
 
+**Import cookies.** "Import Cookies…" in the menu or on a profile's card takes a cookie extension's JSON
+export, a `cookies.txt` file, or `name=value;` pairs with the site they belong to, pasted or chosen as a
+file. They sign that profile in and no other. WebKit keeps a cookie at most 400 days.
+
 **Proxy per profile.** HTTP or SOCKS5, with or without a login: "Proxy for this profile…" in the menu,
 "Proxy…" on a profile's card, or "Create … with a proxy…". A proxied profile loads through its proxy or
 not at all. Only choosing None lets it go direct again. In a proxied profile:

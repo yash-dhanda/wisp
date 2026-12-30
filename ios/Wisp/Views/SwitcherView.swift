@@ -6,6 +6,7 @@ struct SwitcherView: View {
     let onOpen: (String) -> Void
     let onClose: (() -> Void)?
     let onProxy: (ProxyTarget) -> Void
+    let onCookies: (String) -> Void
     @State private var query = ""
     @State private var renaming: String?
     @State private var newName = ""
@@ -124,7 +125,7 @@ struct SwitcherView: View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 12)], spacing: 12) {
             ForEach(names, id: \.self) { n in
                 ProfileCard(name: n, onOpen: onOpen, onRename: { newName = n; renaming = n }, onDelete: { deleting = n },
-                            onProxy: { onProxy(ProxyTarget(name: n)) })
+                            onProxy: { onProxy(ProxyTarget(name: n)) }, onCookies: { onCookies(n) })
             }
         }
     }
@@ -137,6 +138,7 @@ struct ProfileCard: View {
     let onRename: () -> Void
     let onDelete: () -> Void
     let onProxy: () -> Void
+    let onCookies: () -> Void
 
     var body: some View {
         let s = hub.state
@@ -183,6 +185,7 @@ struct ProfileCard: View {
             Button { hub.setPinned(name, !s.pinned.contains(name)) } label: { Label(s.pinned.contains(name) ? "Unpin" : "Pin", systemImage: "pin") }
             Button { hub.setLite(name, !s.lite.contains(name)) } label: { Label(s.lite.contains(name) ? "Lite mode off" : "Lite mode on", systemImage: "leaf") }
             Button(action: onProxy) { Label("Proxy…", systemImage: "network") }
+            Button(action: onCookies) { Label("Import Cookies…", systemImage: "key") }
             if awake { Button { hub.sleep(name) } label: { Label("Put to sleep", systemImage: "moon") } }
             Button(action: onRename) { Label("Rename", systemImage: "pencil") }
             Button(role: .destructive, action: onDelete) { Label("Delete", systemImage: "trash") }

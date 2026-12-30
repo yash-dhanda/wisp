@@ -132,6 +132,20 @@ final class ScreensTests: XCTestCase {
         picture("7-proxy")
         app.navigationBars.buttons["Cancel"].firstMatch.tap()
 
+        menu.tap()
+        app.buttons["Import Cookies…"].tap()
+        let box = app.textViews["cookieText"]
+        check(box, "cookies: the box")
+        check(app.buttons["Choose a File…"], "cookies: the file button")
+        box.tap()
+        dismissKeyboardIntro()
+        box.typeText("sid=1")
+        check(app.navigationBars.buttons["Cancel"], "cookies, typing: Cancel")
+        check(app.navigationBars.buttons["Import"], "cookies, typing: Import")
+        picture("7b-cookies")
+        app.navigationBars.buttons["Import"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["Added 1 cookie to work."].waitForExistence(timeout: 8), "the cookie was not added")
+
         showSwitcher()
         sleep(1)
         check(find, "profiles: the search box")

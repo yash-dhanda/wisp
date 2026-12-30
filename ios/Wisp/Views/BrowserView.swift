@@ -13,6 +13,7 @@ struct BrowserView: View {
     let openSwitcher: () -> Void
     let editProxy: (String) -> Void
     let openPages: () -> Void
+    let importCookies: (String) -> Void
     @State private var editing = false
     @State private var text = ""
     @State private var prefill = ""   // what the box held when it opened; only typing filters the suggestions
@@ -97,6 +98,7 @@ struct BrowserView: View {
                             Label(s.lite.contains(active) ? "Lite mode: off" : "Lite mode: on (no images, video, fonts)", systemImage: "leaf")
                         }
                         Button { editProxy(active) } label: { Label("Proxy for this profile…", systemImage: "network") }
+                        Button { importCookies(active) } label: { Label("Import Cookies…", systemImage: "key") }
                         Button(role: .destructive) { hub.sleep(active) } label: { Label("Put to sleep", systemImage: "moon") }
                     }
                 } label: {
