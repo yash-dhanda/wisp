@@ -1153,7 +1153,9 @@ fn kept_open() -> std::io::Result<(u16, Arc<Mutex<Vec<(usize, String)>>>)> {
                     if !head.ends_with(b"\r\n\r\n") {
                         continue;
                     }
-                    let path = String::from_utf8_lossy(&head).split(' ').nth(1).unwrap_or_default().to_string();
+                    let target = String::from_utf8_lossy(&head).split(' ').nth(1).unwrap_or_default().to_string();
+                    // An HTTP proxy is asked for the whole address, a tunnel only for the path: note the path either way.
+                    let path = target.strip_prefix("http://").and_then(|rest| rest.find('/').map(|at| rest[at..].to_string())).unwrap_or(target);
                     head.clear();
                     log.lock().unwrap().push((n, path));
                     // The first pages sign in and save something; the last one says what is still saved.
