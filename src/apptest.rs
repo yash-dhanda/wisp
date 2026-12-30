@@ -36,6 +36,7 @@ type Check = Result<(), String>;
 
 /// `second`: only count UDP, with the WebRTC switches left out, so that the second lock stands alone.
 pub fn run(second: bool) -> Check {
+    #[cfg(windows)]
     crate::winproxy::NO_WEBRTC_SWITCH.store(second, std::sync::atomic::Ordering::Relaxed);
     let site = Site::start().map_err(|e| format!("setup: {e}"))?;
     let root = std::env::temp_dir().join(format!("wisp-apptest-{}", std::process::id()));

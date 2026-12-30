@@ -124,7 +124,9 @@ It behaves like a Mac app:
   They work wherever the keyboard is, so a site's own Cmd+K (Slack, Discord) does not get it.
   Control+K, Control+F and the rest stay text editing keys.
 
-Not run on a Mac yet: the menu shortcuts were written on Linux and only type-checked for macOS.
+Run on a Mac on 2026-12-30 (M5 Pro): it builds, `cargo test --release`, `cargo run --release -- --selftest`
+(which includes Cmd+K and the other menu shortcuts) and `-- --apptest` pass, and `bundle-macos.sh` makes an
+app that opens.
 
 `--bench` RAM numbers on macOS are physical footprint (what Activity Monitor shows), not PSS as on
 Linux, so do not compare the two. Bench pages are muted by a script, so a few may still make sound.
