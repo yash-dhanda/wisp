@@ -32,4 +32,20 @@ final class RulesTests: XCTestCase {
         let json = liteRulesJSON()
         for kept in ["document", "style-sheet", "raw", "first-party"] { XCTAssertFalse(json.contains(kept), kept) }
     }
+
+    func testTheBigListsRulesAreForThatHostOnAnotherSite() throws {
+        let hosts = adHosts("# a comment\nads.example.com\n\na.short.net\n")
+        XCTAssertEqual(hosts, ["ads.example.com", "a.short.net"])
+        let rules = try parsed(adRulesJSON(hosts[...], besides: ["short.net"]))
+        XCTAssertEqual(rules.count, 1, "the short list has a.short.net already")
+        let trigger = try XCTUnwrap(rules[0]["trigger"] as? [String: Any])
+        XCTAssertEqual(trigger["load-type"] as? [String], ["third-party"])
+        let re = try NSRegularExpression(pattern: try XCTUnwrap(trigger["url-filter"] as? String))
+        func hit(_ s: String) -> Bool { re.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) != nil }
+        XCTAssertTrue(hit("https://ads.example.com/x"))
+        XCTAssertTrue(hit("http://ads.example.com:8080/x"))
+        for miss in ["https://a.ads.example.com/", "https://example.com/", "https://adsxexample.com/", "https://ads.example.com.evil.net/", "https://x.net/?u=https://ads.example.com/"] {
+            XCTAssertFalse(hit(miss), miss)
+        }
+    }
 }

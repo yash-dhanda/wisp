@@ -30,13 +30,16 @@ struct HubState {
     /// Who looks names up for profiles without a proxy (see `dnsLabel`): a DNS over HTTPS address, nil for the
     /// phone, "" for a saved one that cannot be read.
     var dns: String?
+    /// The page on screen: whether its ads are blocked (nil: no web page), and how many requests were stopped (nil: not known).
+    var adsBlocked: Bool?
+    var adsStopped: Int?
 }
 
 /// Every awake profile's page. Each is a WKWebView with a WKWebsiteDataStore of its own (iOS 17), so
 /// cookies, storage and cache never mix. Main actor only.
 @MainActor
 final class Hub: NSObject, ObservableObject {
-    private final class Live {
+    final class Live {
         let view: WKWebView
         var used: Int
         var watch: [NSKeyValueObservation] = []
@@ -47,13 +50,14 @@ final class Hub: NSObject, ObservableObject {
 
     let profiles: Profiles
     let proxies: ProxyStore
+    let ads = AdBlock()
     /// Who looks names up for profiles without a proxy; nil: the phone itself.
     var lookup: NameLookup? { didSet { reroute() } }
     /// Asks the user about share links: the text they came in, and the profile it was in. False when there are none.
     var takeShareLink: ((_ text: String, _ from: String?) -> Bool)?
     @Published private(set) var state = HubState()
 
-    private var live: [String: Live] = [:]
+    private(set) var live: [String: Live] = [:]
     private var owner: [ObjectIdentifier: String] = [:]   // web view -> profile, for delegate calls
     private struct Running { let download: WKDownload; var profile: String?; var file = "a file" }
     private var downloads: [ObjectIdentifier: Running] = [:]
@@ -79,10 +83,9 @@ final class Hub: NSObject, ObservableObject {
     private var imageLoaded: Set<String> = []
     private var pinned: Set<String>
     private var lite: Set<String>
-    private var hostsList: WKContentRuleList?
     private var liteList: WKContentRuleList?
 
-    init(profiles: Profiles, hostsText: String) {
+    init(profiles: Profiles, hostsText: String, adList: AdList? = nil) {
         self.profiles = profiles
         proxies = ProxyStore(profiles: profiles)
         bookmarks = profiles.bookmarks()
@@ -92,6 +95,7 @@ final class Hub: NSObject, ObservableObject {
         lite = Set(all.filter { profiles.flag($0, Profiles.lite) })
         super.init()
         compileRules(hostsText)
+        if let adList { Task { [ads] in await ads.load(adList, besides: hostsText) } }
         all.forEach(relabel)
         NotificationCenter.default.addObserver(
             forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main
@@ -125,11 +129,8 @@ final class Hub: NSObject, ObservableObject {
     private func compileRules(_ hostsText: String) {
         loadList("wisp-hosts", rulesJSON(hostsText: hostsText), "ad blocking") { [weak self] list in
             guard let self else { return }
-            self.hostsList = list
-            for l in self.live.values {
-                l.view.configuration.userContentController.add(list)
-                l.view.reload()
-            }
+            self.ads.add(list)
+            for l in self.live.values where self.ads.blocks(l.view) { l.view.reload() }
         }
         loadList("wisp-lite", liteRulesJSON(), "lite mode") { [weak self] list in
             guard let self else { return }
@@ -183,7 +184,6 @@ final class Hub: NSObject, ObservableObject {
         config.mediaTypesRequiringUserActionForPlayback = .all
         // Each profile gets its own core count, memory and rendering noise; the screen is left alone on iPhone.
         config.userContentController.addUserScript(Fingerprint.userScript(try profiles.fingerprintSeed(name), desktop: false))
-        if let hostsList { config.userContentController.add(hostsList) }
         if lite.contains(name), let liteList { config.userContentController.add(liteList) }
         let view = WKWebView(frame: .zero, configuration: config)
         view.navigationDelegate = self
@@ -200,6 +200,7 @@ final class Hub: NSObject, ObservableObject {
         ]
         live[name] = l
         owner[ObjectIdentifier(view)] = name
+        ads.watch(view, adsOn: profiles.adsOn(name), url: profiles.lastUrl(name))
         let url = URL(string: profiles.lastUrl(name) ?? home) ?? URL(string: home)!
         guard let cookies = waiting.removeValue(forKey: name) else {
             view.load(URLRequest(url: url))
@@ -241,6 +242,7 @@ final class Hub: NSObject, ObservableObject {
         l.view.stopLoading()
         l.view.removeFromSuperview()
         owner.removeValue(forKey: ObjectIdentifier(l.view))
+        ads.forget(l.view)
         if active == name { active = nil }
         saveAwake()
     }
@@ -686,6 +688,7 @@ final class Hub: NSObject, ObservableObject {
     func dismissMessage() { message = nil; publish() }
 
     func publish() {
+        let (adsBlocked, adsStopped) = adsNow(active)
         state = HubState(
             all: profiles.names(),
             live: Set(live.keys),
@@ -702,7 +705,9 @@ final class Hub: NSObject, ObservableObject {
             leaving: leaving,
             bookmarks: bookmarks,
             history: active.flatMap { live[$0]?.history } ?? [],
-            dns: dnsNow
+            dns: dnsNow,
+            adsBlocked: adsBlocked,
+            adsStopped: adsStopped
         )
     }
 }
@@ -725,6 +730,7 @@ extension Hub: WKNavigationDelegate {
                 webView.load(navigationAction.request)
                 return .cancel
             }
+            adsBeforePage(webView, navigationAction)
             return .allow
         }
         if ["about", "data", "blob", "javascript", "file"].contains(scheme) { return .allow }
@@ -734,7 +740,8 @@ extension Hub: WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse) async -> WKNavigationResponsePolicy {
-        navigationResponse.canShowMIMEType ? .allow : .download
+        adsBeforePage(webView, navigationResponse)
+        return navigationResponse.canShowMIMEType ? .allow : .download
     }
 
     func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
@@ -759,6 +766,7 @@ extension Hub: WKNavigationDelegate {
 
     /// A proxied profile's page failed to load: say so. There is no other way out for it to try.
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        ads.shows(webView, address(webView)) // the page that was there stays
         guard let name = owner[ObjectIdentifier(webView)], proxies.isProxied(name) else { return }
         let e = error as NSError
         if e.code == NSURLErrorCancelled || e.domain == "WebKitErrorDomain" { return } // stopped, or became a download
