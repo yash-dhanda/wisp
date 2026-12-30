@@ -298,6 +298,7 @@
            background: var(--layer); border-radius: var(--r-card); box-shadow: var(--flyout); animation: rise .14s ease-out; }
   @keyframes rise { from { opacity: 0; transform: translateY(6px); } }
   .dlg-title { font-size: 15px; font-weight: 600; color: var(--text); }
+  .dlg-title:focus { outline: 0; } /* it gets the focus so that it is read out, and does nothing */
   .lbl { font-size: 12px; font-weight: 600; color: var(--muted); }
   .opt { font-weight: 400; margin-left: 4px; }
   .fld { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
@@ -623,7 +624,7 @@
     <fieldset class="grp" id="a-which" hidden>
       <legend class="sr">Do you have an account?</legend>
       <div class="seg">
-        <label><input type="radio" name="a-which" id="a-which-make" value="make"><span>Make an account</span></label>
+        <label><input type="radio" name="a-which" id="a-which-make" value="make"><span>New account</span></label>
         <label><input type="radio" name="a-which" id="a-which-login" value="login"><span>Log in</span></label>
       </div>
     </fieldset>
@@ -638,7 +639,7 @@
         <p class="note" id="a-new-user-note">3 to 32 letters, digits, dots, dashes or underscores.</p>
       </div>
       <div class="fld">
-        <label class="lbl" for="a-new-pass">Password<span class="opt">10 characters or more</span></label>
+        <label class="lbl" for="a-new-pass">Password<span class="opt">10+ characters</span></label>
         <input class="tx" id="a-new-pass" type="password" autocomplete="off" spellcheck="false">
       </div>
       <div class="fld">
@@ -676,7 +677,7 @@
         <input class="tx" id="a-f-code" maxlength="80" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX-…">
       </div>
       <div class="fld">
-        <label class="lbl" for="a-f-pass">New password<span class="opt">10 characters or more</span></label>
+        <label class="lbl" for="a-f-pass">New password<span class="opt">10+ characters</span></label>
         <input class="tx" id="a-f-pass" type="password" autocomplete="off" spellcheck="false">
       </div>
       <div class="fld">
@@ -685,7 +686,7 @@
       </div>
       <div class="btns">
         <button type="button" class="btn" id="a-f-back">Back</button>
-        <button type="submit" class="btn primary" id="a-forgot-go">Set password and log in</button>
+        <button type="submit" class="btn primary" id="a-forgot-go">Set and log in</button>
       </div>
     </form>
 
@@ -718,7 +719,7 @@
         <button type="button" class="btn" id="a-to-password">Change password</button>
         <button type="button" class="btn" id="a-to-logout">Log out</button>
       </div>
-      <button type="button" class="link" id="a-to-erase" style="align-self:flex-start">Delete account…</button>
+      <button type="button" class="link" id="a-to-erase" style="align-self:flex-start;margin-left:-5px">Delete account…</button>
       <div class="btns"><button type="button" class="btn" data-a="close">Close</button></div>
     </div>
 
@@ -728,7 +729,7 @@
         <input class="tx" id="a-p-old" type="password" autocomplete="off" spellcheck="false">
       </div>
       <div class="fld">
-        <label class="lbl" for="a-p-new">New password<span class="opt">10 characters or more</span></label>
+        <label class="lbl" for="a-p-new">New password<span class="opt">10+ characters</span></label>
         <input class="tx" id="a-p-new" type="password" autocomplete="off" spellcheck="false">
       </div>
       <div class="fld">
@@ -737,7 +738,7 @@
       </div>
       <div class="btns">
         <button type="button" class="btn" data-a="back">Cancel</button>
-        <button type="submit" class="btn primary" id="a-password-go">Change password</button>
+        <button type="submit" class="btn primary" id="a-password-go">Change</button>
       </div>
     </form>
 
@@ -1926,7 +1927,7 @@
   // ---- the account ----
   // `A.s` is what Rust said last. With a `gate` the panel covers wisp and cannot be closed; else it is
   // a dialog the user opened.
-  const A = { s: null, open: false, gate: '', view: '', from: null, busy: false, count: -1 };
+  const A = { s: null, open: false, gate: '', view: '', from: null, busy: false };
   const A_VIEWS = ['make', 'login', 'forgot', 'code', 'wait', 'account', 'password', 'logout', 'leave', 'erase'];
   const A_TITLES = { make: 'Make an account', login: 'Log in', forgot: 'Forgotten password', code: 'Your recovery code', wait: 'Logging in', account: 'Account', password: 'Change password', logout: 'Log out of wisp?', leave: 'Logging out', erase: 'Delete the account?' };
   const A_PASS = ['a-new-pass', 'a-new-pass2', 'a-pass', 'a-f-code', 'a-f-pass', 'a-f-pass2', 'a-p-old', 'a-p-new', 'a-p-new2', 'a-e-pass'];
@@ -1943,7 +1944,7 @@
     A.view = v;
     for (const n of A_VIEWS) $('a-' + n + '-view').hidden = n !== v;
     $('a-which').hidden = !(start && (v === 'make' || v === 'login'));
-    $('a-which-make').checked = v === 'make'; $('a-which-login').checked = v === 'login';
+    if (v === 'make' || v === 'login') $('a-which-' + v).checked = true;
     $('a-warn').hidden = !(v === 'make' || v === 'login');
     document.querySelector('#a-login-view [data-a="close"]').hidden = start;
     if (v === 'login' && s.user) $('a-user').value = s.user;
@@ -1958,7 +1959,8 @@
     $('a-title').textContent = start && v === 'make' ? (s.count ? 'Make an account to keep using wisp' : 'Welcome to wisp') : v === 'wait' && s.gate === 'pull' && !s.step[0] ? 'Logged in' : A_TITLES[v];
     let intro = '';
     if (start && (v === 'make' || v === 'login')) {
-      const left = s.count ? (s.count === 1 ? ' One profile could not be saved to your account and is still here.' : ' ' + profiles(s.count) + ' could not be saved to your account and are still here.') : '';
+      const names = s.troubles.map(t => t[0]).filter(Boolean);
+      const left = !s.count ? '' : ' Not saved to your account, and still here: ' + (names.length === s.count ? names.join(', ') : profiles(s.count)) + '.';
       if (s.moved) intro = (s.other ? 'You logged in on ' + s.other : 'You logged in on another device') + ', so your profiles moved there.' + left;
       else if (s.note) intro = s.note;
       else if (s.count && v === 'make') intro = (s.count === 1 ? 'Your profile moves' : 'Your ' + profiles(s.count) + ' move') + ' into it, and you can log in with the same username and password on your other devices.';

@@ -221,15 +221,33 @@ impl Syncing {
         }
     }
 
+    /// Before another key can take the place of the one on this device.
+    fn key_ready(&mut self) -> Res {
+        if self.unread {
+            self.read_secrets();
+        }
+        self.key_needed()
+    }
+
+    /// Logins that wait for a first opening open only with the key they came with.
+    fn key_needed(&self) -> Res {
+        let names: Vec<String> = if self.unread { self.files.items().into_iter().filter(|i| i.waits).filter_map(|i| i.name).collect() } else { Vec::new() };
+        if names.is_empty() {
+            return Ok(());
+        }
+        Err(format!("wisp cannot read the key on this device now, and without it the logins of {} would be lost. Unlock your computer's password store and try again.", names.join(", ")).into())
+    }
+
     /// Everything here is locked with `data` from now on.
     fn lock_with(&mut self, data: Key) -> io::Result<()> {
-        if self.secrets.data == Some(data) && self.secrets.old.is_none() {
+        self.finish_lock()?; // one that was cut short: there is room for one key from before
+        if self.secrets.data == Some(data) {
             return Ok(());
         }
         // Without a key from before, it is this one, or what is locked cannot be opened anyway.
-        self.secrets.old = Some(self.secrets.old.or(self.secrets.data).unwrap_or(data));
-        self.secrets.data = Some(data);
-        self.vault.save(&self.secrets)?; // both, so that this can go on after it was cut short
+        let next = Secrets { old: Some(self.secrets.data.unwrap_or(data)), data: Some(data), ..self.secrets.clone() };
+        self.vault.save(&next)?; // both, so that this can go on after it was cut short
+        self.secrets = next;
         self.finish_lock()
     }
 
@@ -522,6 +540,10 @@ impl App {
             a.next = a.next.max(Some(goal));
             return true;
         }
+        if let Err(e) = a.finish_lock() {
+            a.problem = format!("wisp could not get the profiles on this device ready for your account: {e}");
+            return false;
+        }
         let (Some(token), Some(data), Some(api)) = (a.secrets.session.clone(), a.secrets.data, a.api.clone()) else {
             // Nothing says who this device is, but for its profiles. They stay.
             a.logged_out |= !a.unread && a.logged_in();
@@ -685,6 +707,7 @@ impl App {
 
     /// Put what waits in the record of `name` into its web view, then open it.
     pub fn place(&mut self, name: &str, show: bool, url: Option<&str>) -> Res {
+        self.account.finish_lock()?;
         self.yield_read();
         if self.sharing.busy() {
             if self.sharing.placing() {
@@ -700,7 +723,7 @@ impl App {
         let held = a.files.held(Some(name)).ok_or("The profile's copy on this device cannot be read.")?;
         let got = account::open_record(&data, &id, held.version, &held.sealed)
             .and_then(|text| Shared::from_json(&text))
-            .ok_or_else(|| format!("What your account sent for {name} is damaged on this device."))?;
+            .ok_or_else(|| format!("The logins that wait for {name} cannot be opened with this account's key. If they came from another account, log in to that one again."))?;
         #[cfg(any(target_os = "macos", windows))]
         if held.used {
             // It was open here before, or wisp ended half way through this. Old logins must not mix with new.
@@ -798,9 +821,10 @@ impl App {
 
     /// The server said that another device took over, and has all it never had, but for `left`.
     fn account_moved(&mut self, other: Option<Other>, left: Vec<Trouble>) {
-        self.account_hush();
         let a = &mut self.account;
         (a.about.place, a.about.other, a.about.first) = (Place::Moved, other, false);
+        self.account_hush(); // after that: a page that closes now is no change to be sent
+        let a = &mut self.account;
         if let Err(e) = a.files.set_about(&a.about) {
             a.problem = e.to_string(); // and the server says it again at the next start
         }
@@ -815,14 +839,18 @@ impl App {
 
     fn account_entered(&mut self, e: Entered) -> Res<bool> {
         let made = e.recovery.is_some();
-        let again = self.account.about.place == Place::Here && self.account.about.user == e.user && !self.account.about.first;
+        // The key says whether it is the same account: a name can be taken again.
+        let a = &self.account;
+        let again = a.about.place == Place::Here && a.about.user == e.user && !a.about.first && a.secrets.data == Some(e.data);
         self.account_turn();
         let a = &mut self.account;
+        if let Err(why) = a.lock_with(e.data) {
+            // What is here still needs the key from before, so nobody is logged in with the new one.
+            a.error = format!("wisp could not get the profiles on this device ready for that account: {why} Try again.");
+            return Ok(true);
+        }
         a.secrets.session = Some(e.session);
         a.secrets.recovery = e.recovery;
-        if let Err(why) = a.lock_with(e.data) {
-            a.problem = format!("wisp could not keep everything on this device: {why}");
-        }
         let place = if e.state == State::Waiting { Place::Waiting } else { Place::Here };
         a.about = About { user: e.user, device: e.device, place, other: e.other, synced: if again { a.about.synced } else { 0 }, first: !made && !again };
         a.keep();
@@ -941,6 +969,7 @@ impl App {
         let out = gate == "start" || self.account.logged_out;
         match (cmd, &typed[..]) {
             ("acct_make", [user, password]) if out => {
+                self.account.key_ready()?;
                 let user = account::username(user)?;
                 good_password(password)?;
                 let tried = self.account.draft.take().filter(|d| d.user == user);
@@ -949,10 +978,12 @@ impl App {
                 self.account_ask("Making your account…", move |wire| make(&wire, &draft, again, &password, device_name()), App::account_entered)
             }
             ("acct_login", [user, password]) if out => {
+                self.account.key_ready()?;
                 let (user, password) = (account::username(user)?, password.clone());
                 self.account_ask("Logging in…", move |wire| log_in(&wire, &user, &password, device_name()), App::account_entered)
             }
             ("acct_recover", [user, code, password]) if out => {
+                self.account.key_ready()?;
                 let user = account::username(user)?;
                 let code = account::recovery_read(code).ok_or("That is not a whole recovery code: it has 32 letters and digits.")?;
                 good_password(password)?;
@@ -1159,6 +1190,48 @@ mod tests {
         assert_eq!(s.gate(), "leave");
         s.free = true;
         assert_eq!(s.gate(), "");
+    }
+
+    /// A profile whose logins wait, locked with `key`.
+    fn waiting(s: &Syncing, name: &str, key: &Key) {
+        let text = r#"{"wisp":"1","name":"work","cookies":[]}"#;
+        let id = account::hex_of(&account::random::<16>());
+        let held = Held { version: 1, mark: "m".into(), waits: true, used: false, sealed: account::seal_record(key, &id, 1, text) };
+        fs::create_dir_all(s.files.root.join(".account")).unwrap();
+        s.files.receive(&id, &held, &text.replace("work", name), &mut |_, _| Ok(())).unwrap();
+    }
+
+    fn opens(s: &Syncing, name: &str) -> bool {
+        let (item, held) = (s.files.item(Some(name.into())), s.files.held(Some(name)).unwrap());
+        account::open_record(&s.secrets.data.unwrap(), &item.id, held.version, &held.sealed).is_some()
+    }
+
+    #[test]
+    fn the_key_from_before_goes_only_when_nothing_needs_it() {
+        let (_dir, mut s) = device();
+        s.secrets.data = Some([1; 32]);
+        waiting(&s, "one", &[1; 32]);
+        waiting(&s, "two", &[1; 32]);
+        // Cut short half way to a second account, and then it is a third.
+        s.files.fuse.store(2, std::sync::atomic::Ordering::SeqCst);
+        assert!(s.lock_with([2; 32]).is_err());
+        assert!(s.lock_with([3; 32]).is_err(), "not while the second is not done");
+        s.files.fuse.store(i64::MAX, std::sync::atomic::Ordering::SeqCst);
+        s.lock_with([3; 32]).unwrap();
+        assert!(opens(&s, "one") && opens(&s, "two"));
+        assert!(s.secrets.old.is_none() && s.secrets.data == Some([3; 32]));
+        s.vault.clear();
+    }
+
+    #[test]
+    fn nobody_logs_in_over_a_key_that_cannot_be_read_and_is_needed() {
+        let (_dir, mut s) = device();
+        s.unread = true; // as when the Keychain is locked
+        assert!(s.key_needed().is_ok(), "nothing here waits for it");
+        waiting(&s, "one", &[1; 32]);
+        assert!(s.key_needed().unwrap_err().to_string().contains("one"));
+        s.unread = false;
+        assert!(s.key_needed().is_ok());
     }
 
     #[test]

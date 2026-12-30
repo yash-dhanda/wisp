@@ -5,12 +5,13 @@
 //! In a profile's folder:
 //! - `account_id`: the name of its record, kept through a rename.
 //! - `account_record`: the record this device and the server agreed on last, sealed as the server has
-//!   it, after a line with its version, its mark (`record::mark`) and whether it `waits` to be put
-//!   into the web view. Version 0: never sent.
+//!   it, after a line with its version, its mark (`record::mark`), whether it `waits` to be put into
+//!   the web view, and its id, which counts before `account_id`: so an id changes in one write with
+//!   the seal that is bound to it. Version 0: never sent.
 //! - `account_changed`: letters. `s` a setting changed, `l` logins may have, `a` awake since the last
 //!   sync, `b` too big to send.
-//! - `account_sending`: version and mark of what is on its way, so that an answer that got lost is
-//!   recognised.
+//! - `account_sending`: version of what is on its way, and the mark of everything that was tried as
+//!   that version, so that an answer that got lost is recognised.
 //! - `account_missed`: sites whose saved data could not be put into the web view.
 //!
 //! Every write replaces a whole file, and they are in such an order that wisp can be killed between
@@ -96,7 +97,7 @@ pub struct Item {
     pub logins: bool,
     pub awake: bool,
     pub big: bool,
-    pub sending: Option<(u64, String)>,
+    pub sending: Option<(u64, Vec<String>)>,
 }
 
 impl Item {
@@ -219,17 +220,26 @@ impl Files {
 
     pub fn item(&self, name: Option<String>) -> Item {
         let dir = self.dir(name.as_deref());
-        let id = if name.is_none() { COMMON.to_string() } else { fs::read_to_string(dir.join(ID)).ok().filter(|id| account::valid_id(id)).unwrap_or_default() };
-        let (version, mark, waits, used) = head(&dir).map_or_else(Default::default, |h| (h.version, h.mark, h.waits, h.used));
+        let id = self.id_in(&dir);
+        let (version, mark, waits, used) = head(&dir).map_or_else(Default::default, |(h, _)| (h.version, h.mark, h.waits, h.used));
         let letters = fs::read_to_string(dir.join(CHANGED)).unwrap_or_default();
-        let sending = fs::read_to_string(dir.join(SENDING)).ok().and_then(|t| t.split_once(' ').and_then(|(v, m)| Some((v.parse().ok()?, m.to_string()))));
+        let sending = fs::read_to_string(dir.join(SENDING)).ok().and_then(|t| t.split_once(' ').and_then(|(v, m)| Some((v.parse().ok()?, m.split(' ').map(str::to_string).collect()))));
         let on = |letter| letters.contains(letter);
         Item { name, id, version, mark, waits, used, settings: on('s'), logins: on('l'), awake: on('a'), big: on('b'), sending }
     }
 
     /// The name of the profile whose record is `id`.
     pub fn find(&self, id: &str) -> Option<String> {
-        self.names().into_iter().find(|name| fs::read_to_string(self.root.join(name).join(ID)).is_ok_and(|have| have == id))
+        self.names().into_iter().find(|name| self.id_in(&self.root.join(name)) == id)
+    }
+
+    /// The id of the record of folder `dir`. Empty: it has none yet.
+    fn id_in(&self, dir: &Path) -> String {
+        if *dir == self.dir(None) {
+            return COMMON.to_string();
+        }
+        let own = || fs::read_to_string(dir.join(ID)).unwrap_or_default();
+        Some(head(dir).map_or_else(own, |h| h.1)).filter(|id| account::valid_id(id)).unwrap_or_default()
     }
 
     /// The folder of record `id`. None: it was deleted meanwhile, or never here.
@@ -240,13 +250,11 @@ impl Files {
     /// The profile's record gets its id before anything of it is sent.
     pub fn id(&self, name: Option<&str>) -> io::Result<String> {
         let dir = self.dir(name);
-        if name.is_none() {
-            return Ok(COMMON.to_string());
-        }
-        if let Some(id) = fs::read_to_string(dir.join(ID)).ok().filter(|id| account::valid_id(id)) {
+        let id = self.id_in(&dir);
+        if !id.is_empty() {
             return Ok(id);
         }
-        let id: String = account::random::<16>().iter().map(|b| format!("{b:02x}")).collect();
+        let id = new_id();
         self.write(&dir.join(ID), id.as_bytes())?;
         Ok(id)
     }
@@ -279,17 +287,22 @@ impl Files {
     pub fn held(&self, name: Option<&str>) -> Option<Held> {
         let bytes = fs::read(self.dir(name).join(RECORD)).ok()?;
         let end = bytes.iter().position(|b| *b == b'\n')?;
-        let mut held = parse_head(std::str::from_utf8(&bytes[..end]).ok()?)?;
+        let (mut held, _) = parse_head(std::str::from_utf8(&bytes[..end]).ok()?)?;
         held.sealed = bytes[end + 1..].to_vec();
         Some(held)
     }
 
     fn hold(&self, dir: &Path, held: &Held) -> io::Result<()> {
-        let head = format!("WSR1 {} {} {}\n", held.version, held.mark, match (held.waits, held.used) {
+        self.hold_as(dir, held, &self.id_in(dir))
+    }
+
+    fn hold_as(&self, dir: &Path, held: &Held, id: &str) -> io::Result<()> {
+        let stage = match (held.waits, held.used) {
             (true, true) => "waits-used",
             (true, false) => "waits",
             _ => "placed",
-        });
+        };
+        let head = format!("WSR1 {} {} {stage} {id}\n", held.version, held.mark);
         self.write(&dir.join(RECORD), &[head.as_bytes(), &held.sealed].concat())
     }
 
@@ -306,7 +319,14 @@ impl Files {
     /// Before a record goes out.
     pub fn sending(&self, id: &str, version: u64, mark: &str) -> io::Result<()> {
         let dir = self.dir_of(id).ok_or_else(|| io::Error::other("The profile is gone."))?;
-        self.jot(&dir.join(SENDING), format!("{version} {mark}").as_bytes())
+        // What was tried before as this version may be what arrived.
+        let tried = fs::read_to_string(dir.join(SENDING)).ok().filter(|t| t.split_once(' ').is_some_and(|(v, _)| v == version.to_string()));
+        let text = match tried {
+            Some(tried) if tried.split(' ').any(|m| m == mark) => tried,
+            Some(tried) => format!("{tried} {mark}"),
+            None => format!("{version} {mark}"),
+        };
+        self.jot(&dir.join(SENDING), text.as_bytes())
     }
 
     /// The record of a profile is about to go into its web view: from here on that holds something.
@@ -480,30 +500,52 @@ impl Files {
         if all.remove(id).is_some() { self.set_removed(&all) } else { Ok(()) }
     }
 
-    /// The account has another data key now (another account, or one made again): what is here was never
-    /// sent to it. Records are locked with the new key, for what waits in them is nowhere else. Safe to
-    /// run again after it was cut short.
+    /// The profile is new to the account of key `new`: another id, version 0. Its record is locked
+    /// again for that, for what waits in it is nowhere else. False: it waits and cannot be opened with
+    /// `old`. Then it stays as it is, counts as not saved, and opens again with the key it came with.
+    fn renew(&self, name: Option<&str>, old: &Key, new: &Key) -> io::Result<bool> {
+        let dir = self.dir(name);
+        self.unlink(&dir.join(SENDING))?;
+        let id = self.id_in(&dir);
+        let held = self.held(name);
+        match held.as_ref().map(|h| account::open_record(old, &id, h.version, &h.sealed)) {
+            Some(Some(text)) => {
+                let id = if name.is_some() { new_id() } else { id };
+                self.hold_as(&dir, &Held { version: 0, sealed: account::seal_record(new, &id, 0, &text), ..held.unwrap() }, &id)?;
+                if name.is_some() {
+                    self.write(&dir.join(ID), id.as_bytes())?;
+                }
+            }
+            Some(None) if held.is_some_and(|h| h.waits) => {
+                self.note(name, "s")?;
+                return Ok(false);
+            }
+            // None, or damaged: the web view has the logins, so only what no wisp here understands is lost.
+            _ => {
+                self.unlink(&dir.join(RECORD))?;
+                self.unlink(&dir.join(ID))?;
+            }
+        }
+        Ok(true)
+    }
+
+    /// The account has another data key now (another account, or one made again, maybe under the same
+    /// name): ids and versions from before mean nothing to it. Safe to run again after it was cut short.
     pub fn move_over(&self, old: &Key, new: &Key) -> io::Result<()> {
         for item in self.items() {
             let name = item.name.as_deref();
-            let Some(held) = self.held(name) else { continue };
-            if held.version == 0 && account::open_record(new, &item.id, 0, &held.sealed).is_some() {
-                continue;
-            }
-            match account::open_record(old, &item.id, held.version, &held.sealed) {
-                Some(text) => self.took(&item.id, &Held { version: 0, sealed: account::seal_record(new, &item.id, 0, &text), ..held })?,
-                // It is damaged. The web view has the logins, so only what no wisp here understands is lost.
-                None if !held.waits => self.unlink(&self.dir(name).join(RECORD))?,
-                None => {}
+            // What opens with the new key belongs to it already.
+            if !self.held(name).is_some_and(|h| account::open_record(new, &item.id, h.version, &h.sealed).is_some()) {
+                self.renew(name, old, new)?;
             }
         }
         self.set_removed(&BTreeMap::new())
     }
 
     /// The profiles that may go from here once another device took over or the user logged out: the
-    /// server has them.
+    /// server has them as they are.
     pub fn safe(&self) -> Vec<String> {
-        self.items().into_iter().filter(|i| i.version > 0 && !i.big).filter_map(|i| i.name).collect()
+        self.items().into_iter().filter(|i| !(i.changed() || i.awake || i.big)).filter_map(|i| i.name).collect()
     }
 
     /// Those with something the server does not have, or may not have.
@@ -530,16 +572,21 @@ fn trash(dir: &Path) {
     }
 }
 
-fn parse_head(line: &str) -> Option<Held> {
-    let ["WSR1", version, mark, stage] = line.split(' ').collect::<Vec<_>>()[..] else { return None };
-    Some(Held { version: version.parse().ok()?, mark: mark.to_string(), waits: stage.starts_with("waits"), used: stage == "waits-used", sealed: Vec::new() })
+fn new_id() -> String {
+    account::random::<16>().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// What is said about a record, and its id.
+fn parse_head(line: &str) -> Option<(Held, String)> {
+    let ["WSR1", version, mark, stage, id] = line.split(' ').collect::<Vec<_>>()[..] else { return None };
+    Some((Held { version: version.parse().ok()?, mark: mark.to_string(), waits: stage.starts_with("waits"), used: stage == "waits-used", sealed: Vec::new() }, id.to_string()))
 }
 
 /// The first line of a record only: there may be hundreds, of megabytes each.
-fn head(dir: &Path) -> Option<Held> {
+fn head(dir: &Path) -> Option<(Held, String)> {
     use io::Read;
     let mut start = Vec::new();
-    fs::File::open(dir.join(RECORD)).ok()?.take(160).read_to_end(&mut start).ok()?;
+    fs::File::open(dir.join(RECORD)).ok()?.take(200).read_to_end(&mut start).ok()?;
     let end = start.iter().position(|b| *b == b'\n')?;
     parse_head(std::str::from_utf8(&start[..end]).ok()?)
 }
@@ -643,13 +690,14 @@ pub struct Sync<'a, D: Desk> {
 
 impl<D: Desk> Sync<'_, D> {
     pub fn run(&mut self, goal: Goal) -> Result<End, Fault> {
+        let mut handed = false;
         // Again when something moved under it: a version, or the state itself.
         for _ in 0..5 {
             let (state, other) = self.session.state()?;
             let start = Instant::now();
             match state {
                 State::Waiting => return Ok(End::Waiting(other)),
-                State::Replaced => return self.last_words().map(|left| End::Replaced(other, left)),
+                State::Replaced => return self.last_words(handed).map(|left| End::Replaced(other, left)),
                 State::Active if goal == Goal::Look => return Ok(End::Looked),
                 State::Active | State::Handover => {}
             }
@@ -657,7 +705,10 @@ impl<D: Desk> Sync<'_, D> {
                 Err(Fault::NotActive | Fault::Version(_)) => {}
                 Err(why) => return Err(why),
                 // The other device waits for this. Then the state is "replaced", and the server says so itself.
-                Ok(_) if state == State::Handover => self.session.release()?,
+                Ok(_) if state == State::Handover => {
+                    self.session.release()?;
+                    handed = true;
+                }
                 Ok(left) => {
                     if start.elapsed() < LONG || self.session.state()?.0 == State::Active {
                         return Ok(End::Synced(left));
@@ -719,6 +770,13 @@ impl<D: Desk> Sync<'_, D> {
             }
         }
 
+        // One the server does not know, not even as deleted, is new to it.
+        let lost: Vec<String> = self.desk.files(|f| Ok(f.items()))?.into_iter().filter(|i| i.version > 0 && !list.contains_key(i.id.as_str())).filter_map(|i| i.name).collect();
+        for name in lost {
+            let data = self.data;
+            self.desk.files(move |f| f.renew(Some(&name), &data, &data))?;
+        }
+
         // What changed here.
         let mut send: Vec<(Item, u64, bool)> = Vec::new();
         for item in self.desk.files(|f| Ok(f.items()))? {
@@ -740,7 +798,7 @@ impl<D: Desk> Sync<'_, D> {
 
     /// A record as it should be now, and its mark. Err: why there is none, in words.
     fn now(&mut self, item: &Item, awake_too: bool) -> Result<Result<(String, String), &'static str>, Fault> {
-        const DAMAGED: &str = "Its copy on this device is damaged.";
+        let damaged = if item.waits { "Its logins wait here, and cannot be opened with this account's key." } else { "Its copy on this device is damaged." };
         let open = |held: Option<&Held>| held.map(|h| account::open_record(&self.data, &item.id, h.version, &h.sealed));
         let text = match &item.name {
             None => open(self.desk.files(|f| Ok(f.held(None)))?.as_ref()).flatten(),
@@ -753,7 +811,7 @@ impl<D: Desk> Sync<'_, D> {
                 }
             }
         };
-        Ok(text.and_then(|text| Some((record::mark(&text)?, text))).map(|(mark, text)| (text, mark)).ok_or(DAMAGED))
+        Ok(text.and_then(|text| Some((record::mark(&text)?, text))).map(|(mark, text)| (text, mark)).ok_or(damaged))
     }
 
     /// Send `item` as `version`, unless the server has it like this already. Returns why not.
@@ -805,7 +863,7 @@ impl<D: Desk> Sync<'_, D> {
         }
         if let Some(item) = mine {
             // This device's own, whose answer got lost. What the user did since is still to be sent.
-            if item.sending.as_ref() == Some(&(held.version, held.mark.clone())) {
+            if item.sending.as_ref().is_some_and(|(version, tried)| *version == held.version && tried.contains(&held.mark)) {
                 self.desk.files(move |f| f.took(&id, &held))?;
                 return Ok(None);
             }
@@ -821,32 +879,54 @@ impl<D: Desk> Sync<'_, D> {
         Ok(None)
     }
 
-    /// Another device took over. The server still takes profiles it never had.
-    fn last_words(&mut self) -> Result<Vec<Trouble>, Fault> {
+    /// Another device took over. The server still takes profiles it never had. Every other one that is
+    /// not there as it is here stays on this device, and is named. `handed`: all of it was sent a moment
+    /// ago, so a page that is only open is no reason to think that it changed.
+    fn last_words(&mut self, handed: bool) -> Result<Vec<Trouble>, Fault> {
         let mut left = Vec::new();
         for item in self.desk.files(|f| Ok(f.items()))? {
-            if item.version > 0 {
-                if item.big {
-                    left.push(Trouble { name: item.name.unwrap_or_default(), why: "It was too big to sync.".to_string() });
+            let why = if item.version == 0 {
+                self.last_send(&item)?
+            } else if item.big {
+                Some("It was too big to sync.".to_string())
+            } else if !item.changed() && (handed || !item.awake) {
+                None
+            } else {
+                match self.now(&item, true)? {
+                    Ok((_, mark)) if mark == item.mark => None,
+                    Ok(_) => Some("It changed here after its last sync. Log in here again to save that.".to_string()),
+                    Err(why) => Some(why.to_string()),
                 }
-                continue;
-            }
-            let why = match self.send(&item, 1, false, true) {
-                Err(Fault::NotActive) => {
-                    // The server has it: only the answer of the first time was lost.
-                    let name = item.name.clone();
-                    self.desk.files(move |f| {
-                        let id = f.id(name.as_deref())?;
-                        let held = f.held(name.as_deref()).unwrap_or(Held { version: 0, mark: String::new(), waits: false, used: false, sealed: Vec::new() });
-                        f.took(&id, &Held { version: 1, ..held })
-                    })?;
-                    None
-                }
-                sent => sent?,
             };
-            left.extend(why.map(|why| Trouble { name: item.name.clone().unwrap_or_default(), why }));
+            match why {
+                Some(why) => left.push(Trouble { name: item.name.unwrap_or_default(), why }),
+                None => {
+                    let name = item.name;
+                    self.desk.files(move |f| f.unlink(&f.dir(name.as_deref()).join(CHANGED)))?;
+                }
+            }
         }
         Ok(left)
+    }
+
+    /// Send a profile that the server never had, as far as this device knows. Returns why it is not there.
+    fn last_send(&mut self, item: &Item) -> Result<Option<String>, Fault> {
+        const REFUSED: &str = "The server has another version of it, so this one is only here.";
+        match self.send(item, 1, false, true) {
+            // The server has one with this id. Only when all that was ever sent is what is here now, that
+            // is this one, and just the answer was lost.
+            Err(Fault::NotActive) if item.sending.is_some() => {
+                let name = item.name.clone();
+                self.desk.files(move |f| {
+                    let now = f.item(name.clone());
+                    let Some((1, tried)) = now.sending.filter(|(_, tried)| tried.len() == 1) else { return Ok(Some(REFUSED.to_string())) };
+                    let held = f.held(name.as_deref()).unwrap_or(Held { version: 0, mark: String::new(), waits: false, used: false, sealed: Vec::new() });
+                    f.took(&now.id, &Held { version: 1, mark: tried[0].clone(), ..held }).map(|()| None)
+                })
+            }
+            Err(Fault::NotActive | Fault::Version(_)) => Ok(Some(REFUSED.to_string())),
+            sent => sent,
+        }
     }
 }
 
@@ -1342,6 +1422,165 @@ mod tests {
         assert_eq!(wire.kept.lock().unwrap().sessions[0].1, "handover", "it did not release the account");
         assert!(matches!(a.sync(&wire, Goal::Look), Ok(End::Replaced(..))));
         assert_eq!(wire.kept.lock().unwrap().records.values().next().unwrap().0, 2);
+    }
+
+    #[test]
+    fn a_refused_version_is_not_sent() {
+        let (wire, data) = (Fake::default(), account::random());
+        let mut a = Device::new("a", data).with(&wire, "active");
+        a.sign_in("work", "1");
+        a.sign_in("same", "s");
+        synced(a.sync(&wire, Goal::Quiet));
+        a.sign_in("work", "2");
+        a.sign_in("new", "n");
+        let refuse = |wire: &Fake| wire.lie(|method, _| (method == "PUT").then(|| Ok((409, br#"{"error":"Another version was saved first.","version":1}"#.to_vec()))));
+        refuse(&wire);
+        for state in ["active", "handover"] {
+            wire.set(&a.token, state);
+            for goal in [Goal::Quiet, Goal::Full] {
+                assert!(a.sync(&wire, goal).is_err());
+                assert_eq!(a.files.unsaved(), ["new", "work"], "{state}: logging out names them");
+            }
+            assert_eq!(wire.kept.lock().unwrap().sessions[0].1, state, "nothing is handed over");
+        }
+        // Replaced meanwhile. The refusal is no reason to think that the server has them.
+        wire.set(&a.token, "replaced");
+        let left = |end| match end {
+            Ok(End::Replaced(_, left)) => left.into_iter().map(|t| t.name).collect::<Vec<_>>(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(left(a.sync(&wire, Goal::Look)), ["new", "work"]);
+        assert_eq!(a.files.safe(), ["same"]);
+        wire.honest();
+        assert_eq!(left(a.sync(&wire, Goal::Look)), ["work"], "the server takes what it never had");
+        a.leave().unwrap();
+        assert_eq!(a.all(), pairs(&[("work", "2")]));
+        // The user logs in here again, and the next sync settles it.
+        wire.set(&a.token, "active");
+        synced(a.sync(&wire, Goal::Full));
+        assert_eq!(a.all(), pairs(&[("new", "n"), ("same", "s"), ("work", "2")]));
+        assert!(a.files.unsaved().is_empty());
+    }
+
+    #[test]
+    fn a_replaced_device_keeps_what_the_server_has_another_version_of() {
+        let (wire, data) = (Fake::default(), account::random());
+        let mut a = Device::new("a", data).with(&wire, "active");
+        a.sign_in("work", "1");
+        // It arrives, and its answer does not.
+        let fuse = Arc::new(AtomicI64::new(5));
+        *wire.fuse.lock().unwrap() = Some(fuse.clone());
+        assert!(a.sync(&wire, Goal::Quiet).is_err());
+        fuse.store(i64::MAX, SeqCst);
+        assert_eq!(wire.alive().len(), 1);
+        a.sign_in("work", "2");
+        wire.set(&a.token, "replaced");
+        assert!(matches!(a.sync(&wire, Goal::Look), Ok(End::Replaced(_, t)) if t.len() == 1 && t[0].name == "work"));
+        a.leave().unwrap();
+        assert_eq!(a.all(), pairs(&[("work", "2")]));
+    }
+
+    #[test]
+    fn a_page_left_open_is_looked_at_before_a_replaced_device_gives_it_up() {
+        let (wire, data) = (Fake::default(), account::random());
+        let mut a = Device::new("a", data).with(&wire, "active");
+        for name in ["idle", "used"] {
+            a.sign_in(name, "1");
+        }
+        synced(a.sync(&wire, Goal::Quiet));
+        for name in ["idle", "used"] {
+            a.files.note(Some(name), "a").unwrap();
+        }
+        fs::write(a.files.root.join("used").join(WEB), "2").unwrap();
+        wire.set(&a.token, "replaced");
+        assert!(matches!(a.sync(&wire, Goal::Look), Ok(End::Replaced(_, t)) if t.len() == 1 && t[0].name == "used"));
+        a.leave().unwrap();
+        assert_eq!(a.all(), pairs(&[("used", "2")]));
+    }
+
+    #[test]
+    fn an_account_made_again_under_the_same_name_takes_no_profile_for_its_own() {
+        let (wire, old) = (Fake::default(), account::random());
+        let mut a = Device::new("a", old).with(&wire, "active");
+        a.sign_in("work", "a's");
+        a.sign_in("shop", "s");
+        synced(a.sync(&wire, Goal::Quiet));
+        let mut b = Device::new("b", old).with(&wire, "active");
+        synced(b.sync(&wire, Goal::Full));
+        b.sign_in("work", "b's");
+        // The account is deleted and made again: another key, and versions start over.
+        let (again, new) = (Fake::default(), account::random());
+        let before: Vec<String> = a.files.items().into_iter().map(|i| i.id).collect();
+        for d in [&mut a, &mut b] {
+            again.login(&d.token, "active");
+            d.files.move_over(&old, &new).unwrap();
+            d.data = new;
+            assert!(d.files.items().iter().all(|i| i.version == 0 && !before.contains(&i.id) && i.sending.is_none()), "{:?}", d.files.items());
+        }
+        synced(b.sync(&again, Goal::Full));
+        synced(b.sync(&again, Goal::Full));
+        synced(a.sync(&again, Goal::Full));
+        let mut logins: Vec<String> = a.all().into_iter().map(|(_, v)| v).collect();
+        logins.sort();
+        assert_eq!(logins, ["a's", "b's", "s", "s"], "neither is taken for an older version of the other");
+    }
+
+    #[test]
+    fn a_profile_the_server_does_not_list_gets_a_new_id() {
+        let (wire, data) = (Fake::default(), account::random());
+        let mut a = Device::new("a", data).with(&wire, "active");
+        a.sign_in("work", "w");
+        synced(a.sync(&wire, Goal::Quiet));
+        let mut b = Device::new("b", data).with(&wire, "active");
+        synced(b.sync(&wire, Goal::Full)); // it waits here for its first opening
+        let old = wire.alive();
+        wire.kept.lock().unwrap().records.clear();
+        // Cut short at every step, too.
+        for cut in 0.. {
+            b.files.fuse.store(cut, SeqCst);
+            let whole = b.sync(&wire, Goal::Quiet).is_ok();
+            b.files.fuse.store(i64::MAX, SeqCst);
+            assert_eq!(b.all(), pairs(&[("work", "w")]), "cut {cut}");
+            if whole {
+                break;
+            }
+        }
+        synced(b.sync(&wire, Goal::Quiet));
+        let now = wire.alive();
+        assert!(now.len() == 1 && now != old);
+        assert!(b.files.items()[0].waits);
+        let mut c = Device::new("c", data).with(&wire, "active");
+        synced(c.sync(&wire, Goal::Full));
+        assert_eq!(c.all(), pairs(&[("work", "w")]));
+    }
+
+    #[test]
+    fn what_waits_and_cannot_be_opened_is_named_and_never_dropped() {
+        let (first, old) = (Fake::default(), account::random());
+        let mut a = Device::new("a", old).with(&first, "active");
+        a.sign_in("work", "w");
+        synced(a.sync(&first, Goal::Quiet));
+        let mut b = Device::new("b", old).with(&first, "active");
+        synced(b.sync(&first, Goal::Full));
+        // The key it is locked with is not here any more.
+        let (second, new) = (Fake::default(), account::random());
+        second.login(&b.token, "active");
+        b.files.move_over(&account::random(), &new).unwrap();
+        b.data = new;
+        let named = |end| matches!(end, Ok(End::Synced(t) | End::Replaced(_, t)) if t.len() == 1 && t[0].name == "work");
+        assert!(named(b.sync(&second, Goal::Full)));
+        assert!(named(b.sync(&second, Goal::Quiet)), "each time");
+        assert_eq!(b.files.unsaved(), ["work"]);
+        second.set(&b.token, "replaced");
+        assert!(named(b.sync(&second, Goal::Look)));
+        b.leave().unwrap();
+        assert_eq!(b.files.names(), ["work"]);
+        // The user logs in to the account it came from: it is whole.
+        b.files.move_over(&new, &old).unwrap();
+        b.data = old;
+        assert_eq!(b.all(), pairs(&[("work", "w")]));
+        synced(b.sync(&first, Goal::Full));
+        assert_eq!(first.alive().len(), 1);
     }
 
     #[test]

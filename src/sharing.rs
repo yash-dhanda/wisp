@@ -214,7 +214,7 @@ pub struct Sharing {
     /// The upload thread watches it, to stop waiting for the server.
     turn: Arc<AtomicU64>,
     /// Jobs of the account are counted apart (`quiet_id`).
-    quiet: u64,
+    pub quiet: u64,
     job: Option<Job>,
     /// The profile being sent, those still to be sent with `choice`, of `total` in all.
     out: Option<String>,
@@ -1065,6 +1065,7 @@ impl App {
         if got.lite {
             self.mark(&name, Self::LITE, true)?;
         }
+        self.sync_soon(); // one without its proxy never loads a page, which would have asked for it
         Ok(name)
     }
 

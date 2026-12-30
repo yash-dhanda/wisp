@@ -603,6 +603,8 @@ impl Lab {
         let window = WindowBuilder::new().with_title("wisp app test").build(&self.el).map_err(|e| e.to_string())?;
         let mut app = App::new(Host::new(window), self.el.create_proxy(), root.to_path_buf()).map_err(|e| e.to_string())?;
         app.account.api = Some(api.to_string());
+        app.sharing.server = Some(format!("{}/api/share", self.site.base()));
+        app.sharing.quiet = u64::from(u32::from_le_bytes(crate::account::random::<4>())); // two apps, one event loop
         app.floor_mb = 0;
         Ok(app)
     }
@@ -625,6 +627,7 @@ impl Lab {
         let far = format!("http://{FAR}/in");
         let mock = relay::upstream(Kind::Socks5, self.site.port, "alice", "s3cret");
         self.shows("typeof acct", "function")?;
+        let mut code = String::new();
 
         self.check("someone who used wisp before is asked to make an account, and nothing opens before", |lab| {
             lab.app.account.free = true;
@@ -654,7 +657,7 @@ impl Lab {
             lab.click(&format!("$('a-new-pass').value=$('a-new-pass2').value='{password}'; $('a-make-go').click()"))?;
             lab.holds("$('a-new-pass').value === '' && $('a-new-pass2').value === ''")?;
             lab.shows("[A.view, $('a-code-go').disabled].join()", "code,true")?;
-            let code = lab.js("return $('a-code').textContent")?;
+            code = lab.js("return $('a-code').textContent")?;
             ensure(crate::account::recovery_read(&code).is_some(), "that is no recovery code")?;
             ensure(lab.app.live.is_empty(), "a profile opened before the code was saved")?;
             lab.click("$('a-saved').click(); $('a-code-go').click()")?;
@@ -740,12 +743,85 @@ impl Lab {
             lab.app.account.api = Some(api.to_string());
             Ok(())
         })?;
+        self.check("a shared profile without its proxy is sent to the account soon", |lab| {
+            lab.click("shareOpen('far'); $('x-trust').click(); $('x-make').click()")?;
+            lab.holds("$('x-err').textContent.includes('once first')")?;
+            lab.click("shareClose()")?;
+            let from = lab.site.seen().len();
+            lab.say("open:far")?;
+            lab.asked("/in", &["sid=secret1"], from)?;
+            lab.settled("far")?;
+            lab.click("shareOpen('far'); $('x-proxy').click(); $('x-trust').click(); $('x-make').click()")?;
+            lab.shows("X.view", "link")?;
+            let link = lab.js("return $('x-link').value")?;
+            lab.click("shareClose()")?;
+            lab.paste_link(&link)?;
+            lab.shows("X.view", "got")?;
+            lab.click("$('x-accept').click()")?;
+            lab.shows("X.view", "done")?;
+            lab.click("shareClose()")?;
+            ensure(lab.app.names().iter().any(|n| n == "far-2"), "it was not added")?;
+            lab.within(Duration::from_secs(40), "it to be sent", |app, _| (app.account.idle() && !app.account.files.unsaved().iter().any(|n| n == "far-2")).then_some(()))
+        })?;
+        self.check("the recovery code opens the account, and a name taken on both sides stays twice", |lab| {
+            lab.swap();
+            lab.app.account.free = true;
+            lab.act(|app| app.open("office", Some(&page)).map_err(|e| e.to_string()))??;
+            lab.settled("office")?;
+            lab.act(App::close_all)?;
+            lab.app.account.free = false;
+            lab.act(|app| app.sync(""))?;
+            lab.click(&format!("$('a-which-login').click(); $('a-to-forgot').click(); $('a-f-user').value='{user}'; $('a-f-code').value='{}'; $('a-f-pass').value=$('a-f-pass2').value='{password}3'; $('a-forgot-go').click()", code.to_lowercase().replace('-', " ")))?;
+            lab.within(Duration::from_secs(60), "the login", |app, _| app.account_state().contains("\"gate\":\"wait\"").then_some(()))?;
+            if let Some(other) = &mut lab.other {
+                other.sync_look();
+            }
+            lab.within(Duration::from_secs(60), "the profiles", |app, _| (app.names() == ["brand-new", "far", "far-2", "office", "office-2"] && app.account.idle()).then_some(()))?;
+            lab.shows("A.gate", "")?;
+            let from = lab.site.seen().len();
+            lab.say("open:far-2")?;
+            lab.idle(1500);
+            ensure(lab.site.seen().len() == from && !lab.app.live.contains_key("far-2"), "a profile without its proxy opened")
+        })?;
+        self.check("logging out anyway removes what is here, and the account still has the rest", |lab| {
+            lab.app.account.api = Some("http://127.0.0.1:9/api/account".to_string());
+            lab.say("ren:brand-new:newer")?;
+            lab.click("$('o-acct').click(); $('a-to-logout').click(); $('a-logout-go').click()")?;
+            lab.shows("[A.gate, $('a-leave-ask').hidden].join()", "leave,false")?;
+            lab.click("$('a-leave-go').click()")?;
+            lab.shows("A.gate", "start")?;
+            ensure(lab.app.names().is_empty(), "a profile is still here")?;
+            lab.app.account.api = Some(api.to_string());
+            lab.click(&format!("$('a-which-login').click(); $('a-user').value='{user}'; $('a-pass').value='{password}3'; $('a-login-go').click()"))?;
+            lab.shows("[A.gate, $('a-now').hidden].join()", "wait,false")?;
+            lab.click("$('a-now').click()")?;
+            lab.shows("[A.gate, S.all.join('+')].join()", ",brand-new+far+far-2+office+office-2")?;
+            lab.synced()?;
+            lab.say("open:office")?;
+            lab.until("office to be open", |app, _| app.live.contains_key("office").then_some(()))
+        })?;
         self.check("deleting the account leaves the profiles here", |lab| {
             lab.settled("office")?;
-            lab.click(&format!("$('o-acct').click(); $('a-to-erase').click(); $('a-e-pass').value='{password}2'; $('a-erase-go').click()"))?;
+            lab.click(&format!("$('o-acct').click(); $('a-to-erase').click(); $('a-e-pass').value='{password}3'; $('a-erase-go').click()"))?;
             lab.shows("[A.gate, A.view].join()", "start,make")?;
             lab.holds("$('a-intro').textContent.includes('deleted from the server')")?;
-            ensure(lab.app.names() == ["brand-new", "far", "office"], &format!("{:?}", lab.app.names()))
+            ensure(lab.app.names() == ["brand-new", "far", "far-2", "office", "office-2"], &format!("{:?}", lab.app.names()))
+        })?;
+        self.check("an account made again under the same name gets them as new, and what waited opens signed in", |lab| {
+            let ids = |app: &App| app.account.files.items().into_iter().filter(|i| i.name.is_some()).map(|i| i.id).collect::<Vec<_>>();
+            let before = ids(&lab.app);
+            ensure(lab.app.waits("office-2"), "this check needs one that waits")?;
+            lab.click(&format!("$('a-new-user').value='{user}'; $('a-new-pass').value=$('a-new-pass2').value='{password}'; $('a-make-go').click()"))?;
+            lab.shows("A.view", "code")?;
+            lab.click("$('a-saved').click(); $('a-code-go').click()")?;
+            lab.synced()?;
+            let after = ids(&lab.app);
+            ensure(after.len() == before.len() && !after.iter().any(|id| before.contains(id)), "an id of the old account is still used")?;
+            ensure(lab.app.account.files.unsaved().iter().all(|n| lab.app.live.contains_key(n)), &format!("not sent: {:?}", lab.app.account.files.unsaved()))?;
+            ensure(lab.app.waits("office-2"), "it was opened by itself")?;
+            let from = lab.site.seen().len();
+            lab.say("open:office-2")?;
+            lab.asked("/in", &["sid=secret1"], from)
         })
     }
 }
