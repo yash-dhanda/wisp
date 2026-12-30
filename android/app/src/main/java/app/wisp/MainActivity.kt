@@ -56,7 +56,9 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.webkit.ProfileStore
+import app.wisp.ui.AccountScreen
 import app.wisp.ui.BrowserScreen
+import app.wisp.ui.accountGate
 import app.wisp.ui.ShareDialog
 import app.wisp.ui.ShareManyDialog
 import app.wisp.ui.SharedDialog
@@ -93,7 +95,7 @@ class MainActivity : ComponentActivity(), HubHost {
     private val askNotify = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
     private val askBrowser = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {}
 
-    override fun onStart() { super.onStart(); runCatching { hub.keeperUpdate() } } // retry a background start Android refused
+    override fun onStart() { super.onStart(); hub.account.foreground(true); runCatching { hub.keeperUpdate() } } // retry a background start Android refused
     /** The phone turned light or dark: the clock and the battery in the bar need the other colour. The activity itself stays. */
     override fun onConfigurationChanged(newConfig: Configuration) { super.onConfigurationChanged(newConfig); enableEdgeToEdge() }
 
@@ -104,7 +106,7 @@ class MainActivity : ComponentActivity(), HubHost {
     override fun dispatchKeyEvent(event: KeyEvent): Boolean =
         event.keyCode == KeyEvent.KEYCODE_MENU || (event.keyCode == KeyEvent.KEYCODE_CALL && Build.VERSION.SDK_INT in 31..32) || super.dispatchKeyEvent(event)
 
-    override fun onStop() { super.onStop(); hub.saveLogins() } // from here on Android may stop wisp at any time
+    override fun onStop() { super.onStop(); hub.saveLogins(); hub.account.foreground(false) } // from here on Android may stop wisp at any time
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
@@ -114,7 +116,7 @@ class MainActivity : ComponentActivity(), HubHost {
         if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             askNotify.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
-        hub.restore()
+        if (!hub.account.required || hub.account.state.active) hub.restore()
         if (savedInstanceState == null) handle(intent)
         onBackPressedDispatcher.addCallback(this) {
             val s = hub.state.value
@@ -129,7 +131,10 @@ class MainActivity : ComponentActivity(), HubHost {
         setContent {
             WispTheme {
                 val s by hub.state.collectAsState()
+                val gated = hub.account.required && accountGate(s.account)
+                LaunchedEffect(gated) { if (!gated) hub.restore() }
                 Box(Modifier.fillMaxSize()) {
+                    if (gated) AccountScreen(hub, s.account, s.all.size, onCopy = ::copySecret) else {
                     LaunchedEffect(s.live.size >= 2) { if (s.live.size >= 2) offerBatteryOnce() }
                     BrowserScreen(hub, s, onSwitcher = ::openSwitcher, onBattery = ::askBattery, onShare = { hub.currentUrl()?.let(::share) }, onElsewhere = { hub.currentUrl()?.let(::anotherProfile) }, onDownloads = ::downloads, onPrint = ::print, onDefault = ::becomeDefault, covered = switcher || s.active == null)
                     if (switcher || s.active == null) {
@@ -142,6 +147,7 @@ class MainActivity : ComponentActivity(), HubHost {
                     s.shareMany?.let { ShareManyDialog(hub, it, onCopy = ::copySecret) }
                     s.shareIn?.let { SharedDialog(hub, it) }
                     fullscreen?.let { (v, _) -> AndroidView({ v }, Modifier.fillMaxSize().background(Color.Black)) }
+                    }
                 }
             }
         }
