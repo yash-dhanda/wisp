@@ -627,8 +627,18 @@ fn connect(host: &str, port: u16, clock: &Clock) -> Result<TcpStream, String> {
     Err(why)
 }
 
+/// The outcome of giving a socket the time that is left. macOS refuses every socket option (EINVAL)
+/// once both directions of a connection are shut, as when a proxy has already reset it. The read or
+/// write that follows cannot wait then, and it says what happened, so it is let through.
+fn timed(set: io::Result<()>) -> Result<(), String> {
+    match set {
+        Err(e) if cfg!(target_os = "macos") && e.kind() == io::ErrorKind::InvalidInput => Ok(()),
+        set => set.map_err(|e| io_fail(&e)),
+    }
+}
+
 fn send(stream: &mut TcpStream, bytes: &[u8], clock: &Clock) -> Result<(), String> {
-    stream.set_write_timeout(Some(clock.left()?)).map_err(|e| io_fail(&e))?;
+    timed(stream.set_write_timeout(Some(clock.left()?)))?;
     stream.write_all(bytes).map_err(|e| io_fail(&e))
 }
 
@@ -636,7 +646,7 @@ fn send(stream: &mut TcpStream, bytes: &[u8], clock: &Clock) -> Result<(), Strin
 fn receive(stream: &mut TcpStream, buf: &mut [u8], clock: &Clock) -> Result<(), String> {
     let mut got = 0;
     while got < buf.len() {
-        stream.set_read_timeout(Some(clock.left()?)).map_err(|e| io_fail(&e))?;
+        timed(stream.set_read_timeout(Some(clock.left()?)))?;
         match stream.read(&mut buf[got..]) {
             Ok(0) => return Err(HUNG_UP.to_string()),
             Ok(n) => got += n,
@@ -662,7 +672,7 @@ fn http_tunnel(stream: &mut TcpStream, proxy: &Proxy, to: (&str, u16), clock: &C
     let mut buf = [0u8; 8192];
     let mut got = 0;
     while got < buf.len() && !buf[..got].ends_with(b"\r\n\r\n") && !buf[..got].ends_with(b"\n\n") {
-        let step = clock.left().and_then(|left| stream.set_read_timeout(Some(left)).map_err(|e| io_fail(&e)));
+        let step = clock.left().and_then(|left| timed(stream.set_read_timeout(Some(left))));
         match step.and_then(|()| stream.read(&mut buf[got..got + 1]).or_else(|e| if e.kind() == io::ErrorKind::Interrupted { Ok(usize::MAX) } else { Err(io_fail(&e)) })) {
             Ok(0) => break,
             Ok(usize::MAX) => {}
@@ -1148,10 +1158,9 @@ mod tests {
         .0
     }
 
-    /// A port nobody listens on.
-    fn closed_port() -> u16 {
-        TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
-    }
+    /// A port nobody listens on: a reserved one (tcpmux), which a `bind` to port 0 is never given. A
+    /// port picked and released here could be given to another test's server before it is tried.
+    const CLOSED_PORT: u16 = 1;
 
     #[test]
     fn base64_matches_the_known_answers() {
@@ -1248,10 +1257,10 @@ mod tests {
     #[test]
     fn nobody_listening_means_could_not_reach_the_proxy() {
         for kind in [Kind::Http, Kind::Socks5] {
-            assert_eq!(test(&proxy(kind, closed_port(), "", "")), Err("Could not reach the proxy.".to_string()), "{kind:?}");
+            assert_eq!(test(&proxy(kind, CLOSED_PORT, "", "")), Err("Could not reach the proxy.".to_string()), "{kind:?}");
         }
         // A host name goes through the lookup thread before it is connected to.
-        let by_name = Proxy { host: "localhost".into(), ..proxy(Kind::Http, closed_port(), "", "") };
+        let by_name = Proxy { host: "localhost".into(), ..proxy(Kind::Http, CLOSED_PORT, "", "") };
         assert_eq!(test(&by_name), Err("Could not reach the proxy.".to_string()));
     }
 
@@ -1271,6 +1280,20 @@ mod tests {
             let (port, _server) = serve(drop); // accepts, then closes at once
             assert_eq!(test(&proxy(kind, port, "", "")), Err("The proxy closed the connection without answering.".to_string()), "{kind:?}");
         }
+    }
+
+    #[test]
+    fn a_reset_that_arrives_before_the_next_step_is_still_a_hang_up() {
+        let (port, server) = serve(|s| {
+            let _ = s.peek(&mut [0u8; 1]); // closing with that byte unread resets the connection
+        });
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream.write_all(b"x").unwrap();
+        server.join().unwrap();
+        let _ = stream.peek(&mut [0u8; 1]); // returns once the reset is here
+        let clock = Clock { deadline: Instant::now() + Duration::from_secs(5) };
+        assert_eq!(receive(&mut stream, &mut [0u8; 2], &clock), Err(HUNG_UP.to_string()));
+        assert_eq!(send(&mut stream, b"x", &clock), Err(HUNG_UP.to_string()));
     }
 
     #[test]
