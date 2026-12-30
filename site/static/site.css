@@ -150,6 +150,33 @@ footer p { max-width: 46em; }
 
 #functions p.soon { max-width: 46rem; margin: 22px 0 6px; padding-left: 16px; border-left: 3px solid var(--ember); }
 
+/* ---- /account/: a page to read. It follows the system's light or dark. ---- */
+.read { background: var(--fog); }
+.read .bar { position: static; color: var(--ink); }
+.read .bar .go { background: var(--ink); color: var(--fog); }
+/* The phone hides the other links in the top bar; here there is only Download. */
+.read main { max-width: 900px; padding-top: 28px; }
+.read h1 { font-size: clamp(40px, 7vw, 74px); }
+.read h2 { font-size: clamp(30px, 4vw, 44px); }
+.read h3 { font-size: 23px; margin-top: 32px; }
+.read section { padding-top: clamp(52px, 7vw, 84px); }
+.read p, .read ul { margin-top: 16px; max-width: 42em; }
+.read ul { padding-left: 1.25em; }
+.read li { margin-top: 8px; }
+.read .lead { font-size: 20px; }
+.read .note { border-left: 3px solid var(--ember); padding-left: 16px; }
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 22px; margin-top: 28px; }
+.pair > div { background: var(--paper); border-radius: 20px; padding: clamp(22px, 2.8vw, 34px); }
+.pair h3 { margin-top: 0; }
+@media (max-width: 700px) { .pair { grid-template-columns: 1fr; } }
+@media (prefers-color-scheme: dark) {
+  .read { background: var(--ink); color: var(--fog); }
+  .read .bar { color: var(--fog); }
+  .read .bar .go { background: var(--amber); color: var(--ink); }
+  .read .pair > div { background: var(--marsh); }
+  .read .note { border-color: var(--amber); }
+}
+
 /* ---- /p/: a shared profile ---- */
 .gift { min-height: 100vh; min-height: 100svh; background: var(--ink) url(../film/wide-gift.webp) 62% 50% / cover; color: var(--fog); display: grid; align-content: end; padding: 110px var(--gut) 7vh; }
 .gift main { max-width: 40rem; }

@@ -74,6 +74,12 @@ Cleaner links | a | Tracking codes such as utm_source and fbclid are removed fro
 Full-screen video | a | Hides the system bars and turns with the phone.
 Stops at bad certificates | a | A page whose security certificate is not trusted is not loaded.
 
+# Account
+Your profiles on another device | wa | Log in and they are there, signed in, with their proxies. An account is on one device at a time.
+Sealed before it is sent | wa | The server stores profiles it cannot read. It does see your username, your device names, and how many profiles you have and how big.
+Recovery code | wa | Sets a new password if you forget yours. Lose both and nobody can open the account.
+Sync | wa | When you log in and out, while you work, and with Sync now.
+
 # Keyboard
 Ctrl K: switch profile | w | The last profile is already picked, so Ctrl K, Enter flips between two.
 Ctrl 1 to 9: go to an awake profile | w | In the order of the sidebar, like tabs.
@@ -94,6 +100,6 @@ Off for some profiles | a | Switch a script off in the profiles that should not 
 
 # Updates and privacy
 Tells you about updates | wa | wisp asks this site whether there is a newer version. Nothing is installed until you say so, and you can turn the check off on Windows.
-No account | wa | There is no sign-up and no sync.
+No email | wa | An account is a username and a password.
 No analytics | wa | Neither the apps nor this website count you or report crashes.
-Your profiles stay with you | wa | They live on your device. The only time one leaves is when you make a share link.
+Your profiles stay yours | wa | A copy leaves your device only sealed: for your account, or when you make a share link.
