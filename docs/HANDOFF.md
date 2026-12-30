@@ -126,7 +126,7 @@ for this Mac's own network name, not a public site).
 "loses saved data" seen first was the test's: with no proxy its first page reached the real example.com, which the browser
 took to https, and the page loaded through the proxy afterwards was http, which keeps its own storage. `--apptest
 proxy-change` now reads the storage where it was saved (and also takes the proxy off again); all cases pass on Windows.
-The changed test has not been run on the Mac.
+They pass on the Mac too.
 
 **Mac, sign-ins:** Quit (Dock or Cmd+Q) now sends the last changes and keeps a fresh sign-in (merged). A profile put to
 sleep seconds before a quit can still lose one.
@@ -153,7 +153,7 @@ Open on Android, not from accounts: while a profile has a proxy, a profile whose
 Next, in this order:
 
 1. Settle and merge `accounts/review`.
-2. On the Windows PC: keep saved site data when a profile gets a proxy, and fix the two Android losses.
+2. Fix the two Android losses on the Windows PC.
 3. Ask Yash before deploying the Worker, and again before each release. Before an iPhone release: the website's card and answer, above.
 4. After the Worker is deployed, put the accounts build on Yash's iPhone.
 
