@@ -97,8 +97,10 @@ free RAM looking plentiful by swapping. The pool goes by the same signal: under 
 nothing by itself and puts one profile to sleep at a time, unless "Keep free" is empty. On 2026-12-30
 (48 GB M5 Pro), with a page holding 192 MB that does not compress, a run of 500 stopped at 117 profiles
 and swap did not grow. WebKit runs at most about 400 web processes for one app and ends the oldest
-page's process past that; wisp names that limit instead of calling it a crash. In a bench run pages are
-muted and media may autoplay, so it measures the worst case.
+page's process past that; wisp names that limit instead of calling it a crash. With an ordinary page a run
+of 1,000 opened all 1,000 (399 with a running page, 15 GB). Past about 900 web views held at once, macOS
+takes 15 s to make each new one; closing a view frees it, so sleeping profiles do not count. In a bench run
+pages are muted and media may autoplay, so it measures the worst case.
 The numbers are PSS on Linux, physical footprint on macOS and private bytes on Windows, so do not
 compare them across systems.
 
