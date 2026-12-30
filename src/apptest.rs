@@ -650,7 +650,7 @@ impl Lab {
             lab.until("all to be sent", |app, _| (app.account.idle() && app.account.files.unsaved().is_empty()).then_some(()))?;
             lab.click("acctClose()")
         })?;
-        println!("ready for the iPhone");
+        println!("ready for the iPhone {} {}", self.site.port, mock.port);
         let (from, before) = (self.site.seen().len(), mock.asked().len());
         self.check("the iPhone takes over, and nothing stays here", |lab| {
             let end = Instant::now() + Duration::from_secs(400);
@@ -660,7 +660,8 @@ impl Lab {
                 lab.idle(500);
             }
             lab.shows("[A.gate, A.view].join()", "start,login")?;
-            lab.holds("$('a-intro').textContent.startsWith('You logged in on iPhone')")
+            let phone = std::env::var("WISP_MEET_DEVICE").unwrap_or_else(|_| "iPhone".into()); // an Android phone joins the same way
+            lab.holds(&format!("$('a-intro').textContent.startsWith('You logged in on {phone}')"))
         })?;
         let saw = |lab: &mut Lab, path: &str, cookies: &[&str]| {
             lab.within(Duration::from_secs(90), path, |_, site| site.seen()[from..].iter().any(|(p, c)| p == path && cookies.iter().all(|x| c.contains(x))).then_some(()))
