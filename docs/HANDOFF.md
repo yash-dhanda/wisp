@@ -100,6 +100,9 @@ The iPhone and desktop branches are only on the Mac until someone pushes them. R
 `~/wisp-work/RULES.md`. The design changed after those branches were cut (what counts as saved, a new data key, unreadable
 answers): check both against "Never lose or leak profiles" in the version on `next`.
 
+Open on Android, found by reading (not fixed yet): `GET /state` is believed on any 2xx, not only 200; with more than 200 origins the storage
+of the rest is dropped from the record; bookmarks that could not be saved are cleared at log out or when replaced, without a word.
+
 Next, in this order:
 
 1. Finish and review `ios/accounts` and `desktop/accounts`; merge both, `android/accounts-fixes` and `android/fix-script-index` into `next`.
