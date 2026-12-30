@@ -43,7 +43,8 @@ need the server.
   keeps everything, works on, and says it could not sync ("Log in again" for a 401).
 - Before removing, a replaced device sends profiles the server has never had (new record ids). The server takes those.
 - A profile that could not be sent (over 6 MB) is not removed silently: it is named, and log out needs a second yes.
-- "Sent" means the server answered 200 for this content, or already has it. A 409 is not sent: the next sync settles it, and until then
+- "Sent" means the server answered 200 with `{"version": <the one sent>}` for this content, or already has it. A 200 with anything else, such as
+  a Wi-Fi login page, is not an answer: every reply that is not a record's bytes must be a JSON object with what the table below promises. A 409 is not sent: the next sync settles it, and until then
   the profile counts as not saved, for logging out and for handing over. One that is still not sent when the device is replaced stays.
 - `account_id` and version belong to one `data` key, not to a username: an account can be deleted and its name taken again. When a login or
   a new account brings another `data` key, every profile here is new to it: a new id, version 0. So is a profile whose id is missing from
