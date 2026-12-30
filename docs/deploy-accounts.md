@@ -1,0 +1,155 @@
+# Putting accounts online
+
+The same Worker (`wisp-site`) at the same address gets one new Durable Object (`Account`, migration `v2`), two rate limits
+and `/api/account`. Share links keep their code, their storage (`Share`, migration `v1`) and their limits.
+**A deploy also replaces the whole website** with what is in `site/public`.
+
+Nothing here has been run against Cloudflare. It was tried with `wrangler` 4.177.0 on this computer only.
+
+## Decide first
+
+- **Plan.** It works on Workers Free (the config uses SQLite storage, the only kind Free has). Free has daily limits, and
+  past them Durable Object requests fail, **share links too**
+  ([pricing](https://developers.cloudflare.com/durable-objects/platform/pricing/)):
+  - 5 GB stored in all. An account may hold 300 MB, so about 16 full accounts fill it.
+  - 100,000 requests and 100,000 rows written a day. An open app asks every 30 seconds and that writes a row: 2,880 of each a
+    day, so about 34 devices open all day use it up (an estimate from the code, not measured).
+- **Who may sign up.** Anyone who can reach the address can make an account (3 a minute per address).
+- **iPhone file.** If `dist/wisp-ios.ipa` exists, `site/build.py` puts it on the public website.
+- **Order.** Deploy this before releasing any app that needs an account.
+
+## Cloudflare settings
+
+| What | What you need to do |
+|---|---|
+| Login | `wrangler login` with the account that owns `yashnas.xyz` |
+| Address `browser.yashnas.xyz` | Nothing. It is a custom domain already in the config, unchanged |
+| Durable Objects `SHARES`, `ACCOUNTS` | Nothing to click. The deploy makes `Account` |
+| Rate limits 4201 to 4204 | Nothing to click. Check that no other Worker of yours uses `namespace_id` 4203 or 4204: they would share the count |
+| Secrets, variables, KV, D1, R2 | None |
+| Firewall or bot rules on the zone | They must not challenge `/api/*`: the apps are not browsers |
+
+Rate limits count roughly, and separately in each Cloudflare location
+([docs](https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/)). The lock after ten wrong passwords is
+kept by the account itself and is exact.
+
+## Deploy
+
+From the root of a checkout that has the accounts code. `site/build.py` needs `gh` logged in.
+
+```sh
+export WRANGLER_SEND_METRICS=false
+npx --yes wrangler@4.177.0 login
+npx --yes wrangler@4.177.0 deployments list          # write down the version that is live now
+python3 site/build.py
+ls site/public/index.html site/public/p/index.html site/public/static/p.js
+curl -s https://browser.yashnas.xyz/releases.json; cat site/public/releases.json   # nothing should vanish or go back
+npx --yes wrangler@4.177.0 deploy --dry-run
+```
+
+The dry run should list `SHARES`, `ACCOUNTS`, four rate limits and `ASSETS`, with about `21 KiB / gzip: 6 KiB` to upload.
+
+Then make a share link to test with, and note its `id`:
+
+```sh
+printf 'WSP1%032d' 0 | curl -s -w '  [%{http_code}]\n' -H 'x-wisp-hours: 24' --data-binary @- https://browser.yashnas.xyz/api/share
+curl -s -w '  [%{http_code}]\n' https://browser.yashnas.xyz/api/account/state
+```
+
+Expected: `{"id":"…","revoke":"…","expires":…}  [201]`, then `{"error":"Not found"}  [404]` (accounts are not there yet).
+
+Deploy:
+
+```sh
+npx --yes wrangler@4.177.0 deploy
+```
+
+Only `deploy` applies a migration: `versions upload` and gradual deployments do not
+([docs](https://developers.cloudflare.com/durable-objects/reference/durable-objects-migrations/)).
+
+## Check it is up
+
+Put the `id` from before in place of `<id>`. A new version can take a minute to reach everywhere.
+
+```sh
+curl -s -w '  [%{http_code}]\n' https://browser.yashnas.xyz/api/share/<id>
+curl -s -o /dev/null -w 'take [%{http_code}] %{size_download} bytes\n' -X POST https://browser.yashnas.xyz/api/share/<id>/take
+curl -s -o /dev/null -w 'page [%{http_code}]\n' https://browser.yashnas.xyz/p/
+curl -s -w '  [%{http_code}]\n' https://browser.yashnas.xyz/api/account/state
+curl -s -w '  [%{http_code}]\n' -d '{"user":"deploy.check","auth":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","device":"check"}' https://browser.yashnas.xyz/api/account/login
+```
+
+Expected, in order:
+
+```
+{"size":36,"expires":…}  [200]                    the link made before the deploy is still there
+take [200] 36 bytes
+page [200]
+{"error":"Log in again."}  [401]
+{"error":"The username or password is not right.","code":"wrong"}  [403]     the Account object answers
+```
+
+Then a whole round: make an account, save, read back, delete it.
+
+```sh
+node --input-type=module <<'EOF'
+import * as k from "./site/worker/account-crypto.mjs";
+const base = "https://browser.yashnas.xyz/api/account", user = "check-" + Date.now(), id = "0".repeat(31) + "2";
+const a = k.newAccount(user, crypto.randomUUID());
+let head = {};
+async function ask(name, method, path, body, more = {}) {
+  const r = await fetch(base + path, { method, body, headers: { ...head, ...more } });
+  console.log(name, r.status);
+  return Buffer.from(await r.arrayBuffer());
+}
+const made = JSON.parse(await ask("make", "POST", "/new", JSON.stringify({ ...a.body, device: "deploy check" })));
+head = { "x-wisp-user": user, authorization: "Bearer " + made.session };
+await ask("save", "PUT", "/records/" + id, k.seal(k.recordKey(a.data, id), "hello", k.recordExtra(id, 1)), { "x-wisp-version": "1" });
+const back = await ask("read", "GET", "/records/" + id);
+console.log("opens:", k.open(k.recordKey(a.data, id), back, k.recordExtra(id, 1)).toString());
+await ask("delete", "DELETE", "", JSON.stringify({ auth: a.body.auth }));
+EOF
+```
+
+Expected: `make 201`, `save 200`, `read 200`, `opens: hello`, `delete 200`.
+
+The full share test also runs against the live site: `node site/worker/test.mjs https://browser.yashnas.xyz` ends with
+`share store: all checks passed` (it trips the limit on purpose, so wait a minute after). Do **not** run `account-test.mjs`
+against the live site: it leaves accounts behind and runs into the sign-up limit.
+
+## Undo
+
+**`wrangler rollback` cannot go back to the version from before this deploy.** Cloudflare blocks a rollback across a Durable
+Object migration ([rollbacks](https://developers.cloudflare.com/workers/configuration/versions-and-deployments/rollbacks/)).
+
+To switch accounts off, deploy forward. In `site/worker/index.js` replace
+
+```js
+return account(request, env);
+```
+
+with
+
+```js
+return Response.json({ error: "Accounts are off for a while." }, { status: 503 });
+```
+
+Leave the `Account` export, its binding and both migrations as they are. Then run `python3 site/build.py` and
+`npx --yes wrangler@4.177.0 deploy`. Share links carry on. Apps already logged in keep their profiles and cannot sync. Nobody can log in, so a new
+install cannot get past the first screen, and someone who logged out cannot get their profiles until accounts are back on.
+Undo the edit and deploy to turn them on again; the accounts are still there.
+
+After a second accounts deploy, `npx --yes wrangler@4.177.0 rollback <version-id>` can go between accounts versions.
+
+### What cannot be undone
+
+- The `Account` class and migration `v2` stay. Removing the class takes a delete migration, which **erases every account for
+  good**. Do not add one.
+- Do not deploy code from before accounts over this: it has no `Account` class. Cloudflare should refuse it (not tried).
+- Never `wrangler delete` this Worker: that takes the share links and the accounts with it.
+- Profiles that devices have moved into accounts stay on the server.
+
+## Not checked (needs your Cloudflare account)
+
+What is live now, your plan and its use, zone firewall rules, whether rate limit ids 4203 and 4204 are free, the migration
+on real Cloudflare (local `wrangler` does not enforce migration tags), and CPU time for a 6 MB upload on Free (10 ms a request).
