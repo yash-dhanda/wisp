@@ -11,6 +11,7 @@ struct WebHost: UIViewRepresentable {
 struct BrowserView: View {
     @EnvironmentObject var hub: Hub
     let openSwitcher: () -> Void
+    let editProxy: (String) -> Void
     @State private var editing = false
     @State private var text = ""
     @FocusState private var focused: Bool
@@ -78,6 +79,7 @@ struct BrowserView: View {
                         Button { hub.setLite(active, !s.lite.contains(active)) } label: {
                             Label(s.lite.contains(active) ? "Lite mode: off" : "Lite mode: on (no images, video, fonts)", systemImage: "leaf")
                         }
+                        Button { editProxy(active) } label: { Label("Proxy for this profile…", systemImage: "network") }
                         Button(role: .destructive) { hub.sleep(active) } label: { Label("Put to sleep", systemImage: "moon") }
                     }
                 } label: {

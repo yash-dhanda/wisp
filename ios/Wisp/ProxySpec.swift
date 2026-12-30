@@ -23,8 +23,9 @@ struct ProxySpec: Equatable, CustomStringConvertible, CustomDebugStringConvertib
 }
 
 /// Why fields cannot be saved.
-struct ProxyProblem: Error, Equatable {
+struct ProxyProblem: LocalizedError, Equatable {
     let message: String
+    var errorDescription: String? { message }
     init(_ message: String) { self.message = message }
 }
 

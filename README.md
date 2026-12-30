@@ -148,6 +148,23 @@ are not in the repo.
 Native Swift app in `ios/` (iOS 17 or newer). Each profile is a WebKit view with a data store of its
 own, so logins never mix; ad blocking and lite mode use the same rules as desktop.
 
+**Proxy per profile.** HTTP or SOCKS5, with or without a login: "Proxy for this profile…" in the menu,
+"Proxy…" on a profile's card, or "Create … with a proxy…". A proxied profile loads through its proxy or
+not at all. Only choosing None lets it go direct again. In a proxied profile:
+
+- WebRTC and WebTransport are off, because both send UDP around a proxy. Video calls do not work there.
+  wisp uses WebKit's own switches, which are not public API, so an App Store build could not do this.
+- Safe Browsing warnings and link previews are off.
+- A link that only another app can open asks first. A tapped link to another site never opens that site's
+  app. The long-press menu can still offer "Open in" an app, which then uses the normal connection.
+- Sites still see the iPhone's time zone and language. They do not follow the proxy, unlike Android.
+
+Leak tests: `ios/leaktest/run.sh` (local HTTP and SOCKS5 proxies, a STUN listener, a name-lookup listener
+and a page that tries to get around them) and `ios/leaktest/http3.sh` (HTTP/3, in a throwaway Simulator).
+Passed on 2026-12-30 on the iOS 27.3 Simulator: nothing reached the test site except through the proxy.
+Not covered: a real iPhone, older iOS versions, and ordinary DNS (only `.local` lookups were watched).
+Requests to the phone's own addresses stay on the phone and are not sent to the proxy.
+
 Build it on a Mac with Xcode 15 or newer:
 
     brew install xcodegen
@@ -159,8 +176,8 @@ If Xcode says the bundle id `app.wisp.ios` is taken, change `PRODUCT_BUNDLE_IDEN
 `ios/project.yml`. Running `xcodegen generate` again resets the signing team you picked in Xcode;
 set `DEVELOPMENT_TEAM` in the settings of `ios/project.yml` to keep it.
 
-Last built on 2026-12-30 with Xcode 27.3 for the iOS 27.3 Simulator, with no code changes needed. It has not
-been run on a real iPhone yet.
+Last built and tested on 2026-12-30 with Xcode 27.3 for the iOS 27.3 Simulator. It has not been run on a
+real iPhone yet.
 
 Limits iOS sets: pages in the background run only while one plays audio; everything else pauses
 until you come back. Hidden pages are slowed down by WebKit. When iOS needs memory it closes pages;

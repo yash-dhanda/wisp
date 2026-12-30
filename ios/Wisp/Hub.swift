@@ -2,6 +2,12 @@ import SwiftUI
 import UIKit
 import WebKit
 
+/// A link out of wisp that a proxied profile is asking about.
+struct Leaving: Equatable {
+    let profile: String
+    let url: URL
+}
+
 struct HubState {
     var all: [String] = []
     var live: Set<String> = []
@@ -15,6 +21,9 @@ struct HubState {
     var lite: Set<String> = []
     var message: String?
     var snapshots = 0
+    /// Proxied profiles: "socks5 host:port", or "proxy lost" when the settings cannot be read.
+    var proxied: [String: String] = [:]
+    var leaving: Leaving?
 }
 
 /// Every awake profile's page. Each is a WKWebView with a WKWebsiteDataStore of its own (iOS 17), so
@@ -29,11 +38,19 @@ final class Hub: NSObject, ObservableObject {
     }
 
     let profiles: Profiles
+    let proxies: ProxyStore
     @Published private(set) var state = HubState()
 
     private var live: [String: Live] = [:]
     private var owner: [ObjectIdentifier: String] = [:]   // web view -> profile, for delegate calls
-    private var downloads: [ObjectIdentifier: String] = [:] // download -> file name
+    private struct Running { let download: WKDownload; var profile: String?; var file = "a file" }
+    private var downloads: [ObjectIdentifier: Running] = [:]
+    /// What each data store's network session was made with. A session keeps connections open and reuses them even
+    /// after its proxy changes, so one made with another proxy has to be gone before the profile loads again.
+    private struct Session { weak var store: WKWebsiteDataStore?; let proxy: ProxySpec }
+    private var sessions: [UUID: Session] = [:]
+    private var proxied: [String: String] = [:]
+    private var leaving: Leaving?
     private var active: String?
     private var previous: String?
     private var tick = 0
@@ -52,11 +69,13 @@ final class Hub: NSObject, ObservableObject {
 
     init(profiles: Profiles, hostsText: String) {
         self.profiles = profiles
+        proxies = ProxyStore(profiles: profiles)
         let all = profiles.names()
         pinned = Set(all.filter { profiles.flag($0, Profiles.pinned) })
         lite = Set(all.filter { profiles.flag($0, Profiles.lite) })
         super.init()
         compileRules(hostsText)
+        all.forEach(relabel)
         NotificationCenter.default.addObserver(
             forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main
         ) { [weak self] _ in
@@ -114,6 +133,7 @@ final class Hub: NSObject, ObservableObject {
         }
         do { try wake(name) } catch {
             message = "Could not open \(name): \(error.localizedDescription)"
+            relabel(name)
             return publish()
         }
         show(name)
@@ -124,8 +144,23 @@ final class Hub: NSObject, ObservableObject {
     private func wake(_ name: String) throws {
         if live[name] != nil { return }
         try profiles.create(name)
+        let proxy = try proxies.load(name) // throws for a proxied profile whose settings are lost: nothing loads
+        let id = try profiles.storeID(name)
+        if let s = sessions[id], s.store != nil, s.proxy != proxy {
+            throw ProxyProblem("its old connections are still closing. Try again in a moment.")
+        }
         let config = WKWebViewConfiguration()
-        config.websiteDataStore = WKWebsiteDataStore(forIdentifier: try profiles.storeID(name))
+        if proxy.kind != .none {
+            guard turnOffDirectUDP(config.preferences) else {
+                throw ProxyProblem("this iOS version does not let wisp turn off WebRTC and WebTransport, which go around a proxy, so it loads nothing.")
+            }
+            // Safe Browsing lookups are the system's own requests, outside the profile's proxy.
+            config.preferences.isFraudulentWebsiteWarningEnabled = false
+        }
+        let store = WKWebsiteDataStore(forIdentifier: id)
+        store.proxyConfigurations = proxyConfiguration(proxy).map { [$0] } ?? []
+        config.websiteDataStore = store
+        sessions[id] = Session(store: store, proxy: proxy)
         config.allowsInlineMediaPlayback = true
         config.preferences.isElementFullscreenEnabled = true
         config.mediaTypesRequiringUserActionForPlayback = .all
@@ -137,6 +172,7 @@ final class Hub: NSObject, ObservableObject {
         view.navigationDelegate = self
         view.uiDelegate = self
         view.allowsBackForwardNavigationGestures = true
+        view.allowsLinkPreview = proxy.kind == .none // a preview is a page load of its own
         view.isFindInteractionEnabled = true
         let l = Live(view: view, used: 0)
         l.watch = [
@@ -197,6 +233,10 @@ final class Hub: NSObject, ObservableObject {
         if previous == name { previous = nil }
         pinned.remove(name)
         lite.remove(name)
+        stopDownloads(name)
+        proxied.removeValue(forKey: name)
+        if leaving?.profile == name { leaving = nil }
+        proxies.forget(name)
         profiles.delete(name)
         if let id { removeStore(id, tries: 3) }
         publish()
@@ -235,6 +275,9 @@ final class Hub: NSObject, ObservableObject {
         if let img = images.removeValue(forKey: old) { images[new] = img }
         if imageLoaded.remove(old) != nil { imageLoaded.insert(new) }
         if previous == old { previous = new }
+        for (k, r) in downloads where r.profile == old { downloads[k]?.profile = new }
+        proxied.removeValue(forKey: old)
+        relabel(new)
         if wasActive { open(new) } else if wasAwake { try? wake(new); publish() } else { publish() }
         return true
     }
@@ -253,6 +296,101 @@ final class Hub: NSObject, ObservableObject {
             view.reload()
         }
         publish()
+    }
+
+    // MARK: proxy
+
+    /// The profile's saved proxy, or nil when it cannot be read back.
+    func proxy(of name: String) -> ProxySpec? { try? proxies.load(name) }
+
+    /// Save `spec` as the profile's proxy and, if it is awake, open its page again with it. Returns why not.
+    func setProxy(_ name: String, _ typed: ProxySpec) -> String? {
+        let spec = withSavedPass(name, typed)
+        do { try proxies.save(name, spec) } catch {
+            relabel(name)
+            publish()
+            return error.localizedDescription
+        }
+        relabel(name)
+        stopDownloads(name)
+        if let l = live[name] {
+            // The store gets the new proxy before the old page closes, so its parting requests use it too.
+            l.view.configuration.websiteDataStore.proxyConfigurations = proxyConfiguration(spec).map { [$0] } ?? []
+            let wasActive = active == name
+            sleep(name, snapshot: false)
+            reopen(name, show: wasActive, tries: 100)
+        }
+        publish()
+        return nil
+    }
+
+    /// `spec` with the saved password filled in, when it was left empty for the same user name.
+    func withSavedPass(_ name: String, _ spec: ProxySpec) -> ProxySpec {
+        guard spec.kind != .none, spec.pass.isEmpty, !spec.user.isEmpty, let old = proxy(of: name), old.user == spec.user else { return spec }
+        var s = spec
+        s.pass = old.pass
+        return s
+    }
+
+    /// A new profile with its proxy in place before its first page, so that page never goes direct.
+    func createWith(_ name: String, _ spec: ProxySpec) -> String? {
+        guard validName(name) else { return "Names use letters, digits, - and _ only." }
+        guard !profiles.exists(name) else { return "A profile named \(name) already exists." }
+        do {
+            try profiles.create(name)
+            try proxies.save(name, spec)
+        } catch {
+            proxies.forget(name)
+            profiles.delete(name)
+            return error.localizedDescription
+        }
+        relabel(name)
+        open(name)
+        return nil
+    }
+
+    /// Load a profile again once its old network session is gone.
+    private func reopen(_ name: String, show wasActive: Bool, tries: Int) {
+        guard profiles.exists(name), live[name] == nil else { return }
+        if tries > 0, let id = profiles.existingStoreID(name), sessions[id]?.store != nil {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+                MainActor.assumeIsolated { self?.reopen(name, show: wasActive, tries: tries - 1) }
+            }
+            return
+        }
+        if wasActive, active == nil { open(name) } else { try? wake(name); publish() }
+    }
+
+    private func relabel(_ name: String) {
+        proxied[name] = proxies.isProxied(name) ? ((try? proxies.load(name))?.label ?? "proxy lost") : nil
+    }
+
+    /// A download keeps the connection it started on.
+    private func stopDownloads(_ name: String) {
+        for (k, r) in downloads where r.profile == name {
+            downloads.removeValue(forKey: k)
+            r.download.cancel(nil)
+            message = "Stopped downloading \(r.file)."
+        }
+    }
+
+    // MARK: leaving wisp
+
+    /// A link that only another app can open. A proxied profile asks first: the other app uses the normal connection.
+    func leave(_ url: URL, from name: String?) {
+        if let name, proxies.isProxied(name) {
+            leaving = Leaving(profile: name, url: url)
+            publish()
+        } else {
+            UIApplication.shared.open(url)
+        }
+    }
+
+    func stay() { leaving = nil; publish() }
+
+    func goOut() {
+        if let url = leaving?.url { UIApplication.shared.open(url) }
+        stay()
     }
 
     // MARK: the page on screen
@@ -404,7 +542,9 @@ final class Hub: NSObject, ObservableObject {
             pinned: pinned,
             lite: lite,
             message: message,
-            snapshots: snapshots
+            snapshots: snapshots,
+            proxied: proxied,
+            leaving: leaving
         )
     }
 }
@@ -415,11 +555,20 @@ extension Hub: WKNavigationDelegate {
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
         if navigationAction.shouldPerformDownload { return .download }
         guard let url = navigationAction.request.url, let scheme = url.scheme?.lowercased() else { return .allow }
-        if ["http", "https", "about", "data", "blob", "javascript", "file"].contains(scheme) { return .allow }
-        // tel:, mailto:, app links: only for a tap in the page itself, never an ad frame's redirect.
-        if navigationAction.navigationType == .linkActivated, navigationAction.targetFrame?.isMainFrame ?? true {
-            _ = await UIApplication.shared.open(url)
+        let tapped = navigationAction.navigationType == .linkActivated && (navigationAction.targetFrame?.isMainFrame ?? true)
+        let name = owner[ObjectIdentifier(webView)]
+        if scheme == "http" || scheme == "https" {
+            // A tapped link to another site can open that site's app, which would use the normal connection.
+            // A load that wisp makes itself never opens an app.
+            if tapped, let name, proxies.isProxied(name), url.host() != webView.url?.host() {
+                webView.load(navigationAction.request)
+                return .cancel
+            }
+            return .allow
         }
+        if ["about", "data", "blob", "javascript", "file"].contains(scheme) { return .allow }
+        // tel:, mailto:, app links: only for a tap in the page itself, never an ad frame's redirect.
+        if tapped { leave(url, from: name) }
         return .cancel
     }
 
@@ -428,11 +577,32 @@ extension Hub: WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
-        download.delegate = self
+        track(download, from: webView)
     }
 
     func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
+        track(download, from: webView)
+    }
+
+    private func track(_ download: WKDownload, from webView: WKWebView) {
         download.delegate = self
+        downloads[ObjectIdentifier(download)] = Running(download: download, profile: owner[ObjectIdentifier(webView)])
+    }
+
+    /// A new load: an earlier "did not load" is no longer news.
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        guard let name = owner[ObjectIdentifier(webView)], message?.hasPrefix("\(name): the page did not load") == true else { return }
+        message = nil
+        publish()
+    }
+
+    /// A proxied profile's page failed to load: say so. There is no other way out for it to try.
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        guard let name = owner[ObjectIdentifier(webView)], proxies.isProxied(name) else { return }
+        let e = error as NSError
+        if e.code == NSURLErrorCancelled || e.domain == "WebKitErrorDomain" { return } // stopped, or became a download
+        message = "\(name): the page did not load through its proxy. wisp does not use the normal connection instead. Check the proxy, or the address (error \(e.code))."
+        publish()
     }
 
     /// iOS killed or crashed this page's process: put the profile to sleep, never take the app down.
@@ -526,18 +696,19 @@ extension Hub: WKDownloadDelegate {
             url = dir.appendingPathComponent("\(base) (\(i))" + (ext.isEmpty ? "" : ".\(ext)"))
             i += 1
         }
-        downloads[ObjectIdentifier(download)] = url.lastPathComponent
+        guard downloads[ObjectIdentifier(download)] != nil else { return nil } // stopped in the meantime
+        downloads[ObjectIdentifier(download)]?.file = url.lastPathComponent
         return url
     }
 
     func downloadDidFinish(_ download: WKDownload) {
-        let name = downloads.removeValue(forKey: ObjectIdentifier(download)) ?? "the file"
+        guard let name = downloads.removeValue(forKey: ObjectIdentifier(download))?.file else { return }
         message = "Downloaded \(name) to Files › On My iPhone › wisp."
         publish()
     }
 
     func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
-        let name = downloads.removeValue(forKey: ObjectIdentifier(download)) ?? "a file"
+        guard let name = downloads.removeValue(forKey: ObjectIdentifier(download))?.file else { return }
         message = "Could not download \(name)."
         publish()
     }

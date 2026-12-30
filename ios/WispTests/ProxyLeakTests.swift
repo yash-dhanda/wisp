@@ -1,0 +1,285 @@
+import UIKit
+import WebKit
+import XCTest
+@testable import Wisp
+
+/// Real pages in real WebKit views against `ios/leaktest/server.py`. Run them with `ios/leaktest/run.sh`;
+/// without it they are skipped. A connection is a leak when the target site got it from anywhere but the proxy.
+@MainActor
+final class ProxyLeakTests: XCTestCase {
+    private struct Seen: Decodable {
+        struct Connection: Decodable { var ip: String; var port: Int; var control: Bool; var agent: String }
+        struct Request: Decodable { var path: String; var port: Int; var agent: String }
+        struct Dial: Decodable { var kind: String; var host: String; var port: Int }
+        var connections: [Connection]
+        var requests: [Request]
+        /// The ports the proxies opened to the site, each with the kind of proxy.
+        var upstream: [String: String]
+        var proxy: [Dial]
+        var udp: Int
+        var quic: Int
+        var dns: [String]
+
+        /// Ports the site heard from that are not the proxy's: new connections, and requests on ones kept open.
+        /// Not counted: the device asking itself (loopback and its own network address), which leaves no one a trace.
+        var direct: [String] {
+            let through = Set(upstream.keys.compactMap { Int($0) })
+            let control = Set(connections.filter(\.control).map(\.port))
+            let onDevice = Set(requests.filter { $0.path == "/loopback" || $0.path == "/ownaddr" }.map(\.port))
+            let heard = Set(connections.map(\.port) + requests.map(\.port)).subtracting(control).subtracting(through).subtracting(onDevice)
+            return heard.sorted().map { port in
+                let paths = requests.filter { $0.port == port }.map(\.path)
+                return "\(port) \(paths.isEmpty ? "(no request)" : paths.prefix(4).joined(separator: " "))"
+            }
+        }
+        /// Which proxy carried each request: "socks5", "http", or "none".
+        var carriers: Set<String> { Set(requests.map { upstream[String($0.port)] ?? "none" }) }
+        var asked: [String] { Set(proxy.map { "\($0.kind) \($0.host)" }).sorted() }
+        var paths: Set<String> { Set(requests.map { String($0.path.prefix(while: { $0 != "?" })) }) }
+        var report: String { requests.first { $0.path.hasPrefix("/report") }?.path ?? "no report" }
+    }
+
+    private var site = ""
+    private var root: URL!
+    private var hub: Hub!
+    private var box: UIView!
+
+    private let socks = ProxySpec(kind: .socks5, host: "127.0.0.1", port: 8933, user: "wisp", pass: "s3cret")
+    private let http = ProxySpec(kind: .http, host: "127.0.0.1", port: 8932, user: "wisp", pass: "s3cret")
+
+    /// Everything a page loads that must still arrive through a working proxy.
+    private let expected: Set<String> = ["/probe", "/img", "/img-name", "/fetch", "/redirected", "/beacon", "/xhr", "/frame", "/ws", "/report"]
+
+    override func setUp() async throws {
+        guard let name = ProcessInfo.processInfo.environment["WISP_LEAK_SITE"] else { throw XCTSkip("run ios/leaktest/run.sh") }
+        site = name
+        root = FileManager.default.temporaryDirectory.appendingPathComponent("wisp-leak-\(UUID().uuidString)")
+        hub = Hub(profiles: Profiles(root: root), hostsText: "")
+        box = UIView(frame: CGRect(x: 0, y: 0, width: 390, height: 700))
+        let window = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first
+        try XCTUnwrap(window).addSubview(box)
+        _ = try await fetch("/_reset")
+    }
+
+    override func tearDown() async throws {
+        guard hub != nil else { return }
+        for n in hub.profiles.names() { hub.delete(n) }
+        box.removeFromSuperview()
+        try? FileManager.default.removeItem(at: root)
+        try await wait(1)
+    }
+
+    // MARK: helpers
+
+    private func wait(_ seconds: Double) async throws { try await Task.sleep(for: .seconds(seconds)) }
+
+    private func fetch(_ path: String) async throws -> Seen {
+        let (data, _) = try await URLSession(configuration: .ephemeral).data(from: URL(string: "http://127.0.0.1:8931\(path)")!)
+        return try JSONDecoder().decode(Seen.self, from: data)
+    }
+
+    private func url(_ path: String) -> String { "http://\(site):8931\(path)" }
+
+    private func open(_ name: String, _ proxy: ProxySpec, at address: String) throws {
+        try hub.profiles.create(name)
+        hub.profiles.setLastUrl(name, address)
+        XCTAssertNil(hub.setProxy(name, proxy))
+        hub.open(name)
+        hub.mount(into: box)
+    }
+
+    private func probe(_ proxy: ProxySpec) async throws -> Seen {
+        try open("p", proxy, at: url("/probe?run=\(Int.random(in: 1...999_999))"))
+        try await wait(4)
+        // A script run by the app counts as the user's tap, so media may start.
+        let view = try XCTUnwrap(box.subviews.first as? WKWebView)
+        _ = try? await view.evaluateJavaScript("document.querySelectorAll('video,audio').forEach(m=>{m.load();const p=m.play();if(p)p.catch(()=>{})});0")
+        try await wait(7)
+        let seen = try await fetch("/_log")
+        print("LEAKTEST media=\(seen.requests.filter { $0.path.hasSuffix(".mp4") || $0.path.hasSuffix(".mp3") || $0.path.contains("m3u8") || $0.path.hasSuffix(".ts") }.map { "\($0.path) via \(seen.upstream[String($0.port)] ?? "DIRECT") \($0.agent.prefix(30))" })")
+        return seen
+    }
+
+    // MARK: tests
+
+    /// The detectors work: without a proxy the same page is seen going direct, by TCP and by UDP.
+    func testWithoutAProxyTheDetectorsSeeDirectTraffic() async throws {
+        let seen = try await probe(ProxySpec())
+        XCTAssertFalse(seen.direct.isEmpty)
+        XCTAssertGreaterThan(seen.udp, 0, "WebRTC asked the STUN server: \(seen.report)")
+        XCTAssertFalse(seen.dns.isEmpty, "a name the page asked for is heard on multicast DNS")
+        print("LEAKTEST control dns=\(Set(seen.dns).sorted()) direct=\(seen.direct.count) udp=\(seen.udp) report=\(seen.report)")
+        XCTAssertTrue(seen.paths.contains("/video.mp4"), "\(seen.paths)")
+    }
+
+    func testSocks5ProfileNeverGoesDirect() async throws { try await assertSealed(socks) }
+
+    func testHTTPProfileNeverGoesDirect() async throws { try await assertSealed(http) }
+
+    private func assertSealed(_ proxy: ProxySpec) async throws {
+        let seen = try await probe(proxy)
+        XCTAssertEqual(seen.direct, [], "reached the site around the proxy; the proxy was asked for \(seen.asked)")
+        XCTAssertEqual(seen.udp, 0, "UDP left around the proxy: \(seen.report)")
+        XCTAssertEqual(Set(seen.dns).sorted(), [], "looked up outside the proxy")
+        XCTAssertEqual(expected.subtracting(seen.paths), [], "the page did not run through the proxy")
+        print("LEAKTEST \(proxy.kind.rawValue) paths=\(seen.paths.sorted()) report=\(seen.report)")
+        print("LEAKTEST \(proxy.kind.rawValue) asked=\(seen.asked) direct=\(seen.direct.count)")
+    }
+
+    /// A secure site can ask a browser to come back over HTTP/3, which is UDP. Needs `ios/leaktest/http3.sh`.
+    func testNoHTTP3GoesAroundTheProxy() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["WISP_LEAK_TLS"] != nil, "run ios/leaktest/http3.sh")
+        for (name, proxy) in [("direct", ProxySpec()), ("proxied", socks)] {
+            try open(name, proxy, at: "https://\(site):8935/secure")
+            try await wait(12)
+            hub.reload()
+            try await wait(8)
+            let seen = try await fetch("/_reset")
+            let ticks = seen.requests.filter { $0.path.hasPrefix("/secure-tick") }.count
+            print("LEAKTEST http3 \(name): \(ticks) requests over TLS, \(seen.quic) UDP packets")
+            XCTAssertGreaterThan(ticks, 0, "\(name): the secure page loaded")
+            if proxy.kind == .none {
+                XCTAssertGreaterThan(seen.quic, 0, "without a proxy the browser takes up the offer of HTTP/3, or this test shows nothing")
+            } else {
+                XCTAssertEqual(seen.quic, 0, "HTTP/3 went around the proxy")
+                XCTAssertEqual(seen.direct, [])
+            }
+            hub.delete(name)
+            try await wait(2)
+        }
+    }
+
+    func testADeadOrWrongProxyReachesNothing() async throws {
+        var dead = socks
+        dead.port = 8999
+        var wrong = socks
+        wrong.pass = "nope"
+        var wrongHttp = http
+        wrongHttp.pass = "nope"
+        for (name, proxy) in [("dead", dead), ("wrong", wrong), ("wronghttp", wrongHttp)] {
+            try open(name, proxy, at: url("/probe"))
+            try await wait(5)
+            let seen = try await fetch("/_reset")
+            XCTAssertEqual(seen.requests.map(\.path), [], name)
+            XCTAssertEqual(seen.direct, [], name)
+            XCTAssertEqual(seen.udp, 0, name)
+        }
+        XCTAssertTrue(hub.state.message?.contains("proxy") == true, "the user is told: \(hub.state.message ?? "nothing")")
+    }
+
+    func testGivingAnOpenProfileAProxyLeavesNothingDirect() async throws {
+        try open("p", ProxySpec(), at: url("/tick.html"))
+        try await wait(3)
+        XCTAssertNil(hub.setProxy("p", socks))
+        try await wait(2)
+        hub.mount(into: box)
+        _ = try await fetch("/_reset") // from here on, everything must come through the proxy
+        try await wait(5)
+        let seen = try await fetch("/_log")
+        XCTAssertEqual(seen.direct, [])
+        XCTAssertTrue(seen.paths.contains("/tick"), "\(seen.paths)")
+    }
+
+    func testAProxyGivenToAJustClosedProfileLeavesNothingDirect() async throws {
+        try open("p", ProxySpec(), at: url("/tick.html"))
+        try await wait(3)
+        hub.sleep("p", snapshot: false)
+        XCTAssertNil(hub.setProxy("p", socks))
+        hub.open("p") // at once: it may refuse, but it must not reuse what was open
+        try await wait(2)
+        hub.open("p")
+        hub.mount(into: box)
+        try await wait(1)
+        _ = try await fetch("/_reset")
+        try await wait(5)
+        let seen = try await fetch("/_log")
+        XCTAssertEqual(seen.direct, [])
+        XCTAssertTrue(seen.paths.contains("/tick"), "\(seen.paths)")
+    }
+
+    func testChangingTheProxyUsesOnlyTheNewOne() async throws {
+        try open("p", http, at: url("/tick.html"))
+        try await wait(3)
+        XCTAssertNil(hub.setProxy("p", socks))
+        try await wait(2)
+        hub.mount(into: box)
+        try await wait(1)
+        _ = try await fetch("/_reset")
+        try await wait(5)
+        let seen = try await fetch("/_log")
+        XCTAssertEqual(seen.carriers, ["socks5"])
+    }
+
+    func testADownloadRunningWhenAProxyIsAddedStops() async throws {
+        try open("p", ProxySpec(), at: url("/frame"))
+        try await wait(3)
+        hub.go(url("/slow"))
+        try await wait(3)
+        XCTAssertNil(hub.setProxy("p", socks))
+        try await wait(2)
+        _ = try await fetch("/_reset")
+        try await wait(3)
+        let seen = try await fetch("/_log")
+        XCTAssertEqual(seen.direct, [])
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        try? FileManager.default.removeItem(at: docs.appendingPathComponent("slow.bin"))
+    }
+
+    /// iOS can kill the process that does WebKit's networking. The one that replaces it must have the proxy.
+    func testTheProxyOutlivesTheNetworkProcess() async throws {
+        try open("p", socks, at: url("/tick.html"))
+        try await wait(3)
+        let view = try XCTUnwrap(box.subviews.first as? WKWebView)
+        let store = view.configuration.websiteDataStore
+        let kill = NSSelectorFromString("_terminateNetworkProcess")
+        try XCTSkipUnless(store.responds(to: kill), "no way to stop the network process here")
+        _ = try await fetch("/_reset")
+        store.perform(kill)
+        try await wait(3)
+        hub.reload()
+        try await wait(5)
+        let seen = try await fetch("/_log")
+        XCTAssertEqual(seen.direct, [])
+        XCTAssertTrue(seen.paths.contains("/tick"), "\(seen.paths)")
+    }
+
+    func testATappedLinkToAnotherSiteGoesThroughTheProxy() async throws {
+        try open("p", socks, at: url("/frame"))
+        try await wait(3)
+        let view = try XCTUnwrap(box.subviews.first as? WKWebView)
+        _ = try await view.evaluateJavaScript("const a=document.createElement('a');a.href='http://name.wisp-test:8931/linked';document.body.append(a);a.click();0")
+        try await wait(5)
+        let seen = try await fetch("/_log")
+        XCTAssertEqual(seen.direct, [])
+        XCTAssertTrue(seen.paths.contains("/linked"), "\(seen.paths)")
+        XCTAssertEqual(view.url?.host(), "name.wisp-test")
+    }
+
+    func testClosedAndDeletedProfilesLeaveNothingDirect() async throws {
+        try open("p", socks, at: url("/tick.html"))
+        try await wait(3)
+        hub.sleep("p", snapshot: false)
+        try await wait(2)
+        hub.open("p")
+        hub.mount(into: box)
+        try await wait(3)
+        hub.delete("p")
+        try await wait(4)
+        let seen = try await fetch("/_log")
+        XCTAssertEqual(seen.direct, [])
+        XCTAssertTrue(seen.paths.contains("/tick"), "\(seen.paths)")
+    }
+
+    func testADownloadGoesThroughTheProxy() async throws {
+        try open("p", socks, at: url("/frame"))
+        try await wait(3)
+        hub.go(url("/file"))
+        try await wait(5)
+        let seen = try await fetch("/_log")
+        XCTAssertEqual(seen.direct, [])
+        print("LEAKTEST download asked=\(seen.asked)")
+        XCTAssertTrue(seen.paths.contains("/file"), "\(seen.paths)")
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        try? FileManager.default.removeItem(at: docs.appendingPathComponent("leak.bin"))
+    }
+}

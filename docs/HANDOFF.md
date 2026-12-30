@@ -39,9 +39,16 @@ Share server check: `node site/worker/test.mjs https://browser.yashnas.xyz`.
   limit. Yash is getting the paid Apple Developer Program; after it is active, select that team in Xcode and install.
 - Build: `brew install xcodegen; cd ios && xcodegen generate && open Wisp.xcodeproj` (the Mac had no Homebrew when last checked). Sideload IPA: `ios/build-ipa.sh`, installed with iloader/SideStore (free Apple ID: re-sign every 7 days, 3-app limit).
 - Yash's phone: iPhone 17 Pro Max, paired with the Mac, Developer Mode on. Xcode was 27.2.
-- Far behind Android. Missing on iPhone, compare with the README's Android section: per-profile proxy, profile sharing and cookie import, DNS over HTTPS, the big ad list, per-site ad switch, bookmarks/history, data counter, update check. The 2026-12-03 plan put proxies out of scope; Yash asked for proxy per profile later. Agree the scope with them first.
+- Per-profile proxy added on 2026-12-30 (`ProxySpec`, `ProxyStore`, `ProxyNet`, `Hub`, `Views/ProxyView`), with leak
+  tests in `ios/leaktest/` (`run.sh`, `http3.sh`). What it does and what was not checked: README, iPhone section.
+  Found and closed by those tests: WebRTC and WebTransport sent UDP past the proxy (turned off with private WebKit
+  switches), and a profile given a proxy while open kept using its old direct connection. On the Simulator, the Mac's
+  own network address is never proxied, so the tests reach the site by the Mac's `.local` name.
+  Not done compared with Android: time zone, language and location following the proxy; the periodic "proxy down"
+  check; the exit address.
+- Far behind Android. Missing on iPhone, compare with the README's Android section: profile sharing and cookie import, DNS over HTTPS, the big ad list, per-site ad switch, bookmarks/history, data counter, update check. Agree the scope with Yash first.
 - iOS only allows WebKit, so no Chromium engine or extensions there.
-- Data stores by identifier need iOS 17. Check how per-store proxy (`WKWebsiteDataStore.proxyConfigurations`) behaves before promising it.
+- Data stores by identifier need iOS 17.
 
 ## Rules Yash set (keep them)
 

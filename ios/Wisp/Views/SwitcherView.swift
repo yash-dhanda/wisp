@@ -5,6 +5,7 @@ struct SwitcherView: View {
     @EnvironmentObject var hub: Hub
     let onOpen: (String) -> Void
     let onClose: (() -> Void)?
+    let onProxy: (ProxyTarget) -> Void
     @State private var query = ""
     @State private var renaming: String?
     @State private var newName = ""
@@ -59,6 +60,9 @@ struct SwitcherView: View {
                                     .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                             }
                             .buttonStyle(.plain)
+                            Button("Create “\(raw)” with a proxy…") { onProxy(ProxyTarget(name: raw, isNew: true)); query = "" }
+                                .font(.subheadline)
+                                .padding(.horizontal, 14)
                         } else {
                             Text("Names use letters, digits, - and _ only, up to 64 characters.").font(.footnote).foregroundStyle(.secondary)
                         }
@@ -119,7 +123,8 @@ struct SwitcherView: View {
         (Text(title).font(.headline) + Text(" \(names.count)").foregroundColor(.secondary)).padding(.top, 6)
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 12)], spacing: 12) {
             ForEach(names, id: \.self) { n in
-                ProfileCard(name: n, onOpen: onOpen, onRename: { newName = n; renaming = n }, onDelete: { deleting = n })
+                ProfileCard(name: n, onOpen: onOpen, onRename: { newName = n; renaming = n }, onDelete: { deleting = n },
+                            onProxy: { onProxy(ProxyTarget(name: n)) })
             }
         }
     }
@@ -131,6 +136,7 @@ struct ProfileCard: View {
     let onOpen: (String) -> Void
     let onRename: () -> Void
     let onDelete: () -> Void
+    let onProxy: () -> Void
 
     var body: some View {
         let s = hub.state
@@ -176,6 +182,7 @@ struct ProfileCard: View {
         .contextMenu {
             Button { hub.setPinned(name, !s.pinned.contains(name)) } label: { Label(s.pinned.contains(name) ? "Unpin" : "Pin", systemImage: "pin") }
             Button { hub.setLite(name, !s.lite.contains(name)) } label: { Label(s.lite.contains(name) ? "Lite mode off" : "Lite mode on", systemImage: "leaf") }
+            Button(action: onProxy) { Label("Proxy…", systemImage: "network") }
             if awake { Button { hub.sleep(name) } label: { Label("Put to sleep", systemImage: "moon") } }
             Button(action: onRename) { Label("Rename", systemImage: "pencil") }
             Button(role: .destructive, action: onDelete) { Label("Delete", systemImage: "trash") }
@@ -197,7 +204,8 @@ struct ProfileCard: View {
 
     @ViewBuilder
     private func marks(_ s: HubState) -> some View {
-        let tags = [s.pinned.contains(name) ? "PIN" : nil, s.lite.contains(name) ? "LITE" : nil].compactMap { $0 }
+        let proxy = s.proxied[name].map { $0 == "proxy lost" ? "PROXY LOST" : "PROXY" }
+        let tags = [proxy, s.pinned.contains(name) ? "PIN" : nil, s.lite.contains(name) ? "LITE" : nil].compactMap { $0 }
         if !tags.isEmpty {
             Text(tags.joined(separator: " · "))
                 .font(.caption2.bold())
