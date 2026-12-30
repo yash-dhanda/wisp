@@ -9,14 +9,7 @@ use crate::network::{Kind, Proxy};
 use objc2::{MainThreadMarker, msg_send, rc::{Retained, autoreleasepool}, runtime::NSObject, sel};
 use objc2_foundation::{NSArray, NSObjectProtocol, NSUUID};
 use objc2_web_kit::WKWebsiteDataStore;
-use std::{
-    cell::RefCell,
-    collections::HashMap,
-    ffi::{CString, c_char},
-    fs,
-    path::Path,
-    time::{Duration, Instant},
-};
+use std::ffi::{CString, c_char};
 
 /// Network.framework objects (`nw_endpoint_t`, `nw_proxy_config_t`) are Objective-C objects that
 /// the `nw_*_create_*` calls return retained, so a `Retained` takes them over and releases them.
@@ -46,12 +39,11 @@ pub fn apply(id: &[u8; 16], proxy: &Proxy) -> Result<(), String> {
         return Err("a profile's data store id cannot be all zeros".into()); // WebKit throws on it
     }
     let mtm = MainThreadMarker::new().ok_or("the proxy can only be set on the main thread")?;
-    // WebKit hands the store out autoreleased. Own pool, so that the only hold wisp has on it is the one in
-    // `HELD`, which `let_go` ends: WebKit cannot delete a store while one is held.
+    // WebKit hands the store out autoreleased. Own pool, so that this call does not keep the
+    // store alive until some outer pool drains: WebKit cannot delete a store while one is held.
     autoreleasepool(|_| {
         // SAFETY: on the main thread (proof above); `NSUUID::from_bytes` makes a valid, non-zero id.
         let store = unsafe { WKWebsiteDataStore::dataStoreForIdentifier(&NSUUID::from_bytes(*id), mtm) };
-        HELD.with_borrow_mut(|held| held.insert(*id, (store.clone(), None)));
         if !store.respondsToSelector(sel!(setProxyConfigurations:)) {
             return Err("this macOS cannot give a profile its own proxy (needs macOS 14 or newer)".into());
         }
@@ -63,42 +55,6 @@ pub fn apply(id: &[u8; 16], proxy: &Proxy) -> Result<(), String> {
         unsafe { msg_send![&*store, setProxyConfigurations: &*configs] }
         Ok(())
     })
-}
-
-// WebKit writes a new cookie to disk some ten seconds after a site sets it, and one not yet written is lost when
-// its store is gone and wisp ends. So a store outlives its page by a while, and quitting inside that time saves it.
-thread_local! {
-    /// Each store wisp has given a page, and when that page closed (none while it is open). Main thread only.
-    static HELD: RefCell<HashMap<[u8; 16], (Retained<WKWebsiteDataStore>, Option<Instant>)>> = RefCell::default();
-}
-
-/// How long a store is held after its page closed.
-pub const HELD_FOR: Duration = Duration::from_secs(60);
-
-/// The page of the profile in `dir` closed: its store is held for `HELD_FOR` more.
-pub fn closed(dir: &Path) {
-    if let Some(id) = fs::read(dir.join("store_id")).ok().and_then(|id| <[u8; 16]>::try_from(id).ok()) {
-        HELD.with_borrow_mut(|held| {
-            if let Some((_, since)) = held.get_mut(&id) {
-                *since = Some(Instant::now());
-            }
-        });
-    }
-}
-
-/// Let go of the stores whose page closed `age` or more ago.
-pub fn let_go_older(age: Duration) {
-    HELD.with_borrow_mut(|held| held.retain(|_, (_, since)| since.is_none_or(|t| t.elapsed() < age)));
-}
-
-/// Let go of one store, so WebKit can delete it.
-pub fn let_go(id: &[u8; 16]) {
-    HELD.with_borrow_mut(|held| held.remove(id));
-}
-
-/// Let go of every store: a test run is about to delete its own.
-pub fn let_go_all() {
-    HELD.with_borrow_mut(HashMap::clear);
 }
 
 /// A proxy that passed the checks, in the C strings Network wants.

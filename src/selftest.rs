@@ -765,7 +765,6 @@ mod proxy {
 
     /// Ask WebKit to remove these data stores, for up to 5 s (it refuses one a webview still holds).
     fn remove_stores(ids: &[[u8; 16]]) {
-        crate::mac::proxy::let_go_all();
         let left = Arc::new(Mutex::new(ids.to_vec()));
         let end = Instant::now() + Duration::from_secs(5);
         while !left.lock().unwrap().is_empty() && Instant::now() < end {

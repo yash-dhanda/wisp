@@ -982,8 +982,6 @@ impl App {
                 let _ = fs::write(self.root.join(name).join("last_url"), url);
             }
             drop(p); // the webview goes first, then its cache
-            #[cfg(target_os = "macos")]
-            mac::proxy::closed(&self.root.join(name));
             self.slept(name);
             quiet::trim(&self.root.join(name));
             #[cfg(target_os = "linux")]
@@ -1172,8 +1170,6 @@ impl App {
     /// Measure RAM, then put profiles to sleep if the pool says so, else wake queued ones it
     /// has room for. Never both at once, so the pool does not wake one only to sleep another.
     fn refresh(&mut self) -> Res {
-        #[cfg(target_os = "macos")]
-        mac::proxy::let_go_older(mac::proxy::HELD_FOR);
         #[cfg(target_os = "macos")]
         self.forget_stores();
         self.measure();
@@ -1461,7 +1457,6 @@ impl App {
         // WebKit lets go of it. Its id is saved first, since the folder goes now.
         #[cfg(target_os = "macos")]
         if let Some(id) = fs::read(dir.join("store_id")).ok().and_then(|id| <[u8; 16]>::try_from(id).ok()) {
-            mac::proxy::let_go(&id);
             let mut pending = self.forget.lock().unwrap();
             pending.insert(id, (0, None));
             Self::save_forget(&self.root.join(".forget"), &pending);

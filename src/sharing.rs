@@ -430,7 +430,6 @@ impl App {
         if !self.live.contains_key(name) {
             let nowhere = network::Proxy { kind: network::Kind::Http, host: "127.0.0.1".into(), port: 1, ..network::Proxy::default() };
             crate::mac::proxy::apply(&super::store_id(&dir)?, &network::load_checked(&dir).unwrap_or(nowhere))?;
-            crate::mac::proxy::closed(&dir); // this view is brief: the store goes when its time is up
         }
         let _ = proxied;
         #[cfg(not(windows))]
