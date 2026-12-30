@@ -29,13 +29,19 @@ final class SessionCookies {
 
     private let profiles: Profiles
     private var watched: [UUID: Watched] = [:]
+    /// The profile a store id was last seen with.
+    private var names: [UUID: String] = [:]
     private var key: Data?
+    /// Tests turn this off, to be as when WebKit tells of a change only after the store is gone, or never.
+    var listening = true
 
     init(_ profiles: Profiles) { self.profiles = profiles }
 
     /// Once for each store, after its proxy is on it: put the copy back, and write it again from then on.
-    func watch(_ store: WKWebsiteDataStore) {
-        guard let id = store.identifier, watched[id]?.store !== store else { return }
+    func watch(_ store: WKWebsiteDataStore, of name: String) {
+        guard let id = store.identifier else { return }
+        names[id] = name
+        guard watched[id]?.store !== store else { return }
         let w = Watched(store)
         watched[id] = w
         let copy = read(id)
@@ -61,14 +67,14 @@ final class SessionCookies {
         w.asked += 1
         let turn = w.asked
         let all = await store.httpCookieStore.allCookies()
-        // Not for a profile that is gone meanwhile: writing would bring its folder back.
-        guard watched[id] === w, turn > w.written, let file = file(id) else { return }
+        guard watched[id] === w, turn > w.written else { return }
         w.written = turn
         let rows = all.filter(Self.endsWithTheSession)
             .sorted { Self.identity($0).lexicographicallyPrecedes(Self.identity($1)) }
             .map(Self.row)
         let now = rows.map { $0 as NSDictionary }
-        guard now != w.onDisk else { return }
+        // No file for a profile that is gone meanwhile: writing would bring its folder back.
+        guard now != w.onDisk, let file = file(id) else { return }
         do {
             try write(rows, to: file, of: id)
             w.onDisk = now
@@ -90,10 +96,12 @@ final class SessionCookies {
 
     /// The profile is going: nothing of its store is written after this.
     func forget(_ id: UUID) {
+        names[id] = nil
         if let w = watched.removeValue(forKey: id) { w.store?.httpCookieStore.remove(w) }
     }
 
     private func changed(_ w: Watched) {
+        guard listening else { return }
         if w.busy { w.again = true; return }
         guard let store = w.store else { return }
         w.busy = true
@@ -133,7 +141,10 @@ final class SessionCookies {
 
     /// A folder of the profile's own, so that it is found, renamed and deleted with the profile.
     private func file(_ id: UUID) -> URL? {
+        if let name = names[id], profiles.existingStoreID(name) == id { return profiles.sessionCookieFile(name) }
+        // Renamed, or gone.
         guard let name = profiles.names().first(where: { profiles.existingStoreID($0) == id }) else { return nil }
+        names[id] = name
         return profiles.sessionCookieFile(name)
     }
 

@@ -209,7 +209,7 @@ final class Hub: NSObject, ObservableObject {
         store.proxyConfigurations = configurations(way, name, id)
         config.websiteDataStore = store
         sessions[id] = Session(store: store, way: way)
-        sessionCookies.watch(store) // after the proxy: the profile's way out is on the store before anything touches it
+        sessionCookies.watch(store, of: name) // after the proxy: the profile's way out is on the store before anything touches it
         config.allowsInlineMediaPlayback = true
         config.preferences.isElementFullscreenEnabled = true
         config.mediaTypesRequiringUserActionForPlayback = .all
@@ -441,7 +441,7 @@ final class Hub: NSObject, ObservableObject {
         if let store = sessions[id]?.store { return store }
         let store = WKWebsiteDataStore(forIdentifier: id)
         store.proxyConfigurations = configurationsNow(name, id)
-        sessionCookies.watch(store)
+        sessionCookies.watch(store, of: name)
         sessionCookies.hold(store)
         return store
     }

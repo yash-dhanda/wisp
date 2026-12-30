@@ -1,7 +1,8 @@
 import Foundation
 import Network
 
-/// Serves a small page on this device for any path: its title is "Page <path>".
+/// Serves a small page on this device for any path: its title is "Page <path>". /signin and /signout set and drop a
+/// cookie with no end date.
 final class PageServer {
     private let listener: NWListener
     private let lock = NSLock()
@@ -28,7 +29,10 @@ final class PageServer {
                     self.lock.withLock { self.last = cookies; if self.firsts[path] == nil { self.firsts[path] = cookies } }
                 }
                 let body = "<!doctype html><title>Page \(path.dropFirst())</title><p>\(path)"
-                let reply = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: \(body.utf8.count)\r\n\r\n\(body)"
+                var set = ""
+                if path == "/signin" { set = "Set-Cookie: sid=screen; Path=/; HttpOnly\r\n" }
+                if path == "/signout" { set = "Set-Cookie: sid=; Path=/; Max-Age=0\r\n" }
+                let reply = "HTTP/1.1 200 OK\r\n\(set)Content-Type: text/html\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: \(body.utf8.count)\r\n\r\n\(body)"
                 c.send(content: Data(reply.utf8), completion: .contentProcessed { _ in c.cancel() })
             }
         }

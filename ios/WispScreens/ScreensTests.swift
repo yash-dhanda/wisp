@@ -249,6 +249,36 @@ final class ScreensTests: XCTestCase {
         app.navigationBars.buttons["Done"].firstMatch.tap()
     }
 
+    /// Closed as a swipe in the app switcher does it, and opened again. A cookie with no end date is only in WebKit's
+    /// memory, so without wisp's own copy the site would not know who this is.
+    func testStaysSignedInAfterWispIsClosed() throws {
+        let server = try PageServer()
+        func shows(_ path: String) -> Bool { app.webViews.staticTexts[path].waitForExistence(timeout: 20) }
+        create("work")
+        go(server.base + "signin")
+        XCTAssertTrue(shows("/signin"))
+        go(server.base + "home")
+        XCTAssertTrue(shows("/home"))
+        XCTAssertEqual(server.lastCookies, "sid=screen")
+
+        app.terminate()
+        server.lastCookies = "not asked"
+        app.launch()
+        XCTAssertTrue(shows("/home"), "the page of before is back")
+        XCTAssertEqual(server.lastCookies, "sid=screen", "signed in from its first request")
+        picture("16-still-signed-in")
+
+        go(server.base + "signout")
+        XCTAssertTrue(shows("/signout"))
+        go(server.base + "after")
+        XCTAssertTrue(shows("/after"))
+        app.terminate()
+        server.lastCookies = "not asked"
+        app.launch()
+        XCTAssertTrue(shows("/after"))
+        XCTAssertEqual(server.lastCookies, "", "signed out stays signed out")
+    }
+
     /// A page's picture is wide when it was taken sideways; its card must keep the size of the others.
     func testCardsSideways() {
         create("work")

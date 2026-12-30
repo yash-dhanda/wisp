@@ -384,6 +384,9 @@ final class SessionCookieTests: XCTestCase {
         try await sleep("a")
         let store = try hub.dataStore(for: "a")
         await hub.sessionCookies.keep(store) // at once
+        XCTAssertTrue(exists(copy("a")), "an empty store that had not got them yet did not write over the copy")
+        try await Task.sleep(for: .seconds(2))
+        try await forgetMemory("a")
         restart()
         let carried = try await visit("a", "/again")
         XCTAssertEqual(carried, "sid=mine")
@@ -408,6 +411,35 @@ final class SessionCookieTests: XCTestCase {
         hub.go(site.origin + "/typed")
         try await wait("the typed address") { site.cookie("/typed") != nil }
         XCTAssertEqual(site.requests.first { $0.path == "/typed" }?.cookie, "sid=mine")
+    }
+
+    // MARK: written down without waiting for WebKit to speak of it
+
+    func testAPageThatIsClosedIsReadOnceMore() async throws {
+        try await visit("a", "/in/mine")
+        try await wait("the copy") { exists(copy("a")) }
+        hub.sessionCookies.listening = false
+        _ = try await page(hub).evaluateJavaScript("document.cookie = 'theme=dark; path=/'; 1")
+        try await sleep("a")
+        restart()
+        let carried = try await visit("a", "/again")
+        XCTAssertEqual(Set(carried.components(separatedBy: "; ")), ["sid=mine", "theme=dark"])
+    }
+
+    func testAnAddedProfileIsSavedByTheTimeItIsAdded() async throws {
+        hub.sessionCookies.listening = false
+        let name = try await hub.adopt(SharedProfile(name: "theirs", cookies: [WebCookie(name: "sid", value: "given", domain: "127.0.0.1", hostOnly: true)]))
+        XCTAssertTrue(exists(copy(name)), "wisp can be stopped at once")
+    }
+
+    func testEveryCookieIsBackBeforeTheFirstRequest() async throws {
+        let many = (0..<150).map { WebCookie(name: "c\($0)", value: "v", domain: "127.0.0.1", hostOnly: true) }
+        let name = try await hub.adopt(SharedProfile(name: "many", cookies: many))
+        try await Task.sleep(for: .seconds(2))
+        try await forgetMemory(name)
+        restart()
+        let carried = try await visit(name, "/first")
+        XCTAssertEqual(carried.components(separatedBy: "; ").count, 150)
     }
 
     // MARK: behind a proxy
@@ -542,6 +574,20 @@ final class SessionCookieTests: XCTestCase {
         await p.keeper.sync(.full)
         let carried = try await visit("work", "/again", on: p.hub)
         XCTAssertEqual(carried, "sid=new")
+    }
+
+    func testAProfileFromTheAccountIsSavedBeforeItStopsWaiting() async throws {
+        let q = try phone("Two")
+        await q.signUp("yash-1")
+        let data = try XCTUnwrap(try q.vault.load()?.data)
+        let given = SharedProfile(name: "work", cookies: [WebCookie(name: "sid", value: "given", domain: "127.0.0.1", hostOnly: true)])
+        let file = try RecordFile(id: RecordFile.newID(), version: 1, plain: given.json(), data: data)
+        accounts!.change("yash-1") { $0!.records[file.id] = .init(version: 1, bytes: file.sealed) }
+        await q.keeper.sync(.full)
+        q.hub.sessionCookies.listening = false
+        try await q.hub.settle("work")
+        XCTAssertFalse(q.hub.profiles.flag("work", Profiles.waiting))
+        XCTAssertTrue(exists(q.hub.profiles.sessionCookieFile("work")))
     }
 
     func testAProfileFromTheAccountStaysSignedInWhenItSleeps() async throws {
