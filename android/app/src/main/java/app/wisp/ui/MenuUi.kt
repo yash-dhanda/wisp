@@ -70,6 +70,7 @@ fun Menu(hub: Hub, s: HubState, onFind: () -> Unit, onBattery: () -> Unit, onSha
     var scriptsOpen by remember { mutableStateOf(false) }
     var pagesOpen by remember { mutableStateOf(false) }
     var dnsOpen by remember { mutableStateOf(false) }
+    var accountOpen by remember { mutableStateOf(false) }
     val active = s.active
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
@@ -88,7 +89,7 @@ fun Menu(hub: Hub, s: HubState, onFind: () -> Unit, onBattery: () -> Unit, onSha
                     IconButton(onClick = { settings = false }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back to the menu") }
                     Text("Settings", style = MaterialTheme.typography.titleLarge, modifier = Modifier.semantics { heading() })
                 }
-                Settings(hub, s, onBattery = then(onBattery), onDefault = then(onDefault), onDns = then { dnsOpen = true })
+                Settings(hub, s, onBattery = then(onBattery), onDefault = then(onDefault), onDns = then { dnsOpen = true }, onAccount = then { accountOpen = true })
             } else {
                 val here = active?.let { s.sites[it] }?.takeIf { it.startsWith("http") }
                 if (active != null) Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -134,6 +135,7 @@ fun Menu(hub: Hub, s: HubState, onFind: () -> Unit, onBattery: () -> Unit, onSha
             }
         }
     }
+    if (accountOpen) AccountDialog(hub, s.account) { accountOpen = false }
     if (pagesOpen) PagesScreen(hub, s) { pagesOpen = false }
     if (dnsOpen) DnsDialog(hub, s.dns) { dnsOpen = false }
     if (scriptsOpen) ScriptsScreen(hub, s) { scriptsOpen = false }
@@ -145,7 +147,8 @@ fun Menu(hub: Hub, s: HubState, onFind: () -> Unit, onBattery: () -> Unit, onSha
 
 /** What holds for all profiles. Changes show at once and the sheet stays open. */
 @Composable
-private fun Settings(hub: Hub, s: HubState, onBattery: () -> Unit, onDefault: () -> Unit, onDns: () -> Unit) {
+private fun Settings(hub: Hub, s: HubState, onBattery: () -> Unit, onDefault: () -> Unit, onDns: () -> Unit, onAccount: () -> Unit) {
+    if (s.account.active) Line("Account: ${s.account.user}", "Sync, password, log out", onClick = onAccount)
     Line("Make wisp the default browser", "Links from other apps then ask which profile to open them in", onClick = onDefault)
     Toggle("Search with Google", "Off: DuckDuckGo", s.google) { hub.setGoogle(it) }
     Line("DNS: ${dnsLabel(s.dns)}", "Who finds the address of a site, for profiles without a proxy", onClick = onDns)

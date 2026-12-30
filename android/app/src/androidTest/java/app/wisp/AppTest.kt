@@ -210,6 +210,7 @@ class AppTest {
         if (Build.VERSION.SDK_INT >= 33) ui.grantRuntimePermission(app.packageName, Manifest.permission.POST_NOTIFICATIONS)
         ui.serviceInfo = ui.serviceInfo.apply { flags = flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS }
         stage = Stage()
+        main { hub.account.required = false }
         main { hub.sharing.api = "http://${stage.address}:${stage.port}/api/share"; hub.profiles.setSetting("battery_offered", 1); hub.setUpdateChecks(false); hub.dismissMessage() }
         activity = ins.startActivitySync(Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         waitFor("the first screen") { shows("Welcome to wisp") }

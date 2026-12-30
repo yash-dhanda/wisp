@@ -2,6 +2,8 @@ package app.wisp
 
 import android.webkit.JavascriptInterface
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
@@ -35,7 +37,7 @@ class ScriptStore(private val root: File) {
         root.mkdirs()
         File(root, "index.tmp").also {
             it.writeText(scripts.values.joinToString("\n") { s -> listOf(s.id, if (s.enabled) "1" else "0", s.off.sorted().joinToString(","), s.sourceUrl.replace(Regex("[\\t\\r\\n]"), "")).joinToString("\t") })
-            it.renameTo(File(root, "index"))
+            Files.move(it.toPath(), File(root, "index").toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING) // File.renameTo would not replace it everywhere
         }
     }
 
