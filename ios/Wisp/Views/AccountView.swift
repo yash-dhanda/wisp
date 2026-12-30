@@ -36,6 +36,31 @@ private struct Plain: View {
     var body: some View { Text(title).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle()) }
 }
 
+/// What is said, and the buttons under it, held at the bottom. With very large text they would cover much of the screen,
+/// so there they follow the words.
+private struct Said<Words: View, Buttons: View>: View {
+    @Environment(\.dynamicTypeSize) private var size
+    @ViewBuilder let words: () -> Words
+    @ViewBuilder let buttons: () -> Buttons
+
+    var body: some View {
+        let large = size.isAccessibilitySize
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                words()
+                if large { stacked.padding(.top, 8) }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(24)
+        }
+        .safeAreaInset(edge: .bottom) {
+            if !large { stacked.padding(.horizontal, 24).padding(.vertical, 12).background(.bar) }
+        }
+    }
+
+    private var stacked: some View { VStack(spacing: 12, content: buttons).controlSize(.large) }
+}
+
 private struct WaysIn: ViewModifier {
     func body(content: Content) -> some View {
         content.navigationDestination(for: WayIn.self) { way in
@@ -55,34 +80,23 @@ private struct StartView: View {
     var body: some View {
         let count = account.hub.profiles.names().count
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    Text("Welcome to wisp").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
-                    if account.needsLogin {
-                        Text("Log in again to go on syncing. Your profiles stay on this iPhone.")
-                    } else if count > 0 {
-                        Text("Make an account to keep using wisp. Your \(count == 1 ? "profile moves" : "\(count) profiles move") into it, and you can log in with the same username and password on your other devices.")
-                    } else {
-                        Text("Your profiles belong to your account. Log in on another device and they are there, signed in as you left them.")
-                    }
-                    if count > 0 {
-                        Text("If you already have an account, log in: the profiles here join it.").foregroundStyle(.secondary)
-                    }
-                    Text("Everything is locked on your device first. The server cannot read it.").foregroundStyle(.secondary)
+            Said {
+                Text("Welcome to wisp").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
+                if account.needsLogin {
+                    Text("Log in again to go on syncing. Your profiles stay on this iPhone.")
+                } else if count > 0 {
+                    Text("Make an account to keep using wisp. Your \(count == 1 ? "profile moves" : "\(count) profiles move") into it, and you can log in with the same username and password on your other devices.")
+                } else {
+                    Text("Your profiles belong to your account. Log in on another device and they are there, signed in as you left them.")
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(24)
-            }
-            .safeAreaInset(edge: .bottom) {
-                VStack(spacing: 12) {
-                    big("Make an Account", .make).buttonStyle(.borderedProminent)
-                    big("Log In", .logIn).buttonStyle(.bordered)
-                    if account.needsLogin { Button { account.notNow() } label: { Plain("Not Now") } }
+                if count > 0 {
+                    Text("If you already have an account, log in: the profiles here join it.").foregroundStyle(.secondary)
                 }
-                .controlSize(.large)
-                .padding(.horizontal, 24)
-                .padding(.vertical, 12)
-                .background(.bar)
+                Text("Everything is locked on your device first. The server cannot read it.").foregroundStyle(.secondary)
+            } buttons: {
+                big("Make an Account", .make).buttonStyle(.borderedProminent)
+                big("Log In", .logIn).buttonStyle(.bordered)
+                if account.needsLogin { Button { account.notNow() } label: { Plain("Not Now") } }
             }
             .modifier(WaysIn())
         }
@@ -234,7 +248,7 @@ private struct RecoverView: View {
             Section {
                 UserField(user: $user)
                 TextField("Recovery code", text: $code, axis: .vertical)
-                    .font(.body.monospaced())
+                    .font(code.isEmpty ? .body : .body.monospaced()) // the wider letters would cut the empty field's words
                     .textInputAutocapitalization(.characters)
                     .autocorrectionDisabled()
                     .accessibilityIdentifier("recoveryCode")
@@ -270,12 +284,19 @@ private struct CodeView: View {
     let code: String
     @State private var saved = false
     @State private var copied = false
+    @Environment(\.dynamicTypeSize) private var size
+
+    /// Four groups to a line, two with very large text: left to itself it breaks them unevenly.
+    private var lines: String {
+        let groups = code.split(separator: "-"), each = size.isAccessibilitySize ? 2 : 4
+        return stride(from: 0, to: groups.count, by: each).map { groups.dropFirst($0).prefix(each).joined(separator: "-") }.joined(separator: "-\n")
+    }
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
-                    Text(code)
+                    Text(lines)
                         .font(.title3.monospaced())
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -342,37 +363,28 @@ private struct MovedView: View {
     var body: some View {
         let device = account.note.moved?.device ?? account.other?.device ?? "another device"
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    Text("You logged in on \(device), so your profiles moved there.").font(.title2.bold()).accessibilityAddTraits(.isHeader)
-                    if account.phase == .moving {
-                        HStack(spacing: 10) {
-                            ProgressView()
-                            Text(account.progress ?? "Finishing here…").monospacedDigit()
-                        }
-                        if let problem = account.problem { Text(problem).foregroundStyle(.red) }
-                    } else {
-                        Text("Log in to bring them back here. That logs \(device) out.").foregroundStyle(.secondary)
+            Said {
+                Text("You logged in on \(device), so your profiles moved there.").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                if account.phase == .moving {
+                    HStack(spacing: 10) {
+                        ProgressView()
+                        Text(account.progress ?? "Finishing here…").monospacedDigit()
                     }
-                    if !account.note.kept.isEmpty {
-                        Text("Still on this iPhone, because the account does not have \(account.note.kept.count == 1 ? "it" : "them"):").bold()
-                        UnsyncedList(list: account.note.kept)
-                        Text(account.note.kept.count == 1 ? "It joins your account when you log in here." : "They join your account when you log in here.").foregroundStyle(.secondary)
-                    }
+                    if let problem = account.problem { Text(problem).foregroundStyle(.red) }
+                } else {
+                    Text("Log in to bring them back here. That logs \(device) out.").foregroundStyle(.secondary)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(24)
-            }
-            .safeAreaInset(edge: .bottom) {
-                VStack(spacing: 12) {
+                if !account.note.kept.isEmpty {
+                    Text("Still on this iPhone, because the account does not have \(account.note.kept.count == 1 ? "it" : "them"):").bold()
+                    UnsyncedList(list: account.note.kept)
+                    Text(account.note.kept.count == 1 ? "It joins your account when you log in here." : "They join your account when you log in here.").foregroundStyle(.secondary)
+                }
+            } buttons: {
+                Group {
                     NavigationLink(value: WayIn.logIn) { Text("Log In").frame(maxWidth: .infinity) }.buttonStyle(.borderedProminent)
                     NavigationLink(value: WayIn.make) { Plain("Make Another Account") }
                 }
-                .controlSize(.large)
                 .disabled(account.phase == .moving)
-                .padding(.horizontal, 24)
-                .padding(.vertical, 12)
-                .background(.bar)
             }
             .modifier(WaysIn())
         }

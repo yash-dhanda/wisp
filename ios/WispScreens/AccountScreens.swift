@@ -9,8 +9,10 @@ extension XCUIApplication {
 
     /// Tap a field, past what iOS may put over it, and type.
     func fill(_ field: XCUIElement, _ text: String) {
-        XCTAssertTrue(field.waitForExistence(timeout: 8), "\(field) is missing")
-        for _ in 0..<6 where !field.isHittable { swipeUp() }
+        // A long form does not make what is far below until it is scrolled to.
+        _ = field.waitForExistence(timeout: 8)
+        for n in 0..<20 where !(field.exists && field.isHittable) { n < 6 ? swipeUp() : swipeDown() }
+        XCTAssertTrue(field.exists, "\(field) is missing")
         field.tap()
         if buttons["Continue"].firstMatch.waitForExistence(timeout: 0.7), keyboards.buttons["Continue"].exists { keyboards.buttons["Continue"].tap() }
         noStrongPassword(field)
@@ -33,7 +35,7 @@ extension XCUIApplication {
     }
 
     /// From the first screen to the profiles, with an account made on the way.
-    func signUp(_ user: String = "yash-1") {
+    func signUp(_ user: String = "yash-1", atCode: () -> Void = {}) {
         buttons["Make an Account"].firstMatch.tap()
         fill(textFields["user"], user)
         fill(secureTextFields["newPassword"], "correct horse")
@@ -42,13 +44,14 @@ extension XCUIApplication {
         for _ in 0..<6 where !(make.exists && make.isHittable) { swipeUp() }
         make.tap()
         noSaving()
-        saveCode()
+        saveCode(atCode)
     }
 
-    func saveCode() {
+    func saveCode(_ first: () -> Void = {}) {
+        XCTAssertTrue(staticTexts["code"].firstMatch.waitForExistence(timeout: 15), "no recovery code came")
+        first()
         let saved = switches["saved"].firstMatch
-        XCTAssertTrue(saved.waitForExistence(timeout: 15), "no recovery code came")
-        for _ in 0..<6 where !saved.isHittable { swipeUp() }
+        for _ in 0..<8 where !(saved.exists && saved.isHittable) { swipeUp() }
         saved.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
         let go = buttons["Continue"].firstMatch
         for _ in 0..<6 where !go.isHittable { swipeUp() }
@@ -130,7 +133,7 @@ final class AccountScreens: XCTestCase {
         picture("\(look)-04-make-problem")
         back()
 
-        app.signUp()
+        app.signUp(atCode: { picture("\(look)-05-code") })
         settings()
         picture("\(look)-06-settings")
         check(app.buttons["syncNow"], "settings: Sync Now")
@@ -175,7 +178,7 @@ final class AccountScreens: XCTestCase {
         // Another device has it, and is still sending.
         server.change("yash-1") { $0!.sessions = ["other": .init(state: "active", device: "Yash’s old iPhone", at: 0, seen: 0, order: 1)] }
         app.buttons["Log In"].firstMatch.tap()
-        XCTAssertTrue(app.secureTextFields["password"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Log In"].waitForExistence(timeout: 5))
         picture("\(look)-09-login")
         app.fill(app.textFields["user"], "yash-1")
         app.fill(app.secureTextFields["password"], "correct horse\n")
@@ -221,7 +224,23 @@ final class AccountScreens: XCTestCase {
     }
 
     func testLight() { launch(); walk("light") }
-    func testDark() { XCUIDevice.shared.appearance = .dark; launch(); walk("dark") }
+    func testDark() {
+        XCUIDevice.shared.appearance = .dark
+        launch()
+        _ = app.buttons["Log In"].firstMatch.waitForExistence(timeout: 8)
+        XCTAssertLessThan(brightness(), 0.3, "the Simulator is not dark: restart it, or `xcrun simctl ui <id> appearance dark`")
+        walk("dark")
+    }
+
+    /// Of the dot near the left edge, half way down: the background.
+    private func brightness() -> Double {
+        sleep(1)
+        guard let image = XCUIScreen.main.screenshot().image.cgImage?.cropping(to: CGRect(x: 8, y: 900, width: 1, height: 1)) else { return 1 }
+        var rgba = [UInt8](repeating: 0, count: 4)
+        CGContext(data: &rgba, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(),
+                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)?.draw(image, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        return Double(Int(rgba[0]) + Int(rgba[1]) + Int(rgba[2])) / 765
+    }
     func testLargeText() { launch(text: "AccessibilityXXXL"); walk("large") }
 
     /// The code is what the server knows, and profiles without an account are told where they go.
