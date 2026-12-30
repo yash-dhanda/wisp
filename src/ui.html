@@ -1941,16 +1941,13 @@
   // No password stays in the page once it is used or the view is left.
   const acctForget = () => { for (const id of A_PASS) $(id).value = ''; };
   function acctView(v) {
-    const start = A.gate === 'start', s = A.s;
+    const s = A.s;
     if (A.view === v && !$('adlg').hidden) return acctWords();
     acctForget(); acctErr(''); $('a-done').hidden = true;
     A.view = v;
     for (const n of A_VIEWS) $('a-' + n + '-view').hidden = n !== v;
-    // Also when the server does not know this device any more: the account may have been deleted elsewhere.
-    $('a-which').hidden = !((start || s.out) && (v === 'make' || v === 'login'));
     if (v === 'make' || v === 'login') $('a-which-' + v).checked = true;
     $('a-warn').hidden = !(v === 'make' || v === 'login');
-    for (const b of document.querySelectorAll('form [data-a="close"]')) b.hidden = start;
     if (v === 'login' && s.user) $('a-user').value = s.user;
     if (v === 'code') { $('a-saved').checked = false; $('a-code-go').disabled = true; }
     acctWords();
@@ -1960,6 +1957,9 @@
   // The words that change while a view is up.
   function acctWords() {
     const s = A.s, v = A.view, start = A.gate === 'start';
+    // Also when the server does not know this device any more: the account may have been deleted elsewhere.
+    $('a-which').hidden = !((start || s.out) && (v === 'make' || v === 'login'));
+    for (const b of document.querySelectorAll('form [data-a="close"]')) b.hidden = start;
     $('a-title').textContent = start && v === 'make' ? (s.count ? 'Make an account to keep using wisp' : 'Welcome to wisp') : v === 'wait' && s.gate === 'pull' && !s.step[0] ? 'Logged in' : A_TITLES[v];
     let intro = '';
     if (start && (v === 'make' || v === 'login')) {

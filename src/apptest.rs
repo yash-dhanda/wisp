@@ -870,6 +870,10 @@ impl Lab {
             ensure(lab.app.names() == names && lab.app.live.contains_key("office-2"), "a profile went, or was closed")?;
             lab.click("$('o-acct').click(); $('a-relog').click()")?;
             lab.holds("A.view === 'login' && !$('a-which').hidden")?;
+            // The first screen takes over from an open dialog: there is nothing to cancel to.
+            lab.click("$('a-which-make').click(); window.was = A.s; acct({ ...was, gate: 'start' })")?;
+            lab.holds("A.view === 'make' && !$('adlg').querySelector('form:not([hidden]) [data-a=close]:not([hidden])')")?;
+            lab.click("acct(was); $('o-acct').click(); $('a-relog').click()")?;
             lab.click(&format!("$('a-which-make').click(); $('a-new-user').value='{user}'; $('a-new-pass').value=$('a-new-pass2').value='{password}'; $('a-make-go').click()"))?;
             lab.shows("[A.gate, A.view].join()", "code,code")?;
             lab.click("$('a-saved').click(); $('a-code-go').click()")?;
