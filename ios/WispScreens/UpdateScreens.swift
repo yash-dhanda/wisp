@@ -5,18 +5,22 @@ import XCTest
 final class UpdateScreens: XCTestCase {
     private var app: XCUIApplication!
     private var server: UpdateServer!
+    private var accounts: AccountServer!
 
     override func setUp() async throws {
         continueAfterFailure = true
         XCUIDevice.shared.orientation = .portrait
         server = try UpdateServer(UpdateServer.list(ios: "99.2.0"))
+        accounts = try AccountServer()
     }
 
     private func launch(text: String? = nil) {
         app = XCUIApplication()
         app.launchEnvironment["WISP_UPDATE_SITE"] = server.site.absoluteString
+        app.ownAccount(accounts.url)
         if let text { app.launchArguments = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategory\(text)"] }
         app.launch()
+        app.signUp()
     }
 
     private func picture(_ name: String) {
@@ -100,7 +104,7 @@ final class UpdateScreens: XCTestCase {
         check(app.buttons["Dismiss"], "Dismiss")
         app.buttons["Dismiss"].firstMatch.tap()
         XCTAssertTrue(words.waitForNonExistence(timeout: 3), "dismissed")
-        launch()
+        app.launch() // the same phone again, logged in already
         check(words, "back after a new start", target: false)
     }
 

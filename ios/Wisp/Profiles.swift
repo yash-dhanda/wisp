@@ -46,8 +46,11 @@ final class Profiles {
         return (try? fm.moveItem(at: dir(old), to: dir(new))) != nil
     }
 
+    /// Out of sight in one step, then file by file: wisp stopped half way never leaves half a profile.
     func delete(_ name: String) {
-        if let d = try? dir(name) { try? fm.removeItem(at: d) }
+        guard let d = try? dir(name) else { return }
+        let gone = root.appendingPathComponent(".gone-" + UUID().uuidString)
+        try? fm.removeItem(at: (try? fm.moveItem(at: d, to: gone)) == nil ? d : gone)
     }
 
     /// The profile's WebKit data store id: made once (random) and kept in its folder as 16 bytes, so a

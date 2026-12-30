@@ -6,6 +6,7 @@ import XCTest
 final class ScreensTests: XCTestCase {
     private var app: XCUIApplication!
     private var shares: ShareServer!
+    private var accounts: AccountServer!
 
     override func setUp() async throws {
         continueAfterFailure = true
@@ -13,8 +14,11 @@ final class ScreensTests: XCTestCase {
         shares = try ShareServer() // share links are made and opened here, never on the real server
         app.launchEnvironment["WISP_SHARE_API"] = "http://127.0.0.1:\(shares.port)/api/share"
         app.launchEnvironment["WISP_UPDATE_SITE"] = "http://127.0.0.1:\(shares.port)" // answers 404: no notice
+        accounts = try AccountServer()
+        app.ownAccount(accounts.url)
         XCUIDevice.shared.orientation = .portrait
         app.launch()
+        app.signUp()
     }
 
     override func tearDown() async throws { XCUIDevice.shared.orientation = .portrait }

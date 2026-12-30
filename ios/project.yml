@@ -46,7 +46,10 @@ targets:
   WispTests:
     type: bundle.unit-test
     platform: iOS
-    sources: [WispTests]
+    sources:
+      - path: WispTests
+      - path: ../site/worker/account-vectors.json
+        buildPhase: resources
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES
@@ -58,7 +61,7 @@ targets:
   WispScreens:
     type: bundle.ui-testing
     platform: iOS
-    sources: [WispScreens, WispTests/PageServer.swift, WispTests/ShareServer.swift, WispTests/UpdateServer.swift]
+    sources: [WispScreens, WispTests/PageServer.swift, WispTests/ShareServer.swift, WispTests/UpdateServer.swift, WispTests/LocalNet.swift, WispTests/AccountServer.swift]
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES

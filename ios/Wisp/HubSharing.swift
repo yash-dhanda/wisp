@@ -28,6 +28,18 @@ extension Hub {
             p.lastURL = lastURL
         }
         guard choice.logins else { return p }
+        if profiles.flag(name, Profiles.waiting) { // never opened here: its logins are in its record alone
+            guard let file = profiles.record(name), let record = await account?.open(file) else {
+                throw ShareProblem("Its logins are locked with the key of an account that is not logged in here.")
+            }
+            p.cookies = record.profile.cookies
+            var room = storageMax
+            for (origin, items) in record.profile.storage {
+                let size = items.reduce(0) { $0 + $1.key.count + $1.value.count }
+                if size <= room { p.storage[origin] = items; room -= size }
+            }
+            return p
+        }
 
         let store = try dataStore(for: name)
         let now = Int64(Date().timeIntervalSince1970)
@@ -59,6 +71,7 @@ extension Hub {
     /// Make a profile from one that was shared, with its logins in place and nothing loaded. Returns its name.
     /// The lock is on before the proxy is saved: if that fails, the profile loads nothing instead of going direct.
     func adopt(_ got: SharedProfile) async throws -> String {
+        guard mayOpen else { throw AccountTrouble("log in to wisp first.") }
         var name = got.name
         var n = 2
         while profiles.exists(name) {
@@ -85,11 +98,12 @@ extension Hub {
             _ = try await inEmptyPage(of: origin, store: store, proxied: got.locked,
                                       "for (const [k, v] of Object.entries(items)) { try { localStorage.setItem(k, v) } catch (e) {} }", ["items": items])
         }
+        account?.touch(name) // all of it is here now
         return name
     }
 
     /// Run `js` as `origin` would, in an empty page of our own: nothing is asked of the site.
-    private func inEmptyPage(of origin: String, store: WKWebsiteDataStore, proxied: Bool, _ js: String, _ arguments: [String: Any] = [:]) async throws -> Any? {
+    func inEmptyPage(of origin: String, store: WKWebsiteDataStore, proxied: Bool, _ js: String, _ arguments: [String: Any] = [:]) async throws -> Any? {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = store
         if proxied && !turnOffDirectUDP(config.preferences) { return nil }

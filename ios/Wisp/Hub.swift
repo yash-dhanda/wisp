@@ -49,6 +49,8 @@ final class Hub: NSObject, ObservableObject {
         var watch: [NSKeyValueObservation] = []
         var history: [Page] = []
         var seen: String?   // the address last put in history
+        var filling = false // its logins from the account are on their way into its store: nothing may load yet
+        var wanted: URL?    // the address asked for meanwhile
         init(view: WKWebView, used: Int) { self.view = view; self.used = used }
     }
 
@@ -62,6 +64,13 @@ final class Hub: NSObject, ObservableObject {
     var takeShareLink: ((_ text: String, _ from: String?) -> Bool)?
     /// Whether a newer wisp is out. Asks nothing until WispApp starts it.
     private(set) lazy var updates = UpdateCheck(profiles: profiles)
+    /// The account these profiles belong to. The app sets it; from then on no page opens unless someone is logged in.
+    weak var account: AccountKeeper? { didSet { asksAccount = true } }
+    private(set) var asksAccount = false
+    /// Logins from the account being put into a store, by the store's id.
+    var settling: [UUID: Task<Void, Error>] = [:]
+    /// While the account's screens are up nobody looks at `state`.
+    var hushed = false { didSet { if oldValue && !hushed { publish() } } }
     @Published private(set) var state = HubState()
 
     private(set) var live: [String: Live] = [:]
@@ -168,8 +177,15 @@ final class Hub: NSObject, ObservableObject {
         publish()
     }
 
+    /// Awake again, behind the page on screen.
+    func openBehind(_ name: String) {
+        try? wake(name)
+        publish()
+    }
+
     private func wake(_ name: String) throws {
         if live[name] != nil { return }
+        guard mayOpen else { throw AccountTrouble("log in to wisp first.") }
         try profiles.create(name)
         let way = try way(of: name) // throws for a proxied profile whose settings are lost: nothing loads
         let proxy = way.proxy
@@ -210,14 +226,18 @@ final class Hub: NSObject, ObservableObject {
         ]
         live[name] = l
         owner[ObjectIdentifier(view)] = name
+        account?.touch(name)
         ads.watch(view, adsOn: profiles.adsOn(name), url: profiles.lastUrl(name))
         let url = URL(string: profiles.lastUrl(name) ?? home) ?? URL(string: home)!
-        guard let cookies = waiting.removeValue(forKey: name) else {
-            view.load(URLRequest(url: url))
-            return
-        }
-        put(cookies, into: store, of: name) { [weak self] in
-            if self?.live[name] === l { view.load(URLRequest(url: url)) }
+        fill(name, l) { [weak self] in
+            guard let self else { return }
+            guard let cookies = self.waiting.removeValue(forKey: name) else {
+                view.load(URLRequest(url: l.wanted ?? url))
+                return
+            }
+            self.put(cookies, into: store, of: name) { [weak self] in
+                if self?.live[name] === l { view.load(URLRequest(url: l.wanted ?? url)) }
+            }
         }
     }
 
@@ -256,13 +276,21 @@ final class Hub: NSObject, ObservableObject {
         if active == name { active = nil }
         saveData()
         saveAwake()
+        account?.slept(name)
     }
 
     func sleepAll() {
         for n in live.keys where n != active && !pinned.contains(n) { sleep(n) }
     }
 
+    /// The user deletes it: the account hears of it too.
     func delete(_ name: String) {
+        account?.deleting(name)
+        remove(name)
+    }
+
+    /// It goes from this phone only.
+    func remove(_ name: String) {
         guard profiles.exists(name) else { return }
         let id = profiles.existingStoreID(name)
         drop(name)
@@ -318,6 +346,7 @@ final class Hub: NSObject, ObservableObject {
         for (k, r) in downloads where r.profile == old { downloads[k]?.profile = new }
         proxied.removeValue(forKey: old)
         renameData(old, new)
+        account?.renamed(old, new)
         relabel(new)
         if wasActive { open(new) } else if wasAwake { try? wake(new); publish() } else { publish() }
         return true
@@ -325,12 +354,14 @@ final class Hub: NSObject, ObservableObject {
 
     func setPinned(_ name: String, _ on: Bool) {
         profiles.setFlag(name, Profiles.pinned, on)
+        account?.touch(name)
         if on { pinned.insert(name) } else { pinned.remove(name); evict() }
         publish()
     }
 
     func setLite(_ name: String, _ on: Bool) {
         profiles.setFlag(name, Profiles.lite, on)
+        account?.touch(name)
         if on { lite.insert(name) } else { lite.remove(name) }
         if let view = live[name]?.view, let liteList {
             if on { view.configuration.userContentController.add(liteList) } else { view.configuration.userContentController.remove(liteList) }
@@ -345,14 +376,18 @@ final class Hub: NSObject, ObservableObject {
     func toggleBookmark() {
         guard let view = current(), let url = address(view) else { return }
         if bookmarks.contains(where: { $0.url == url }) { return removeBookmark(url) }
-        bookmarks.insert(Page(url: url, title: view.title ?? ""), at: 0)
-        profiles.saveBookmarks(bookmarks)
-        publish()
+        setBookmarks([Page(url: url, title: view.title ?? "")] + bookmarks)
+        account?.touchBookmarks()
     }
 
     func removeBookmark(_ url: String) {
-        bookmarks.removeAll { $0.url == url }
-        profiles.saveBookmarks(bookmarks)
+        setBookmarks(bookmarks.filter { $0.url != url })
+        account?.touchBookmarks()
+    }
+
+    func setBookmarks(_ pages: [Page]) {
+        bookmarks = pages
+        profiles.saveBookmarks(pages)
         publish()
     }
 
@@ -368,6 +403,7 @@ final class Hub: NSObject, ObservableObject {
         guard pages != l.history else { return }
         l.history = pages
         profiles.saveHistory(name, pages)
+        account?.touch(name)
         publish()
     }
 
@@ -409,6 +445,7 @@ final class Hub: NSObject, ObservableObject {
     func noticeNew(_ name: String) {
         if profiles.flag(name, Profiles.pinned) { pinned.insert(name) }
         if profiles.flag(name, Profiles.lite) { lite.insert(name) }
+        account?.touch(name)
         relabel(name)
         publish()
     }
@@ -426,7 +463,9 @@ final class Hub: NSObject, ObservableObject {
         guard !list.isEmpty else {
             return "wisp found no cookies in that. It reads the JSON a cookie extension exports, a cookies.txt file, or name=value pairs with the site filled in."
         }
-        if let view = live[name]?.view {
+        account?.touch(name)
+        if let l = live[name], !l.filling {
+            let view = l.view
             put(list, into: view.configuration.websiteDataStore, of: name) { view.reload() }
             return nil
         }
@@ -470,6 +509,7 @@ final class Hub: NSObject, ObservableObject {
             publish()
             return error.localizedDescription
         }
+        account?.touch(name)
         relabel(name)
         rewire(name)
         publish()
@@ -580,6 +620,7 @@ final class Hub: NSObject, ObservableObject {
     func go(_ input: String) {
         if !parseLinks(input).isEmpty, takeShareLink?(input, active) == true { return }
         guard let s = addressOf(input), let url = URL(string: s) else { return }
+        if let a = active, let l = live[a], l.filling { l.wanted = url; return }
         if let a = active { live[a]?.seen = nil } // asked for by hand: list it, even straight after forgetting it
         current()?.load(URLRequest(url: url))
     }
@@ -660,7 +701,7 @@ final class Hub: NSObject, ObservableObject {
 
     /// Wake the profiles that were awake last time, one at a time. Once per launch.
     func restore() {
-        guard !restored else { return }
+        guard !restored, mayOpen else { return }
         restored = true
         let order = Pool.wakeOrder(profiles.lastAwake(), pinned: pinned.sorted())
         restoring = true
@@ -707,7 +748,7 @@ final class Hub: NSObject, ObservableObject {
 
     private func changed(_ view: WKWebView) {
         if let name = owner[ObjectIdentifier(view)] {
-            if let u = view.url?.absoluteString { profiles.setLastUrl(name, u) }
+            if let u = view.url?.absoluteString, u != profiles.lastUrl(name) { profiles.setLastUrl(name, u); account?.touch(name) }
             if !view.isLoading, let url = address(view), live[name]?.seen != url {
                 live[name]?.seen = url
                 setHistory(name) { visit($0, url, view.title ?? "") }
@@ -719,6 +760,7 @@ final class Hub: NSObject, ObservableObject {
     func dismissMessage() { message = nil; publish() }
 
     func publish() {
+        if hushed { return }
         let (adsBlocked, adsStopped) = adsNow(active)
         state = HubState(
             all: profiles.names(),
@@ -727,7 +769,7 @@ final class Hub: NSObject, ObservableObject {
             active: active,
             previous: previous,
             sites: live.compactMapValues { $0.view.url?.absoluteString },
-            loading: Set(live.filter { $0.value.view.isLoading }.keys),
+            loading: Set(live.filter { $0.value.view.isLoading || $0.value.filling }.keys),
             pinned: pinned,
             lite: lite,
             message: message,
