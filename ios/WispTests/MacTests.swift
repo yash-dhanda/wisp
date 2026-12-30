@@ -1,3 +1,4 @@
+import WebKit
 import XCTest
 @testable import Wisp
 
@@ -23,11 +24,22 @@ final class MacTests: XCTestCase {
         XCTAssertTrue(last.hasSuffix("/in?last"), last)
         let base = last.replacingOccurrences(of: "/in?last", with: "")
         try await open("work", "last", p)
+        // Signed in to on the Mac with a cookie that has no end date: it came, and still has none. Then one of this phone's.
+        try await carried("mac", "work", p)
+        p.hub.go(base + "/stay?phone")
+        try await loaded("work", "phone", p)
         p.hub.go(base + "/in?moved")
         try await loaded("work", "moved", p)
         try await open("far", "far", p)
+        try await carried("macfar", "far", p)
+        let far = try XCTUnwrap(p.hub.profiles.lastUrl("far")).replacingOccurrences(of: "/in?far", with: "")
+        p.hub.go(far + "/stay?phonefar")
+        try await loaded("far", "phonefar", p)
+        p.hub.go(far + "/in?far")
+        try await loaded("far", "far", p)
         try p.make("from-phone", url: base + "/in?phone")
         try await open("from-phone", "phone", p)
+        p.hub.closeAll() // what goes back to the Mac is what sleeping profiles have
 
         try await until("the Mac to take over", 90) { await p.keeper.sync(.look); return p.keeper.phase == .moved }
         XCTAssertEqual(p.names, [])
@@ -37,6 +49,12 @@ final class MacTests: XCTestCase {
     private func open(_ name: String, _ query: String, _ p: Phone) async throws {
         p.hub.open(name)
         try await loaded(name, query, p)
+    }
+
+    private func carried(_ cookie: String, _ name: String, _ p: Phone) async throws {
+        let store = try await p.hub.cookieStore(for: name)
+        let found = await store.httpCookieStore.allCookies().first { $0.name == cookie }
+        XCTAssertNil(try XCTUnwrap(found, "\(cookie) did not come").expiresDate, cookie)
     }
 
     private func loaded(_ name: String, _ query: String, _ p: Phone) async throws {

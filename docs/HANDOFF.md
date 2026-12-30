@@ -102,16 +102,20 @@ login, logout and with a button. Design and protocol: `docs/superpowers/specs/20
 | Windows | `next` (the same code as the Mac) | Built, run and tried by hand on the Windows PC (below). |
 | Linux | `next` (the same code) | Asks for an account too. Neither built nor run there. |
 | Android | `next` | Built on the Windows PC, merged 2026-12-31. Not run on a real phone by us yet. |
-| iPhone, cookies without an end date | `ios/session-cookies`, being worked on in `~/wisp-work/accounts` on the Mac | See below. |
+| iPhone, sign-ins kept when a profile sleeps | `next` | Fixed and merged 2026-12-31 (below). |
 
 Checked on the merged code (2026-12-31): Mac: 208 unit tests (1 ignored), 38 app tests, self-test. iPhone: 301 unit tests, 35 skipped,
 2 failing (the cookie ones below); account server tests 3 of 3; proxy leak tests 29, 2 skipped, none failing; `ios/mactest.sh` passed
 (account made on the Mac, used on the iPhone, and back); `ios/screens.sh` on the five iPhones 56 passed, 18 skipped, and
 `testEveryScreenFits` on the 17 Pro Max ran out of time with everything running at once, then passed alone.
 
-**iPhone, open:** a cookie with no end date is lost when nothing holds the profile's data store any more, for one when the
-profile sleeps, so some sites ask to sign in again. It was so before accounts. The stores are held weakly on purpose: that is
-how `Hub` knows that an old proxy connection is gone. A fix must keep that.
+**Sign-ins and sleeping profiles (fixed on the iPhone, 2026-12-31):** cookies with no end date are now saved, sealed, in the
+profile's folder and put back before anything loads (`SessionCookies.swift`); a cookie with an end date was lost too when the
+profile slept right after getting it, so a store is now held 1 s after its page closes. Checked on the merged code: 338 unit
+tests (36 skipped, none failing), `ios/mactest.sh` 5 of 5, `ios/accounttest.sh` 3 of 3, proxy leak tests 29 (2 skipped, none
+failing), `ios/screens.sh` on the five iPhones 80 run, 18 skipped, none failing.
+
+**Mac, open:** the same kind of loss: Cmd+Q shortly after signing in loses the sign-in. Being fixed on `mac/finish`.
 
 **On the Windows PC (2026-12-31):** Android: 155 unit tests (10 skipped), 31 of 31 device tests on Android 14 and on Android 16,
 and `MeetTest` passed (one account made in the Windows app, taken over by an Android 16 emulator and back, proxied profile
@@ -128,8 +132,8 @@ Open on Android, not from accounts: while a profile has a proxy, a profile whose
 
 Next, in this order:
 
-1. Review and merge `ios/session-cookies`.
-2. Mac: send before quitting from the Dock, and use the app by hand (branch `mac/finish`).
+1. Review and merge `mac/finish` (sign-ins at Cmd+Q, sending before quitting from the Dock).
+2. Security review and break-it tests of accounts, and the deploy steps written down (branch `accounts/review`).
 3. Ask Yash before deploying the Worker, and again before each release. Before an iPhone release: the website's card and answer, above.
 4. After the Worker is deployed, put the accounts build on Yash's iPhone.
 

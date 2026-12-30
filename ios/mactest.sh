@@ -20,7 +20,7 @@ set -m # a group each, so that all of it can be stopped
 ../site/worker/dev.sh "$port" "$data/server" >"$data/server.txt" 2>&1 &
 server=$!
 set +m
-trap 'kill -- -$server 2>/dev/null; kill $mac 2>/dev/null; rm -rf "$data"' EXIT
+trap 'kill -- -$server 2>/dev/null || true; kill $mac 2>/dev/null || true; rm -rf "$data"' EXIT # wisp has ended by then
 wait_for() { # <what> <command>
     n=0
     until eval "$2"; do

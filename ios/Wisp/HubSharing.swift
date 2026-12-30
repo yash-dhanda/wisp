@@ -41,7 +41,7 @@ extension Hub {
             return p
         }
 
-        let store = try dataStore(for: name)
+        let store = try await cookieStore(for: name)
         let now = Int64(Date().timeIntervalSince1970)
         p.cookies = Array(await store.httpCookieStore.allCookies().map(webCookie)
             .filter { validCookie($0) && ($0.expires == 0 || $0.expires > now) }.prefix(cookiesMax))
@@ -92,8 +92,9 @@ extension Hub {
             throw error
         }
         noticeNew(name)
-        let store = try dataStore(for: name)
+        let store = try await cookieStore(for: name)
         for cookie in got.cookies.compactMap(httpCookie) { await store.httpCookieStore.setCookie(cookie) }
+        await sessionCookies.keep(store)
         for (origin, items) in got.storage {
             _ = try await inEmptyPage(of: origin, store: store, proxied: got.locked,
                                       "for (const [k, v] of Object.entries(items)) { try { localStorage.setItem(k, v) } catch (e) {} }", ["items": items])
