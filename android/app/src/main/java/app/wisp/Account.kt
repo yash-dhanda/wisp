@@ -157,7 +157,10 @@ class Account(private val app: Application, private val context: Context, privat
     fun logOut(force: Boolean = false) = job("Saving your profiles...") {
         if (!force) {
             // When the server cannot be reached, only what changed since the last sync is in question.
-            val left = runCatching { round() }.getOrElse { e -> onMain { profiles.names().filter { !clean(it) || hub.isAwake(it) || text(it, "version") == null } }.ifEmpty { if (profiles.names().isEmpty()) throw e else emptyList() } }
+            val left = runCatching { round() }.getOrElse { e ->
+                val dirty = onMain { profiles.names().filter { !clean(it) || hub.isAwake(it) || text(it, "version") == null } }
+                (dirty + listOfNotNull(BOOKMARKS.takeIf { sharedUnsaved() })).ifEmpty { if (profiles.names().isEmpty()) throw e else emptyList() }
+            }
             if (left.isNotEmpty()) { show { it.copy(unsaved = left) }; return@job }
         }
         if (session == null) return@job // another device took over during that sync
@@ -308,7 +311,9 @@ class Account(private val app: Application, private val context: Context, privat
     /** One sync. Returns the profiles that could not be sent. Worker thread. */
     private fun round(): List<String> {
         if (session == null) return emptyList()
-        val s = request("GET", "/state").json
+        val got = request("GET", "/state")
+        if (got.status != 200) throw IOException(NONSENSE)
+        val s = got.json
         val other = (s["other"] as? Map<*, *>)?.get("device") as? String ?: "another device"
         val left = when (s["state"]) {
             "replaced" -> { replaced(other, emptyList()); return emptyList() }
@@ -325,6 +330,7 @@ class Account(private val app: Application, private val context: Context, privat
 
     /** Another device took over, and the server said so: send what it never had, then take the sent profiles off this phone. */
     private fun replaced(other: String, tooBig: List<String>) {
+        val keepShared = sharedUnsaved() // read now: opening the record needs the key
         val big = tooBig + runCatching { push(onlyNew = true) }.getOrDefault(emptyList())
         // The ones that stay need their logins before the key is gone.
         for (name in onMain { profiles.names().filter { pending(it) && (text(it, "version") == null || file(it, "unsent").exists() || it in big) } }) {
@@ -333,7 +339,7 @@ class Account(private val app: Application, private val context: Context, privat
         onMain {
             // What the server never got stays, and joins the account at the next login.
             val sent = profiles.names().filter { text(it, "version") != null && !file(it, "unsent").exists() && it !in big }
-            hub.forgetAccountProfiles(sent)
+            hub.forgetAccountProfiles(sent, keepShared)
             // Should one of them still wait, its key stays until a login has put it in place.
             val key = prefs.getString("data", null).takeIf { profiles.names().any(::pending) }
             clearState()
@@ -440,7 +446,7 @@ class Account(private val app: Application, private val context: Context, privat
             if (ready || !onMain { profiles.exists(name) }) continue
             if (!send(name)) left.add(name)
         }
-        if (!onlyNew) pushShared()
+        if (!onlyNew && !runCatching { pushShared() }.getOrDefault(false)) left.add(BOOKMARKS)
         return left
     }
 
@@ -486,17 +492,24 @@ class Account(private val app: Application, private val context: Context, privat
 
     private fun unsent(name: String) { if (profiles.exists(name)) { touched(name); file(name, "unsent").createNewFile() } }
 
-    private fun pushShared() {
+    /** Bookmarks, home page or search differ from what the server was last given. */
+    private fun sharedUnsaved(): Boolean {
+        val base = sharedText()
+        return AccountRecord.hash(onMain { hub.sharedContent(base) }) != sharedFile("hash").takeIf { it.isFile }?.readText()
+    }
+
+    private fun pushShared(): Boolean {
         val base = sharedText()
         val plain = onMain { hub.sharedContent(base) }
         val hash = AccountRecord.hash(plain)
-        if (sharedFile("hash").takeIf { it.isFile }?.readText() == hash) return
+        if (sharedFile("hash").takeIf { it.isFile }?.readText() == hash) return true
         val before = sharedFile("version").takeIf { it.isFile }?.readText()?.toLongOrNull() ?: 0
         val sealed = AccountCrypto.sealRecord(data!!, AccountRecord.SHARED_ID, before + 1, plain.toByteArray())
         sharedFile("sent").writeText(hash)
         try { saved(request("PUT", "/records/${AccountRecord.SHARED_ID}", sealed, before + 1), before + 1) }
-        catch (e: Refused) { if (e.status == 409) return else throw e }
+        catch (e: Refused) { if (e.status == 409) return false else throw e }
         sharedFile("version").writeText("${before + 1}"); sharedFile("record").writeBytes(sealed); sharedFile("hash").writeText(hash)
+        return true
     }
 
     private class Logins(val cookies: List<WebCookie>, val storage: Map<String, Map<String, String>>)
@@ -514,9 +527,9 @@ class Account(private val app: Application, private val context: Context, privat
         val cookies = ProfileData.cookies(app, s.cm, visited + old?.cookies.orEmpty().map { cookieUrl(it) }, System.currentTimeMillis() / 1000)
         // WebView does not say which sites have saved something (getOrigins leaves localStorage out): ask those in the history and those with a cookie.
         val cookied = cookies.mapNotNull { originOf("https://${it.domain}/") }
-        val origins = await<List<String>> { done -> s.profile.webStorage.getOrigins { map -> done((visited.mapNotNull(::originOf) + map.orEmpty().keys.mapNotNull { originOf(it.toString()) } + cookied).distinct().take(200)) } }
+        val origins = await<List<String>> { done -> s.profile.webStorage.getOrigins { map -> done(AccountRecord.origins(old?.storage?.keys.orEmpty(), cookied, visited.mapNotNull(::originOf) + map.orEmpty().keys.mapNotNull { originOf(it.toString()) })) } }
         val storage = await<Map<String, Map<String, String>>> { done ->
-            ProfileData.readStorage(context, s.engine, origins) { all, silent -> done(all + old?.storage.orEmpty().filterKeys { it in silent }) }
+            ProfileData.readStorage(context, s.engine, origins) { all, silent -> done(AccountRecord.storage(old?.storage.orEmpty(), all, origins, silent)) }
         }
         return Logins(cookies, storage)
     }
@@ -582,6 +595,7 @@ class Account(private val app: Application, private val context: Context, privat
     private fun <T> onMain(work: () -> T): T = if (Looper.myLooper() == Looper.getMainLooper()) work() else await { done -> done(work()) }
 
     private companion object {
+        const val BOOKMARKS = "the bookmarks" // no profile can have a space in its name
         const val NONSENSE = "The server's answer made no sense."
         const val TICK_MS = 30_000L
         const val SYNC_MS = 180_000L

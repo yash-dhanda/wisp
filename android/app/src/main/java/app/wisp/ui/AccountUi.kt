@@ -110,7 +110,7 @@ fun AccountScreen(hub: Hub, a: AccountState, profiles: Int, onCopy: (String) -> 
                 }
                 a.unsaved.isNotEmpty() -> {
                     Title("Not saved yet")
-                    Danger("These profiles have changes that are not saved: ${a.unsaved.joinToString()}. Logging out removes them from this phone.")
+                    Danger("Changes are not saved for: ${a.unsaved.joinToString()}. Logging out removes them from this phone.")
                     Button(onClick = { account.logOut() }, modifier = Modifier.fillMaxWidth()) { Text("Try again") }
                     OutlinedButton(onClick = { account.logOut(force = true) }, modifier = Modifier.fillMaxWidth()) { Text("Log out anyway") }
                     TextButton(onClick = { account.keepProfiles() }) { Text("Cancel") }

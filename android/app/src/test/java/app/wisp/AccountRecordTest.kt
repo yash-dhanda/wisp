@@ -1,6 +1,7 @@
 package app.wisp
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
@@ -11,6 +12,22 @@ class AccountRecordTest {
     private val sid = WebCookie("sid", "1", "example.com", true)
     private val mine = SharedProfile("work", cookies = listOf(sid))
     private fun read(t: String) = Json.read(t) as Map<*, *>
+
+    @Test fun aSiteTooFarDownTheListKeepsWhatItSaved() {
+        val history = (1..250).map { "https://h$it.example" }
+        val old = mapOf("https://kept.example" to mapOf("token" to "1"), "https://h250.example" to mapOf("token" to "2"))
+        val asked = AccountRecord.origins(old.keys, listOf("https://cookie.example"), history)
+        assertEquals(AccountRecord.MAX_ORIGINS, asked.size)
+        // What the account already has comes first, then what has a cookie.
+        assertTrue(asked.containsAll(old.keys + "https://cookie.example"))
+        val some = AccountRecord.origins(emptyList(), emptyList(), history)
+        assertEquals(old, AccountRecord.storage(old, emptyMap(), some - "https://h250.example", emptyList()))
+    }
+
+    @Test fun aSiteThatAnsweredWithNothingIsEmptiedAndASilentOneIsNot() {
+        val old = mapOf("a" to mapOf("k" to "1"), "b" to mapOf("k" to "2"))
+        assertEquals(mapOf("b" to mapOf("k" to "2")), AccountRecord.storage(old, emptyMap(), listOf("a", "b"), listOf("b")))
+    }
 
     @Test fun keysAndFlagsAndroidDoesNotKnowAreKept() {
         val base = """{"wisp":"1","name":"old","from":"ios","ios_tabs":["a"],"flags":"shiny lite","history":[]}"""

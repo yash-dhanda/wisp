@@ -240,6 +240,10 @@ class AccountTest {
         /** Answered with status 200 in the server's place, to the list of records or to a save. */
         @Volatile var list: String? = null
         @Volatile var save: String? = null
+        /** The answer to "who is active", as status and body; the shared record turned down; the server gone. */
+        @Volatile var state: Pair<Int, String>? = null
+        @Volatile var noShared = false
+        @Volatile var down = false
         private val socket = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
         val api = "http://127.0.0.1:${socket.localPort}/api/account"
 
@@ -261,6 +265,9 @@ class AccountTest {
                 c.getOutputStream().write("HTTP/1.1 $status x\r\nContent-Length: ${bytes.size}\r\n${more}Connection: close\r\n\r\n".toByteArray() + bytes)
                 c.getOutputStream().flush()
             }
+            if (down) return answer(503, null, """{"error":"Down."}""".toByteArray())
+            state?.takeIf { method == "GET" && path.endsWith("/state") }?.let { return answer(it.first, null, it.second.toByteArray()) }
+            if (noShared && method == "PUT" && path.endsWith(AccountRecord.SHARED_ID)) return answer(409, null, """{"error":"Another version was saved first.","version":0}""".toByteArray())
             list?.takeIf { method == "GET" && path.endsWith("/records") }?.let { return answer(200, null, it.toByteArray()) }
             save?.takeIf { method == "PUT" }?.let { return answer(200, null, it.toByteArray()) }
             if (on && method == "PUT") return answer(409, null, """{"error":"Another version was saved first.","version":0}""".toByteArray())
@@ -425,6 +432,70 @@ class AccountTest {
     @Test fun aWebPageInPlaceOfTheListChangesNothing() = garbled("<html><body>Log in to this network</body></html>")
 
     @Test fun aCutOffListChangesNothing() = garbled("{\"records\":[{\"id\":\"00")
+
+    @Test fun onlyAPlain200SaysTheProfilesMoved() {
+        ready()
+        Clash().use { clash ->
+            main { hub.account.required = false; hub.account.api = clash.api; hub.profiles.create("work") }
+            signIn("work", "kept")
+            makeAccount(someone("p"))
+            clash.state = 203 to """{"state":"replaced"}"""
+            assertTrue("the sync says it failed", asked("a sync") { done -> hub.account.sync(done) } != null)
+            assertTrue(hub.account.state.active)
+            assertEquals(listOf("work"), hub.profiles.names())
+            clash.state = null
+            cleanUp()
+        }
+    }
+
+    @Test fun bookmarksThatCouldNotBeSavedAreNotThrownAway() {
+        ready()
+        Clash().use { clash ->
+            val page = "https://bookmarked.example/"
+            fun marked() = main { hub.profiles.bookmarks().map { it.url } }
+            main { hub.account.required = false; hub.account.api = clash.api; hub.profiles.create("work") }
+            signIn("work", "kept")
+            val user = someone("b")
+            makeAccount(user)
+            main { hub.applyShared(AccountRecord.Shared(listOf(Bookmark(page, "kept")), null, null), merge = true) }
+
+            fun loggingOutAsks() {
+                main { hub.account.logOut() }
+                waitFor("the answer to log out") { hub.account.state.busy == null && (hub.account.state.unsaved.isNotEmpty() || !hub.account.state.active) }
+                assertEquals(listOf("the bookmarks"), hub.account.state.unsaved)
+                assertEquals(listOf(page), marked())
+                main { hub.account.keepProfiles() }
+            }
+            clash.noShared = true
+            loggingOutAsks()
+            clash.noShared = false
+            clash.down = true
+            loggingOutAsks()
+            clash.down = false
+
+            // Another device takes over while they still cannot be saved.
+            clash.noShared = true
+            val other = Device(user)
+            other.logIn()
+            main { hub.account.sync() }
+            waitFor("to hear of the takeover") { !hub.account.state.active }
+            assertEquals(listOf(page), marked())
+
+            // They join the account at the next login.
+            clash.noShared = false
+            other.call("POST", "/release")
+            loggedIn { hub.account.logIn(user, password) }
+            sync()
+            loggedOut()
+            assertTrue(marked().isEmpty())
+            other.logIn()
+            assertTrue(other.read(AccountRecord.SHARED_ID)["bookmarks"].toString().contains(page))
+            other.call("POST", "/release")
+            loggedIn { hub.account.logIn(user, password) }
+            main { hub.removeBookmark(page) }
+            cleanUp()
+        }
+    }
 
     @Test fun profilesFollowTheAccountBetweenTwoDevices() {
         assumeTrue("no local account server", runCatching { Http.send(Route.Direct, "GET", "$server/state").use { it.status } }.isSuccess)

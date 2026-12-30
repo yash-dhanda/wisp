@@ -71,5 +71,14 @@ object AccountRecord {
         return Shared(pages, m["home"] as? String, m["search"] as? String)
     }
 
+    /** The sites to ask for their storage. */
+    fun origins(record: Collection<String>, cookied: List<String>, other: List<String>): List<String> = (record + cookied + other).distinct().take(MAX_ORIGINS)
+
+    /** What goes in the record: what was read, and what the record already had where it could not be read. */
+    fun storage(old: Map<String, Map<String, String>>, read: Map<String, Map<String, String>>, asked: Collection<String>, silent: Collection<String>): Map<String, Map<String, String>> =
+        read + old.filterKeys { it in silent || it !in asked }
+
+    const val MAX_ORIGINS = 200
+
     fun hash(text: String): String = MessageDigest.getInstance("SHA-256").digest(text.toByteArray()).joinToString("") { "%02x".format(it) }
 }

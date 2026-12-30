@@ -577,10 +577,11 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
     }
 
     /** Take profiles off this phone because they are with the account: the server is not told to delete them. */
-    internal fun forgetAccountProfiles(names: List<String>) {
+    internal fun forgetAccountProfiles(names: List<String>, keepShared: Boolean = false) {
         for (n in names) delete(n, forAccount = true)
         if (profiles.names().isEmpty()) {
-            bookmarks.clear(); profiles.saveBookmarks(bookmarks); profiles.setHome(null); setGoogle(false)
+            // What the server never got of these stays, and joins the account at the next login.
+            if (!keepShared) { bookmarks.clear(); profiles.saveBookmarks(bookmarks); profiles.setHome(null); setGoogle(false) }
             pending = null
         }
         publish()
