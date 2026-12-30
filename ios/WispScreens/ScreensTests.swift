@@ -102,8 +102,12 @@ final class ScreensTests: XCTestCase {
         picture("1-browser")
 
         menu.tap()
-        let add = app.buttons["Add Bookmark"]
-        if add.waitForExistence(timeout: 5) { picture("2-menu"); add.tap() } else { picture("2-menu"); app.buttons["Remove Bookmark"].tap(); menu.tap(); app.buttons["Add Bookmark"].tap() }
+        check(button(containing: "Block Ads"), "menu: the ad switch")
+        for item in ["Reload", "Settings…", "Put to sleep"] { check(app.buttons[item], "menu, without scrolling: \(item)") }
+        picture("2-menu")
+        let add = app.buttons["Bookmark"], marked = app.buttons["Bookmarked"]
+        if marked.exists { marked.tap(); menu.tap(); _ = add.waitForExistence(timeout: 5) } // from an earlier run
+        add.tap()
 
         address.tap()
         check(app.textFields["addressField"], "typing: the address field")
@@ -134,14 +138,14 @@ final class ScreensTests: XCTestCase {
         app.buttons["Done"].tap()
 
         menu.tap()
-        app.buttons["Proxy for this profile…"].tap()
+        app.buttons["Proxy…"].tap()
         check(app.navigationBars.buttons["Cancel"], "proxy: Cancel")
         check(app.navigationBars.buttons["Save"], "proxy: Save")
         picture("7-proxy")
         app.navigationBars.buttons["Cancel"].firstMatch.tap()
 
         menu.tap()
-        app.buttons["Import Cookies…"].tap()
+        app.buttons["Cookies…"].tap()
         let box = app.textViews["cookieText"]
         check(box, "cookies: the box")
         check(app.buttons["Choose a File…"], "cookies: the file button")
@@ -218,13 +222,18 @@ final class ScreensTests: XCTestCase {
         XCTAssertTrue(added.firstMatch.waitForExistence(timeout: 10), "the shared profile was not added")
 
         // several at once
+        for _ in 0..<2 { app.scrollViews.firstMatch.swipeDown() } // from the first card on
         app.buttons["Select"].tap()
-        // two cards that are wholly in view: the list may be scrolled part way
-        let cards = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "card-")).allElementsBoundByIndex
-        let shown = cards.filter { $0.isHittable }.prefix(2)
-        XCTAssertEqual(shown.count, 2, "two profile cards")
-        let names = shown.map { String($0.identifier.dropFirst(5)) }
-        shown.forEach { $0.tap() }
+        // two cards that are wholly in view, by name: by place, a tap can land on another one when the list moves
+        sleep(1)
+        let top = find.frame.maxY, bottom = app.frame.maxY - 150
+        let names = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "card-")).allElementsBoundByIndex
+            .filter { $0.frame.minY >= top && $0.frame.maxY <= bottom }.prefix(2).map { String($0.identifier.dropFirst(5)) }
+        XCTAssertEqual(names.count, 2, "two profile cards")
+        for name in names {
+            app.buttons["card-\(name)"].tap()
+            XCTAssertTrue(app.buttons["card-\(name)"].isSelected, "choosing: \(name) is not ticked")
+        }
         check(app.buttons["Share 2 Profiles…"], "choosing: the share button")
         check(app.buttons["Cancel"], "choosing: Cancel")
         picture("13-choosing")
@@ -238,6 +247,21 @@ final class ScreensTests: XCTestCase {
         check(app.staticTexts["link-\(names.first ?? "")"], "several: the first link")
         picture("14-links")
         app.navigationBars.buttons["Done"].firstMatch.tap()
+    }
+
+    /// A page's picture is wide when it was taken sideways; its card must keep the size of the others.
+    func testCardsSideways() {
+        create("work")
+        create("social")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        sleep(2)
+        showSwitcher()
+        sleep(1)
+        picture("15-profiles-sideways")
+        let one = app.buttons["card-work"].frame, other = app.buttons["card-social"].frame
+        XCTAssertEqual(one.width, other.width, accuracy: 3, // the open one has a border
+                        "cards sideways: \(one) \(other)")
+        XCTAssertGreaterThanOrEqual(min(one.minX, other.minX), app.windows.firstMatch.frame.minX + 15, "cards sideways: past the edge")
     }
 
     /// Scroll to the trust switch and turn it on.

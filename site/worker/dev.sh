@@ -7,8 +7,10 @@ cd "$(dirname "$0")/../.."
 port="${1:-8799}"
 data="${2:-$(mktemp -d)}"
 mkdir -p "$data/empty"
+here="$PWD"
+if command -v cygpath >/dev/null; then here="$(cygpath -m "$here")"; data="$(cygpath -m "$data")"; fi # Git Bash on Windows
 cat >"$data/wrangler.json" <<JSON
-{ "name": "wisp-test", "main": "$PWD/site/worker/index.js", "compatibility_date": "2026-12-01",
+{ "name": "wisp-test", "main": "$here/site/worker/index.js", "compatibility_date": "2026-12-01",
   "assets": { "directory": "$data/empty", "binding": "ASSETS", "run_worker_first": ["/api/*"] },
   "durable_objects": { "bindings": [{ "name": "SHARES", "class_name": "Share" }, { "name": "ACCOUNTS", "class_name": "Account" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Share", "Account"] }] }

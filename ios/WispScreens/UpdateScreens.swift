@@ -9,6 +9,7 @@ final class UpdateScreens: XCTestCase {
 
     override func setUp() async throws {
         continueAfterFailure = true
+        XCUIDevice.shared.orientation = .portrait
         server = try UpdateServer(UpdateServer.list(ios: "99.2.0"))
         accounts = try AccountServer()
     }

@@ -1,6 +1,6 @@
 import WebKit
 
-/// "Block Ads and Trackers": for one site in one profile.
+/// "Block Ads": for one site in one profile.
 extension Hub {
     /// Stop ads and trackers on the site that `name` shows now, or let it have them (some sites do not work without).
     func setAdsBlocked(_ name: String, _ on: Bool) {

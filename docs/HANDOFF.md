@@ -60,13 +60,56 @@ Share server check: `node site/worker/test.mjs https://browser.yashnas.xyz`.
   warning and one trust tick for the batch, links made one after another (the server takes 5 new ones a
   minute, so wait and retry on 429), "Stop" keeps the links already made, and pasted text holding several
   links offers them one at a time. No change to the format or the server. Done on iPhone, on desktop
-  (tested on the Mac with `--apptest`; **not yet built or run on Windows**) and on Android (merge 160b015;
+  (tested on the Mac, and on Windows with 130 unit tests and `--apptest`, built with the GNU toolchain and
+  rust-lld; the MSVC release build of it is still untested) and on Android (merge 160b015;
   Stop, Cancel links and a proxied profile in a batch were not tested there, nor a real phone).
 - Fixed on desktop on the same day: closing the share dialog while a link was uploading cancelled it over
   the normal connection, also for a profile with a proxy. It now goes through the profile's proxy.
-- Far behind Android. Missing on iPhone, compare with the README's Android section: DNS over HTTPS, the big ad list, per-site ad switch, data counter, update check. Agree the scope with Yash first.
+- Added on 2026-12-30, as on Android: DNS over HTTPS (`Doh.swift`, `HubDns.swift`), the data counter (`Traffic.swift`,
+  `HubData.swift`), the big ad list and the per-site switch (`AdBlock.swift`, `HubAds.swift`), the update check
+  (`Update.swift`, `HubUpdate.swift`), and a Settings screen. DNS and data use a local proxy in the app (`Helper.swift`,
+  `HelperNet.swift`); it dials a profile's proxy itself, because the system's own proxy support in `NWConnection` was seen
+  going direct. A page through each of the three real DNS services was loaded in the Simulator (`WISP_LIVE_DNS=1`).
+  Not checked: a real iPhone, iOS taking the helper's socket from a suspended app, Wi-Fi to mobile data switches,
+  the local network permission prompt. "Stopped" counts come from a private WebKit call.
+- The website has no iPhone download card and its questions say there is no iPhone app. `site/build.py` lists
+  `dist/wisp-ios.ipa` in releases.json once it exists; the card and that answer have to be written before publishing
+  (an older card is in `git show 0221c34:site/build.py`).
+- Still missing compared with Android: time zone, language and location following the proxy, the "proxy down" check,
+  device looks, userscripts, text size, export to a file.
 - iOS only allows WebKit, so no Chromium engine or extensions there.
 - Data stores by identifier need iOS 17.
+
+## Accounts (being built since 2026-12-30)
+
+Yash decided: an account for everyone (username, password, recovery code), all profiles in it, one device at a time, sync at
+login, logout and with a button. Design and protocol: `docs/superpowers/specs/2026-12-30-accounts-design.md`. Server:
+`site/worker/account.js`, **not deployed**; run it here with `site/worker/dev.sh`, check it with
+`node site/worker/account-test.mjs`. Deploying it, and releasing apps that need it, wait for Yash's yes, server first.
+
+**Where it stands (2026-12-30, evening):**
+
+| Part | Branch | State |
+|---|---|---|
+| Android | `android/accounts-fixes` (83bcfa3, holds `android/accounts` and `-more-tests`) | Built on the Windows PC; 29 device tests pass there on Android 16. Not merged. |
+| Android, script index | `android/fix-script-index` (c004c27) | One small fix. Not merged. |
+| iPhone | `ios/accounts`, folder `~/wisp-work/accounts` on the Mac | The app's side is committed (fc92502); its screen tests were being written. Not reviewed. |
+| Mac and Windows | `desktop/accounts`, folder `~/wisp-work/desktop` on the Mac | Built up to d34638b, last tests being written. Not reviewed, not run on Windows. |
+
+The iPhone and desktop branches are only on the Mac until someone pushes them. Rules for the agents that worked there:
+`~/wisp-work/RULES.md`. The design changed after those branches were cut (what counts as saved, a new data key, unreadable
+answers): check both against "Never lose or leak profiles" in the version on `next`.
+
+Next, in this order:
+
+1. Finish and review `ios/accounts` and `desktop/accounts`; merge both, `android/accounts-fixes` and `android/fix-script-index` into `next`.
+2. Run the apps against one local server (`site/worker/dev.sh`): make an account on one, log in on another, see the profiles arrive signed
+   in and leave the first; a profile with a proxy must load nothing without it.
+3. Test the desktop build on Windows.
+4. Ask Yash before deploying the Worker, and again before each release. Before an iPhone release: the website's card and answer, above.
+5. Yash's paid Apple Developer membership was not active yet at the last check. When it is: pick that team in Xcode, install on the iPhone.
+
+`ios/screens.sh` uses the iPhone 15, 16, 17, 17 Pro and 17 Pro Max simulators and removes wisp from them first; use others meanwhile.
 
 ## Rules Yash set (keep them)
 

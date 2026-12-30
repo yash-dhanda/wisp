@@ -199,9 +199,9 @@ struct ProfileCard: View {
         let site = s.sites[name].flatMap { URL(string: $0)?.host() }.map { $0.hasPrefix("www.") ? String($0.dropFirst(4)) : $0 } ?? ""
         Button { onOpen(name) } label: {
             VStack(spacing: 0) {
-                preview(s)
+                Color.clear // gives the size: a picture taken sideways would widen the card
                     .frame(height: 190)
-                    .frame(maxWidth: .infinity)
+                    .overlay { preview(s).allowsHitTesting(false).accessibilityHidden(true) }
                     .clipped()
                     .overlay(alignment: .topTrailing) { marks(s) }
                 HStack(spacing: 8) {
@@ -219,6 +219,7 @@ struct ProfileCard: View {
             }
             .background(Color(.secondarySystemGroupedBackground))
             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .contentShape(Rectangle()) // clipping hides what sticks out, but it would still take taps meant for the next card
             .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(name == s.active ? Color.accentColor : .clear, lineWidth: 2))
         }
         .buttonStyle(.plain)

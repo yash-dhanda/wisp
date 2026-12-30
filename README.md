@@ -166,23 +166,46 @@ are not in the repo.
 ## iPhone
 
 Native Swift app in `ios/` (iOS 17 or newer). Each profile is a WebKit view with a data store of its
-own, so logins never mix; ad blocking and lite mode use the same rules as desktop.
+own, so logins never mix.
 
-**Bookmarks and history.** Bookmarks are one list for every profile: "Add Bookmark" in the menu. Each
+**Ads.** wisp blocks the short list desktop has and the same 92,000 ad and tracker hosts as Android. The long
+list is prepared once, in the background, at the first start. "Block Ads" in the menu shows how
+many addresses this page was kept from loading, and switches blocking off for that site in that profile.
+
+**DNS.** Under Settings, a DNS over HTTPS service (Cloudflare, AdGuard, Google or your own) looks names up for
+profiles without a proxy; it is tried before it is saved. If it does not answer, or the saved setting cannot
+be read, pages do not load until you change it: wisp never falls back to the phone's DNS by itself. Names like
+`router` or `printer.local`, video calls, and finding a service of your own that is given by name still use
+the phone's DNS.
+
+**Data.** Turn on "Count data" in Settings to see how much each profile uses: this run, every run, and by
+site, under "Data Used…" in the menu or on a card. Counted are the bytes sent and received, secure sites
+encrypted, as a proxy bills them; video calls and pages on the phone itself are not. Unlike on Android nothing
+is counted while it is off, for proxied profiles too.
+
+For DNS and data, pages and downloads pass through a small helper inside wisp on the phone, which only wisp can
+use. A proxied profile still reaches nothing but its proxy. Such pages do not use HTTP/3.
+
+**Updates.** wisp looks at browser.yashnas.xyz for a newer version shortly after it starts and every 12 hours,
+and shows a small notice when there is one. iOS does not let an app update itself, so "Get It" opens the
+download page. The check goes out directly, not through a profile's proxy, and sends nothing about you;
+"Check for Updates" in Settings turns it off.
+
+**Bookmarks and history.** Bookmarks are one list for every profile: "Bookmark" in the menu. Each
 profile keeps its own history (the last 200 pages), which goes with the profile when it is deleted.
 Both show under the address bar as you type, and in "Bookmarks and History" in the menu, where you can
 search, swipe a line away or clear the profile's history. The files are the same as Android's.
 
-**Import cookies.** "Import Cookies…" in the menu or on a profile's card takes a cookie extension's JSON
+**Import cookies.** "Cookies…" in the menu or "Import Cookies…" on a profile's card takes a cookie extension's JSON
 export, a `cookies.txt` file, or `name=value;` pairs with the site they belong to, pasted or chosen as a
 file. They sign that profile in and no other. WebKit keeps a cookie at most 400 days.
 
-**Share a profile.** "Share Profile…" in the menu, "Share…" on a card, or "Select" for several: see
+**Share a profile.** "Share…" in the menu or on a card, or "Select" for several: see
 "Share a profile, import cookies" above. The links are the same as on the other systems. Take one in with
 "Add a shared profile…" in the profile list, by pasting it in the address bar, or by tapping it on a page
 in wisp. Tapping a link in another app does not open wisp.
 
-**Proxy per profile.** HTTP or SOCKS5, with or without a login: "Proxy for this profile…" in the menu,
+**Proxy per profile.** HTTP or SOCKS5, with or without a login: "Proxy…" in the menu,
 "Proxy…" on a profile's card, or "Create … with a proxy…". A proxied profile loads through its proxy or
 not at all. Only choosing None lets it go direct again. In a proxied profile:
 
@@ -195,7 +218,8 @@ not at all. Only choosing None lets it go direct again. In a proxied profile:
 
 Leak tests: `ios/leaktest/run.sh` (local HTTP and SOCKS5 proxies, a STUN listener, a name-lookup listener
 and a page that tries to get around them) and `ios/leaktest/http3.sh` (HTTP/3, in a throwaway Simulator).
-Passed on 2026-12-30 on the iOS 27.3 Simulator: nothing reached the test site except through the proxy.
+`run.sh` runs everything twice, with "Count data" off and on. Passed on 2026-12-30 on the iOS 27.3 Simulator:
+nothing reached the test site except through the proxy.
 Not covered: a real iPhone, older iOS versions, and ordinary DNS (only `.local` lookups were watched).
 Requests to the phone's own addresses stay on the phone and are not sent to the proxy.
 

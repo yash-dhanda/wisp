@@ -8,7 +8,7 @@ struct AdsToggle: View {
     var body: some View {
         if let blocked = hub.state.adsBlocked {
             Toggle(isOn: Binding(get: { blocked }, set: { hub.setAdsBlocked(profile, $0) })) {
-                Text("Block Ads and Trackers")
+                Text("Block Ads")
                 if let note = adsNote(blocked: blocked, stopped: hub.state.adsStopped) { Text(note) }
                 Image(systemName: "hand.raised")
             }
