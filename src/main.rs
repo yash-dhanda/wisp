@@ -2243,7 +2243,7 @@ fn main() -> Res {
             return Ok(());
         }
         #[cfg(any(windows, target_os = "macos"))]
-        ["--apptest"] | ["--apptest", "second-lock" | "accounts" | "iphone"] => {
+        ["--apptest"] | ["--apptest", "second-lock" | "proxy-change" | "accounts" | "iphone"] => {
             if let Err(failed) = apptest::run(args.get(1).map_or("", String::as_str)) {
                 println!("FAIL {failed}");
                 std::process::exit(1);
@@ -2353,6 +2353,8 @@ fn main() -> Res {
             _ => {}
         }
         if app.account.quit_now() {
+            #[cfg(target_os = "macos")]
+            mac::quit::keep_stores(app.live.values().map(|p| &p.view));
             app.close_all();
             #[cfg(target_os = "macos")]
             if app.by_dock {

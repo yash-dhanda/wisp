@@ -37,7 +37,7 @@ struct Lab {
 type Check = Result<(), String>;
 
 /// `only`: "second-lock" only counts UDP, with the WebRTC switches left out, so that the second lock
-/// stands alone; "accounts" does only that part, and "iphone" the one with wisp on an iPhone (ios/mactest.sh).
+/// stands alone; "proxy-change" shows a leak that is not fixed yet; "accounts" does only that part, and "iphone" the one with wisp on an iPhone (ios/mactest.sh).
 pub fn run(only: &str) -> Check {
     #[cfg(windows)]
     crate::winproxy::NO_WEBRTC_SWITCH.store(only == "second-lock", std::sync::atomic::Ordering::Relaxed);
@@ -55,6 +55,7 @@ pub fn run(only: &str) -> Check {
     let mut lab = Lab { el, app, site, asked: 1, other: None };
     let result = match only {
         "second-lock" => lab.second_lock(),
+        "proxy-change" => lab.proxy_change(),
         "accounts" | "iphone" => lab.accounts(only == "iphone"),
         _ => lab.checks().and_then(|()| lab.accounts(false)),
     };
@@ -554,6 +555,59 @@ impl Lab {
             lab.say(&format!("netset:http-2\thttp\t127.0.0.1\t{}\talice\ts3cret", mocks[1].1.port))?;
             lab.say("open:http-2")?;
             lab.asked("/in", &["sid=secret1"], from)
+        })
+    }
+}
+
+/// NOT YET FIXED, so not part of the whole run: `wisp --apptest proxy-change` fails. A profile that has loaded a
+/// site and then gets a proxy still reaches that site directly (macOS; seen with the old release of the data
+/// store too, and after the store was gone).
+impl Lab {
+    fn proxy_change(&mut self) -> Check {
+        self.check("a proxy set on a profile takes all that it loads from then on", |lab| {
+            let (port, got) = kept_open().map_err(|e| e.to_string())?;
+            let at = |lab: &mut Lab, path: &str, from: usize| lab.until(&format!("{path} to be asked for"), |_, _| got.lock().unwrap()[from..].iter().any(|r| r.1 == path).then_some(()));
+            let mut wrong = Vec::new();
+            for kind in [Kind::Http, Kind::Socks5] {
+                let mock = relay::upstream(kind, port, "alice", "s3cret");
+                for asleep in [false, true] {
+                    let name = format!("kept-{}-{asleep}", kind.word());
+                    lab.say(&format!("newprofile:{name}\tnone\t\t\t\t"))?;
+                    for page in ["one", "two"] {
+                        let path = format!("/{name}-{page}");
+                        let from = got.lock().unwrap().len();
+                        lab.say(&format!("go:http://127.0.0.1:{port}{path}"))?;
+                        at(lab, &path, from)?;
+                        lab.settled(&name)?;
+                    }
+                    let open: Vec<usize> = got.lock().unwrap().iter().map(|r| r.0).collect();
+                    if asleep {
+                        lab.say(&format!("close:{name}"))?;
+                    }
+                    let (from, asked) = (got.lock().unwrap().len(), mock.asked().len());
+                    lab.say(&format!("netset:{name}\t{}\t127.0.0.1\t{}\talice\ts3cret", kind.word(), mock.port))?;
+                    if asleep {
+                        lab.say(&format!("open:{name}"))?;
+                    }
+                    lab.until("the profile to be back", |app, _| app.live.contains_key(&name).then_some(()))?;
+                    lab.settled(&name)?;
+                    let path = format!("/{name}-after");
+                    lab.say(&format!("go:http://127.0.0.1:{port}{path}"))?;
+                    at(lab, &path, from)?;
+                    lab.idle(500);
+                    let since = got.lock().unwrap()[from..].to_vec();
+                    let old = since.iter().filter(|r| open.contains(&r.0)).count();
+                    let mut new: Vec<usize> = since.iter().map(|r| r.0).filter(|c| !open.contains(c)).collect();
+                    new.sort_unstable();
+                    new.dedup();
+                    let through = mock.asked().len() - asked;
+                    if old > 0 || new.len() > through {
+                        wrong.push(format!("{name}: {old} of {} requests on a connection from before, {} new connections, {through} through the proxy", since.len(), new.len()));
+                    }
+                    lab.say(&format!("close:{name}"))?;
+                }
+            }
+            ensure(wrong.is_empty(), &wrong.join("; "))
         })
     }
 }
@@ -1068,6 +1122,38 @@ for(const w of [window,f.contentWindow])tries.push((async()=>{
 tries.push((async()=>{new WebTransport('https://'+at+'/').ready.catch(()=>{})})().then(()=>'sent',e=>String(e)));
 fetch('/udp-begun?'+encodeURIComponent((await Promise.all(tries)).join(' | ')));
 })()</script>";
+
+/// A server that keeps its connections open. It notes each request: the number of its connection, and the path.
+#[allow(clippy::type_complexity)]
+fn kept_open() -> std::io::Result<(u16, Arc<Mutex<Vec<(usize, String)>>>)> {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let port = listener.local_addr()?.port();
+    let got: Arc<Mutex<Vec<(usize, String)>>> = Arc::default();
+    let log = got.clone();
+    thread::spawn(move || {
+        for (n, mut s) in listener.incoming().flatten().enumerate() {
+            let log = log.clone();
+            thread::spawn(move || {
+                let (mut head, mut byte) = (Vec::new(), [0u8]);
+                while s.read(&mut byte).is_ok_and(|read| read == 1) {
+                    head.push(byte[0]);
+                    if !head.ends_with(b"\r\n\r\n") {
+                        continue;
+                    }
+                    let path = String::from_utf8_lossy(&head).split(' ').nth(1).unwrap_or_default().to_string();
+                    head.clear();
+                    log.lock().unwrap().push((n, path));
+                    let body = "<!doctype html><title>kept</title>";
+                    let answer = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nCache-Control: no-store\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+                    if s.write_all(answer.as_bytes()).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    Ok((port, got))
+}
 
 /// The site a profile signs in to, and the share server's three answers, in one.
 struct Site {

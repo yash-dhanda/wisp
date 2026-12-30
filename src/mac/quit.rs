@@ -76,3 +76,14 @@ pub fn ask() -> usize {
         if has { msg_send![&delegate, applicationShouldTerminate: &*app] } else { NOW }
     }
 }
+
+/// Keep the data stores of these pages until wisp ends. WebKit writes a new cookie some ten seconds after a site
+/// sets it, and a store let go before that takes the sign-in along. Only for quitting: otherwise a store that
+/// outlives its page brings its open connections to a page that may have a new proxy.
+pub fn keep_stores<'a>(views: impl Iterator<Item = &'a wry::WebView>) {
+    use wry::WebViewExtMacOS;
+    for view in views {
+        // SAFETY: on the main thread, where the app's loop runs.
+        std::mem::forget(unsafe { view.webview().configuration().websiteDataStore() });
+    }
+}
