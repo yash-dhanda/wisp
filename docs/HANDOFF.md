@@ -35,7 +35,8 @@ Share server check: `node site/worker/test.mjs https://browser.yashnas.xyz`.
 - Code in `ios/`: one `WKWebView` per profile with its own data store, switcher, pool, ad blocking, lite mode, per-profile device look, unit tests. Last change f00cae0 (2026-12-11).
 - First build on 2026-12-30 (Xcode 27.3, iOS 27.3 Simulator): compiled with no code changes, 28 unit tests passed.
   In the Simulator two profiles kept separate cookies, and a login survived sleep/wake and an app restart.
-  Not run on a real iPhone yet (Xcode had no signing identity).
+  Not run on a real iPhone yet: the signed device build succeeded, but the install hit the free account's 3-app
+  limit. Yash is getting the paid Apple Developer Program; after it is active, select that team in Xcode and install.
 - Build: `brew install xcodegen; cd ios && xcodegen generate && open Wisp.xcodeproj` (the Mac had no Homebrew when last checked). Sideload IPA: `ios/build-ipa.sh`, installed with iloader/SideStore (free Apple ID: re-sign every 7 days, 3-app limit).
 - Yash's phone: iPhone 17 Pro Max, paired with the Mac, Developer Mode on. Xcode was 27.2.
 - Far behind Android. Missing on iPhone, compare with the README's Android section: per-profile proxy, profile sharing and cookie import, DNS over HTTPS, the big ad list, per-site ad switch, bookmarks/history, data counter, update check. The 2026-12-03 plan put proxies out of scope; Yash asked for proxy per profile later. Agree the scope with them first.
