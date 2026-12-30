@@ -30,14 +30,17 @@ struct Lab {
     site: Site,
     /// Questions put to the sidebar, so each has a number of its own.
     asked: u64,
+    /// The user's other device: it runs along, and gets what is meant for it.
+    other: Option<App>,
 }
 
 type Check = Result<(), String>;
 
-/// `second`: only count UDP, with the WebRTC switches left out, so that the second lock stands alone.
-pub fn run(second: bool) -> Check {
+/// `only`: "second-lock" only counts UDP, with the WebRTC switches left out, so that the second lock
+/// stands alone; "accounts" does only that part, and "iphone" the one with wisp on an iPhone (ios/mactest.sh).
+pub fn run(only: &str) -> Check {
     #[cfg(windows)]
-    crate::winproxy::NO_WEBRTC_SWITCH.store(second, std::sync::atomic::Ordering::Relaxed);
+    crate::winproxy::NO_WEBRTC_SWITCH.store(only == "second-lock", std::sync::atomic::Ordering::Relaxed);
     let site = Site::start().map_err(|e| format!("setup: {e}"))?;
     let root = std::env::temp_dir().join(format!("wisp-apptest-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
@@ -45,9 +48,14 @@ pub fn run(second: bool) -> Check {
     let el = EventLoopBuilder::<Msg>::with_user_event().build();
     let window = WindowBuilder::new().with_title("wisp app test").build(&el).map_err(|e| e.to_string())?;
     let mut app = App::new(Host::new(window), el.create_proxy(), root.clone()).map_err(|e| e.to_string())?;
+    app.account.free = true;
     app.sharing.server = Some(format!("{}/api/share", site.base()));
-    let mut lab = Lab { el, app, site, asked: 1 };
-    let result = if second { lab.second_lock() } else { lab.checks() };
+    let mut lab = Lab { el, app, site, asked: 1, other: None };
+    let result = match only {
+        "second-lock" => lab.second_lock(),
+        "accounts" | "iphone" => lab.accounts(only == "iphone"),
+        _ => lab.checks().and_then(|()| lab.accounts(false)),
+    };
     if result.is_err() {
         eprintln!("site: {:#?}", lab.site.seen());
         for (name, p) in &lab.app.live {
@@ -82,16 +90,29 @@ impl Lab {
     }
 
     fn within<T>(&mut self, limit: Duration, what: &str, mut done: impl FnMut(&mut App, &Site) -> Option<T>) -> Result<T, String> {
-        let (app, site, end) = (&mut self.app, &self.site, Instant::now() + limit);
+        let (app, other, site, end) = (&mut self.app, &mut self.other, &self.site, Instant::now() + limit);
         let mut out = None;
         // macOS can return early, from the stop that ended the run before.
         while out.is_none() && Instant::now() < end {
             self.el.run_return(|event, _, flow| {
                 let working = crate::may_work(&event);
                 if let Event::UserEvent(msg) = event {
-                    app.handle(msg);
+                    let theirs = match &msg {
+                        Msg::Account(turn, _) => other.as_ref().is_some_and(|o| o.account.turn == *turn),
+                        Msg::PorterAt(id, _) | Msg::PorterSaid(id, _) => other.as_ref().is_some_and(|o| o.sharing.at_work(*id)),
+                        #[cfg(target_os = "macos")]
+                        Msg::PorterSites(id, _) => other.as_ref().is_some_and(|o| o.sharing.at_work(*id)),
+                        _ => false,
+                    };
+                    match other {
+                        Some(other) if theirs => other.handle(msg),
+                        _ => app.handle(msg),
+                    }
                 }
                 if working && out.is_none() {
+                    if let Some(other) = other {
+                        other.tick();
+                    }
                     app.tick();
                     out = done(app, site);
                 }
@@ -162,7 +183,7 @@ impl Lab {
     }
 
     fn holds(&mut self, code: &str) -> Check {
-        self.shows(&format!("({code}) ? 'yes' : 'no: ' + $('xdlg').innerText"), "yes")
+        self.shows(&format!("({code}) ? 'yes' : 'no: ' + $(A.gate || A.open ? 'adlg' : 'xdlg').innerText"), "yes")
     }
 
     /// Wait until the page of `name` is up, so what it asks for is not taken for something later.
@@ -227,7 +248,7 @@ impl Lab {
             ensure(!sealed.windows(7).any(|w| w == b"secret1"), "the cookie is readable on the server")?;
             let p = crate::share::Shared::open(&sealed, &key)?;
             ensure(p.cookies.iter().any(|c| c.name == "sid" && c.value == "secret1" && c.http_only), "the HttpOnly login is missing")?;
-            if cfg!(windows) {
+            if cfg!(any(windows, target_os = "macos")) {
                 ensure(p.storage.iter().any(|(_, kv)| kv.iter().any(|(k, v)| k == "k" && v == "kept")), "the site's saved data is missing")?;
             }
             lab.holds("$('x-facts').textContent.includes('2 cookies from 1 site')")
@@ -242,7 +263,7 @@ impl Lab {
             lab.click("$('x-accept').click()")?;
             lab.shows("X.view", "done")?;
             lab.asked("/in", &["sid=secret1", "seen=1"], from)?;
-            lab.asked(if cfg!(windows) { "/saw?store=kept" } else { "/saw?store=none" }, &["sid=secret1"], from)?;
+            lab.asked(if cfg!(any(windows, target_os = "macos")) { "/saw?store=kept" } else { "/saw?store=none" }, &["sid=secret1"], from)?;
             ensure(lab.app.active.as_deref() == Some("giver-2"), "the new profile is not on screen")?;
             let seed = |n: &str| fs::read(lab.app.root.join(n).join("fp_seed")).ok();
             ensure(seed("giver").is_some() && seed("giver") == seed("giver-2"), "it does not look like the same device")
@@ -531,6 +552,442 @@ impl Lab {
             lab.say(&format!("netset:http-2\thttp\t127.0.0.1\t{}\talice\ts3cret", mocks[1].1.port))?;
             lab.say("open:http-2")?;
             lab.asked("/in", &["sid=secret1"], from)
+        })
+    }
+}
+
+/// Where the account server of the tests runs: `site/worker/dev.sh 8801 <new folder>`.
+const ACCOUNTS: &str = "http://127.0.0.1:8801/api/account";
+
+/// Two devices of one user, each an app of its own with its own folder, and a real account server.
+impl Lab {
+    fn accounts(&mut self, iphone: bool) -> Check {
+        let api = std::env::var("WISP_ACCOUNT_API").unwrap_or_else(|_| ACCOUNTS.to_string());
+        let at = api.trim_start_matches("http://").split('/').next().unwrap_or_default().to_string();
+        if !at.starts_with("127.0.0.1:") || TcpStream::connect(&at).is_err() {
+            ensure(!iphone, "there is no account server on this computer: run ios/mactest.sh")?;
+            println!("--  not checked: accounts (needs a server on this computer: site/worker/dev.sh 8801 <new folder>)");
+            return Ok(());
+        }
+        let base = std::env::temp_dir().join(format!("wisp-apptest-{}-accounts", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let first = self.device(&base.join("first"), &api)?;
+        let before = std::mem::replace(&mut self.app, first);
+        let result = if iphone { self.with_an_iphone() } else { self.two_devices(&base.join("second"), &api) };
+        if result.is_err() {
+            eprintln!("account: {}", self.app.account_state());
+            eprintln!("panel: {:?}", self.js("return $('adlg').hidden+' '+$('adlg').innerText"));
+        }
+        // Whatever happened, both devices give up their profiles, with the passwords and the site data.
+        for _ in 0..2 {
+            let _ = self.act(|app| {
+                app.share_quit();
+                app.close_all();
+                for name in app.names() {
+                    let _ = app.remove(&name);
+                }
+                app.account.forget_all();
+            });
+            if let Some(other) = &mut self.other {
+                std::mem::swap(&mut self.app, other);
+            }
+        }
+        self.idle(500);
+        self.other = None;
+        self.app = before;
+        let _ = fs::remove_dir_all(&base);
+        result
+    }
+
+    fn device(&mut self, root: &std::path::Path, api: &str) -> Result<App, String> {
+        fs::create_dir_all(root).map_err(|e| e.to_string())?;
+        let window = WindowBuilder::new().with_title("wisp app test").build(&self.el).map_err(|e| e.to_string())?;
+        let mut app = App::new(Host::new(window), self.el.create_proxy(), root.to_path_buf()).map_err(|e| e.to_string())?;
+        app.account.api = Some(api.to_string());
+        app.sharing.server = Some(format!("{}/api/share", self.site.base()));
+        app.sharing.quiet = u64::from(u32::from_le_bytes(crate::account::random::<4>())); // two apps, one event loop
+        app.floor_mb = 0;
+        Ok(app)
+    }
+
+    /// The other device is in front from here on.
+    fn swap(&mut self) {
+        if let Some(other) = &mut self.other {
+            std::mem::swap(&mut self.app, other);
+        }
+    }
+
+    fn synced(&mut self) -> Check {
+        self.within(Duration::from_secs(60), "a sync to end", |app, _| app.account.idle().then_some(()))
+    }
+
+    /// The other device is wisp on an iPhone: `MacTests` in ios/WispTests does its part at the same time.
+    fn with_an_iphone(&mut self) -> Check {
+        let (user, password) = (std::env::var("WISP_MEET").map_err(|_| "run ios/mactest.sh")?, "correct horse");
+        let page = format!("{}/in", self.site.base());
+        let mock = relay::upstream(Kind::Socks5, self.site.port, "alice", "s3cret");
+        self.shows("typeof acct", "function")?;
+
+        self.check("an account made here has the profiles that were here", |lab| {
+            lab.app.account.free = true;
+            lab.act(|app| app.open("work", Some(&format!("{page}?last"))).map_err(|e| e.to_string()))??;
+            lab.asked("/saw", &["sid=secret1"], 0)?;
+            lab.settled("work")?;
+            lab.say(&format!("newprofile:far\tsocks5\t127.0.0.1\t{}\talice\ts3cret", mock.port))?;
+            lab.say(&format!("go:http://{FAR}/in?far"))?;
+            lab.asked("/in?far", &[], 0)?;
+            lab.settled("far")?;
+            lab.act(App::close_all)?;
+            lab.app.account.free = false;
+            lab.act(|app| app.sync(""))?;
+            lab.click(&format!("$('a-new-user').value='{user}'; $('a-new-pass').value=$('a-new-pass2').value='{password}'; $('a-make-go').click()"))?;
+            lab.shows("A.view", "code")?;
+            lab.click("$('a-saved').click(); $('a-code-go').click()")?;
+            lab.shows("A.gate", "")?;
+            lab.synced()?;
+            lab.act(|app| app.account.bookmarks_unsaved().map_err(|e| e.to_string()))??;
+            lab.click("$('o-acct').click(); $('a-sync').click()")?;
+            lab.until("all to be sent", |app, _| (app.account.idle() && app.account.files.unsaved().is_empty()).then_some(()))?;
+            lab.click("acctClose()")
+        })?;
+        println!("ready for the iPhone");
+        let (from, before) = (self.site.seen().len(), mock.asked().len());
+        self.check("the iPhone takes over, and nothing stays here", |lab| {
+            let end = Instant::now() + Duration::from_secs(400);
+            while !lab.app.names().is_empty() {
+                ensure(Instant::now() < end, "the iPhone did not come")?;
+                lab.act(App::sync_look)?;
+                lab.idle(500);
+            }
+            lab.shows("[A.gate, A.view].join()", "start,login")?;
+            lab.holds("$('a-intro').textContent.startsWith('You logged in on iPhone')")
+        })?;
+        let saw = |lab: &mut Lab, path: &str, cookies: &[&str]| {
+            lab.within(Duration::from_secs(90), path, |_, site| site.seen()[from..].iter().any(|(p, c)| p == path && cookies.iter().all(|x| c.contains(x))).then_some(()))
+        };
+        self.check("there they open signed in, with what the sites saved, and the one with a proxy through it", |lab| {
+            saw(lab, "/in?last", &["sid=secret1", "seen=1"])?;
+            saw(lab, "/saw?store=kept", &["sid=secret1"])?;
+            saw(lab, "/in?far", &["sid=secret1"])?;
+            ensure(mock.asked()[before..].iter().any(|a| a.contains(FAR)), "it did not go through its proxy")
+        })?;
+        self.check("logged in here again, all of it is back, with what changed there and the profile made there", |lab| {
+            saw(lab, "/in?moved", &["sid=secret1"])?;
+            saw(lab, "/in?phone", &[])?;
+            saw(lab, "/saw?store=none", &["sid=secret1"])?;
+            lab.idle(1000);
+            lab.click(&format!("$('a-user').value='{user}'; $('a-pass').value='{password}'; $('a-login-go').click()"))?;
+            lab.within(Duration::from_secs(60), "the profiles", |app, _| (app.names() == ["far", "from-phone", "work"] && app.account.idle()).then_some(()))?;
+            lab.shows("A.gate", "")?;
+            for (name, path) in [("work", "/in?moved"), ("from-phone", "/in?phone"), ("far", "/in?far")] {
+                let (from, before) = (lab.site.seen().len(), mock.asked().len());
+                lab.say(&format!("open:{name}"))?;
+                lab.asked(path, &["sid=secret1", "seen=1"], from).map_err(|e| format!("{name}: {e}"))?;
+                lab.asked("/saw?store=kept", &["sid=secret1"], from).map_err(|e| format!("{name}: {e}"))?;
+                lab.settled(name)?;
+                ensure(mock.asked()[before..].iter().any(|a| a.contains(FAR)) == (name == "far"), &format!("{name} took the wrong way"))?;
+            }
+            Ok(())
+        })
+    }
+
+    fn two_devices(&mut self, second: &std::path::Path, api: &str) -> Check {
+        let hex = |n: usize| crate::account::random::<16>().iter().map(|b| format!("{b:02x}")).collect::<String>()[..n].to_string();
+        let (user, password) = (format!("a{}", hex(12)), hex(20));
+        let page = format!("{}/in", self.site.base());
+        let far = format!("http://{FAR}/in");
+        let mock = relay::upstream(Kind::Socks5, self.site.port, "alice", "s3cret");
+        self.shows("typeof acct", "function")?;
+        let mut code = String::new();
+
+        self.check("someone who used wisp before is asked to make an account, and nothing opens before", |lab| {
+            lab.app.account.free = true;
+            lab.act(|app| app.open("work", Some(&page)).map_err(|e| e.to_string()))??;
+            lab.settled("work")?;
+            lab.say(&format!("newprofile:far\tsocks5\t127.0.0.1\t{}\talice\ts3cret", mock.port))?;
+            lab.say(&format!("go:{far}"))?;
+            lab.asked("/in", &[], 0)?;
+            lab.settled("far")?;
+            lab.say("close:far")?;
+            lab.act(App::close_all)?;
+            lab.app.account.free = false;
+            lab.act(|app| app.sync(""))?;
+            lab.shows("[A.gate, A.view, $('adlg').hidden, $('a-title').textContent].join()", "start,make,false,Make an account to keep using wisp")?;
+            lab.holds("$('a-intro').textContent.includes('2 profiles') && !$('a-warn').hidden && $('list').inert && !!$('find').closest('[inert]')")?;
+            for word in ["open:work", "newprofile:sneaky\tnone\t\t\t\t", "del:work", "restore", "share_offer:https://browser.yashnas.xyz/p/#x"] {
+                lab.say(word)?;
+            }
+            ensure(lab.act(|app| app.load("work", None).is_err() && app.open("work", None).is_err())?, "a profile opened without an account")?;
+            #[cfg(target_os = "macos")]
+            lab.act(|app| drop(app.menu("nth1")))?;
+            ensure(lab.app.live.is_empty() && lab.app.names() == ["far", "work"], "something happened behind the first screen")
+        })?;
+        self.check("an account is made, and the recovery code must be saved first", |lab| {
+            lab.click(&format!("$('a-new-user').value='{user}'; $('a-new-pass').value='{password}'; $('a-new-pass2').value='other'; $('a-make-go').click()"))?;
+            lab.holds("$('a-err').textContent.includes('not the same')")?;
+            lab.click(&format!("$('a-new-pass').value=$('a-new-pass2').value='{password}'; $('a-make-go').click()"))?;
+            lab.holds("$('a-new-pass').value === '' && $('a-new-pass2').value === ''")?;
+            lab.shows("[A.view, $('a-code-go').disabled].join()", "code,true")?;
+            code = lab.js("return $('a-code').textContent")?;
+            ensure(crate::account::recovery_read(&code).is_some(), "that is no recovery code")?;
+            ensure(lab.app.live.is_empty(), "a profile opened before the code was saved")?;
+            lab.click("$('a-saved').click(); $('a-code-go').click()")?;
+            lab.shows("[A.gate, $('adlg').hidden, $('list').inert, $('a-code').textContent].join()", ",true,false,")?;
+            lab.synced()?;
+            ensure(lab.app.account.files.unsaved().is_empty(), "not everything was sent")?;
+            lab.holds("$('o-acct-note').textContent.startsWith('Synced')")
+        })?;
+        let from = self.site.seen().len();
+        self.check("logging in on another device waits for this one, which hands over and is emptied", |lab| {
+            lab.say("open:work")?;
+            lab.say(&format!("go:{page}?last"))?;
+            lab.asked("/in?last", &["sid=secret1"], from)?;
+            lab.settled("work")?;
+            let device = lab.device(second, api)?;
+            lab.other = Some(std::mem::replace(&mut lab.app, device));
+            lab.shows("[A.gate, A.view, $('a-title').textContent].join()", "start,make,Welcome to wisp")?;
+            lab.click(&format!("$('a-which-login').click(); $('a-user').value=' {}'; $('a-pass').value='wrong password'; $('a-login-go').click()", user.to_uppercase()))?;
+            lab.holds("$('a-err').textContent !== '' && !A.s.busy && $('a-pass').value === ''")?;
+            lab.click(&format!("$('a-pass').value='{password}'; $('a-login-go').click()"))?;
+            lab.shows("[A.gate, A.view, $('a-now').hidden, $('a-wait-text').textContent.startsWith('Getting the latest from')].join()", "wait,wait,false,true")?;
+            lab.act(App::sync_look)?;
+            if let Some(other) = &mut lab.other {
+                other.sync_look();
+            }
+            lab.shows("[A.gate, S.all.join('+')].join()", ",far+work")?;
+            lab.synced()?;
+            lab.swap();
+            ensure(lab.app.names().is_empty() && lab.app.live.is_empty(), "the old device kept its profiles")?;
+            lab.holds("A.gate === 'start' && A.view === 'login' && $('a-intro').textContent.startsWith('You logged in on')")?;
+            lab.swap();
+            ensure(lab.app.names().iter().all(|n| lab.app.waits(n)), "their logins were to wait for the first opening")
+        })?;
+        self.check("the profiles arrive signed in, with what the sites saved and the page they were on", |lab| {
+            let from = lab.site.seen().len();
+            lab.say("open:work")?;
+            lab.asked("/in?last", &["sid=secret1", "seen=1"], from)?;
+            lab.asked(if cfg!(any(windows, target_os = "macos")) { "/saw?store=kept" } else { "/saw" }, &["sid=secret1"], from)?;
+            ensure(lab.app.active.as_deref() == Some("work") && !lab.app.waits("work"), "it is not on screen")
+        })?;
+        self.check("a profile with a proxy arrives locked to it", |lab| {
+            let (from, before) = (lab.site.seen().len(), mock.asked().len());
+            lab.say("open:far")?;
+            lab.asked("/in", &["sid=secret1"], from)?;
+            ensure(mock.asked()[before..].iter().any(|a| a.contains(FAR)), "it did not go through its proxy")?;
+            lab.settled("far")?;
+            ensure(lab.site.seen()[from..].len() <= 2, "more than the page was asked for")
+        })?;
+        self.check("quitting sends what changed, and the next start is logged in without the server", |lab| {
+            lab.say("open:work")?;
+            let from = lab.site.seen().len();
+            lab.say(&format!("go:{page}?quit"))?;
+            lab.asked("/in?quit", &["sid=secret1"], from)?;
+            lab.settled("work")?;
+            let now = lab.act(|app| {
+                app.save_awake();
+                app.account_quit()
+            })?;
+            ensure(!now, "it did not wait for the last change")?;
+            lab.within(Duration::from_secs(12), "wisp to end", |app, _| app.account.quit_now().then_some(()))?;
+            ensure(lab.app.account.files.unsaved().is_empty(), &format!("not sent: {:?}", lab.app.account.files.unsaved()))?;
+            lab.act(App::close_all)?;
+            lab.idle(300);
+            // Started again on the same folder, while the server cannot be reached.
+            let root = lab.app.root.clone();
+            let other = lab.other.take().ok_or("no other device")?;
+            drop(std::mem::replace(&mut lab.app, other));
+            let again = lab.device(&root, "http://127.0.0.1:9/api/account")?;
+            lab.other = Some(std::mem::replace(&mut lab.app, again));
+            lab.shows("typeof acct", "function")?;
+            let from = lab.site.seen().len();
+            lab.act(|app| app.restore().map_err(|e| e.to_string()))??;
+            lab.asked("/in?quit", &["sid=secret1"], from)?;
+            lab.shows("[A.gate, $('adlg').hidden, S.all.join('+')].join()", ",true,far+work")?;
+            lab.act(App::sync_look)?;
+            lab.holds("$('o-acct-note').textContent.startsWith('Not synced')")?;
+            ensure(lab.app.names().len() == 2, "a profile is gone")?;
+            lab.app.account.api = Some(api.to_string());
+            lab.click("$('o-acct').click(); $('a-sync').click()")?;
+            lab.holds("A.s.problem === '' && !A.s.syncing && $('o-acct-note').textContent.startsWith('Synced')")?;
+            lab.click("acctClose()")
+        })?;
+        self.check("changing the password needs the old one", |lab| {
+            lab.click("$('o-acct').click(); $('a-to-password').click(); $('a-p-old').value='not this one'; $('a-p-new').value=$('a-p-new2').value='0123456789'; $('a-password-go').click()")?;
+            lab.holds("A.view === 'password' && !A.s.busy && $('a-err').textContent !== ''")?;
+            lab.click(&format!("$('a-p-old').value='{password}'; $('a-p-new').value=$('a-p-new2').value='{password}2'; $('a-password-go').click()"))?;
+            lab.holds("A.view === 'account' && $('a-done').textContent.includes('changed')")?;
+            lab.click("acctClose()")
+        })?;
+        self.check("logging out saves everything first and leaves nothing here", |lab| {
+            lab.say("ren:work:office")?;
+            lab.say("newprofile:brand-new\tnone\t\t\t\t")?;
+            lab.say(&format!("go:{page}?new"))?;
+            lab.asked("/in?new", &[], 0)?;
+            lab.settled("brand-new")?;
+            lab.click("$('o-acct').click(); $('a-to-logout').click(); $('a-logout-go').click()")?;
+            lab.within(Duration::from_secs(60), "the logout", |app, _| (app.names().is_empty() && app.account_state().contains("\"gate\":\"start\"")).then_some(()))?;
+            lab.shows("[A.gate, A.view, $('a-title').textContent].join()", "start,make,Welcome to wisp")?;
+            let left: Vec<String> = fs::read_dir(&lab.app.root).into_iter().flatten().flatten().filter_map(|e| e.file_name().into_string().ok()).filter(|n| !n.starts_with('.')).filter(|n| lab.app.root.join(n).is_dir()).collect();
+            ensure(left.is_empty(), &format!("left: {left:?}"))
+        })?;
+        self.check("without the server nothing is lost, and logging out asks", |lab| {
+            lab.swap();
+            lab.click(&format!("$('a-user').value='{user}'; $('a-pass').value='{password}2'; $('a-login-go').click()"))?;
+            lab.shows("[A.gate, S.all.join('+')].join()", ",brand-new+far+office")?;
+            lab.synced()?;
+            lab.app.account.api = Some("http://127.0.0.1:9/api/account".to_string());
+            lab.say("open:office")?;
+            lab.until("office to be open", |app, _| app.live.contains_key("office").then_some(()))?;
+            lab.settled("office")?;
+            lab.click("$('o-acct').click(); $('a-to-logout').click(); $('a-logout-go').click()")?;
+            lab.shows("[A.gate, $('a-leave-ask').hidden, $('a-leave-names').textContent].join()", "leave,false,office")?;
+            ensure(lab.app.names().len() == 3, "a profile is gone")?;
+            lab.click("$('a-stay-go').click()")?;
+            lab.shows("A.gate", "")?;
+            lab.until("office to be back", |app, _| app.live.contains_key("office").then_some(()))?;
+            lab.app.account.api = Some(api.to_string());
+            Ok(())
+        })?;
+        self.check("a shared profile without its proxy is sent to the account soon", |lab| {
+            lab.click("shareOpen('far'); $('x-trust').click(); $('x-make').click()")?;
+            lab.holds("$('x-err').textContent.includes('once first')")?;
+            lab.click("shareClose()")?;
+            let from = lab.site.seen().len();
+            lab.say("open:far")?;
+            lab.asked("/in", &["sid=secret1"], from)?;
+            lab.settled("far")?;
+            lab.click("shareOpen('far'); $('x-proxy').click(); $('x-trust').click(); $('x-make').click()")?;
+            lab.shows("X.view", "link")?;
+            let link = lab.js("return $('x-link').value")?;
+            lab.click("shareClose()")?;
+            lab.paste_link(&link)?;
+            lab.shows("X.view", "got")?;
+            lab.click("$('x-accept').click()")?;
+            lab.shows("X.view", "done")?;
+            lab.click("shareClose()")?;
+            ensure(lab.app.names().iter().any(|n| n == "far-2"), "it was not added")?;
+            lab.within(Duration::from_secs(40), "it to be sent", |app, _| (app.account.idle() && !app.account.files.unsaved().iter().any(|n| n == "far-2")).then_some(()))
+        })?;
+        self.check("the recovery code opens the account, and a name taken on both sides stays twice", |lab| {
+            lab.swap();
+            lab.app.account.free = true;
+            lab.act(|app| app.open("office", Some(&page)).map_err(|e| e.to_string()))??;
+            lab.settled("office")?;
+            lab.act(App::close_all)?;
+            lab.app.account.free = false;
+            lab.act(|app| app.sync(""))?;
+            lab.click(&format!("$('a-which-login').click(); $('a-to-forgot').click(); $('a-f-user').value='{user}'; $('a-f-code').value='{}'; $('a-f-pass').value=$('a-f-pass2').value='{password}3'; $('a-forgot-go').click()", code.to_lowercase().replace('-', " ")))?;
+            lab.within(Duration::from_secs(60), "the login", |app, _| app.account_state().contains("\"gate\":\"wait\"").then_some(()))?;
+            if let Some(other) = &mut lab.other {
+                other.sync_look();
+            }
+            lab.within(Duration::from_secs(60), "the profiles", |app, _| (app.names() == ["brand-new", "far", "far-2", "office", "office-2"] && app.account.idle()).then_some(()))?;
+            lab.shows("A.gate", "")?;
+            let from = lab.site.seen().len();
+            lab.say("open:far-2")?;
+            lab.idle(1500);
+            ensure(lab.site.seen().len() == from && !lab.app.live.contains_key("far-2"), "a profile without its proxy opened")
+        })?;
+        self.check("bookmarks that could not be saved are named when logging out, and a replaced device keeps them", |lab| {
+            let shared = crate::sync::SHARED;
+            let unsaved = |app: &App| app.account.files.unsaved().iter().any(|n| n == shared);
+            lab.act(|app| app.account.bookmarks_unsaved().map_err(|e| e.to_string()))??;
+            lab.app.account.api = Some("http://127.0.0.1:9/api/account".to_string());
+            lab.click("$('o-acct').click(); $('a-to-logout').click(); $('a-logout-go').click()")?;
+            lab.shows("[A.gate, $('a-leave-ask').hidden, $('a-leave-names').lastChild.textContent].join()", &format!("leave,false,{shared}"))?;
+            lab.click("$('a-stay-go').click()")?;
+            lab.shows("A.gate", "")?;
+            lab.app.account.api = Some(api.to_string());
+            lab.click("$('o-acct').click(); $('a-sync').click()")?;
+            lab.until("them to be sent", |app, _| (app.account.idle() && !unsaved(app)).then_some(()))?;
+            lab.click("acctClose()")?;
+            // The server has some by now, so it takes no others from a device that is replaced.
+            lab.act(|app| app.account.bookmarks_unsaved().map_err(|e| e.to_string()))??;
+            let wire = crate::account::Net(api.to_string());
+            let root = crate::account::Root::new(&user, &format!("{password}3"));
+            let there = crate::account::login(&wire, &user, &root, "Elsewhere").map_err(|e| e.text())?;
+            crate::account::Session { wire: &wire, user: &user, token: &there.session }.now().map_err(|e| e.text())?;
+            lab.act(App::sync_look)?;
+            lab.shows("[A.gate, A.view].join()", "start,login")?;
+            lab.holds(&format!("$('a-intro').textContent.startsWith('You logged in on Elsewhere') && $('a-intro').textContent.endsWith('still here: {shared}.')"))?;
+            ensure(lab.app.names().is_empty() && unsaved(&lab.app), "a profile stayed, or the bookmarks went")?;
+            lab.click(&format!("$('a-user').value='{user}'; $('a-pass').value='{password}3'; $('a-login-go').click()"))?;
+            lab.shows("[A.gate, $('a-now').hidden].join()", "wait,false")?;
+            lab.click("$('a-now').click()")?;
+            lab.shows("[A.gate, S.all.join('+')].join()", ",brand-new+far+far-2+office+office-2")?;
+            lab.synced()
+        })?;
+        self.check("logging out anyway removes what is here, and the account still has the rest", |lab| {
+            lab.act(|app| app.account.bookmarks_unsaved().map_err(|e| e.to_string()))??;
+            lab.app.account.api = Some("http://127.0.0.1:9/api/account".to_string());
+            lab.say("ren:brand-new:newer")?;
+            lab.click("$('o-acct').click(); $('a-to-logout').click(); $('a-logout-go').click()")?;
+            lab.shows("[A.gate, $('a-leave-ask').hidden].join()", "leave,false")?;
+            lab.click("$('a-leave-go').click()")?;
+            lab.shows("A.gate", "start")?;
+            ensure(lab.app.names().is_empty(), "a profile is still here")?;
+            ensure(lab.app.account.files.items().is_empty(), "the bookmarks are still here")?;
+            lab.app.account.api = Some(api.to_string());
+            lab.click(&format!("$('a-which-login').click(); $('a-user').value='{user}'; $('a-pass').value='{password}3'; $('a-login-go').click()"))?;
+            lab.shows("[A.gate, $('a-now').hidden].join()", "wait,false")?;
+            lab.click("$('a-now').click()")?;
+            lab.shows("[A.gate, S.all.join('+')].join()", ",brand-new+far+far-2+office+office-2")?;
+            lab.synced()?;
+            lab.say("open:office")?;
+            lab.until("office to be open", |app, _| app.live.contains_key("office").then_some(()))
+        })?;
+        self.check("deleting the account leaves the profiles here", |lab| {
+            lab.settled("office")?;
+            lab.click(&format!("$('o-acct').click(); $('a-to-erase').click(); $('a-e-pass').value='{password}3'; $('a-erase-go').click()"))?;
+            lab.shows("[A.gate, A.view].join()", "start,make")?;
+            lab.holds("$('a-intro').textContent.includes('deleted from the server')")?;
+            ensure(lab.app.account.files.unsaved().iter().any(|n| n == crate::sync::SHARED), "the bookmarks went with the account")?;
+            ensure(lab.app.names() == ["brand-new", "far", "far-2", "office", "office-2"], &format!("{:?}", lab.app.names()))
+        })?;
+        self.check("an account made again under the same name gets them as new, and what waited opens signed in", |lab| {
+            let ids = |app: &App| app.account.files.items().into_iter().filter(|i| i.name.is_some()).map(|i| i.id).collect::<Vec<_>>();
+            let before = ids(&lab.app);
+            ensure(lab.app.waits("office-2"), "this check needs one that waits")?;
+            lab.click(&format!("$('a-new-user').value='{user}'; $('a-new-pass').value=$('a-new-pass2').value='{password}'; $('a-make-go').click()"))?;
+            lab.shows("A.view", "code")?;
+            lab.click("$('a-saved').click(); $('a-code-go').click()")?;
+            lab.synced()?;
+            let after = ids(&lab.app);
+            ensure(after.len() == before.len() && !after.iter().any(|id| before.contains(id)), "an id of the old account is still used")?;
+            ensure(lab.app.account.files.unsaved().iter().all(|n| lab.app.live.contains_key(n)), &format!("not sent: {:?}", lab.app.account.files.unsaved()))?;
+            ensure(lab.app.waits("office-2"), "it was opened by itself")?;
+            let from = lab.site.seen().len();
+            lab.say("open:office-2")?;
+            lab.asked("/in", &["sid=secret1"], from)
+        })?;
+        self.check("an account deleted from another device takes nothing from this one, which can make a new one", |lab| {
+            lab.settled("office-2")?;
+            let wire = crate::account::Net(api.to_string());
+            let root = crate::account::Root::new(&user, &password);
+            let there = crate::account::login(&wire, &user, &root, "Elsewhere").map_err(|e| e.text())?;
+            let there = crate::account::Session { wire: &wire, user: &user, token: &there.session };
+            there.now().and_then(|_| there.erase(&root)).map_err(|e| e.text())?;
+            let names = lab.app.names();
+            lab.act(App::sync_look)?;
+            lab.holds("A.gate === '' && A.s.out && $('o-acct-note').textContent.includes('log in again')")?;
+            ensure(lab.app.names() == names && lab.app.live.contains_key("office-2"), "a profile went, or was closed")?;
+            lab.click("$('o-acct').click(); $('a-relog').click()")?;
+            lab.holds("A.view === 'login' && !$('a-which').hidden")?;
+            // The first screen takes over from an open dialog: there is nothing to cancel to.
+            lab.click("$('a-which-make').click(); window.was = A.s; acct({ ...was, gate: 'start' })")?;
+            lab.holds("A.view === 'make' && !$('adlg').querySelector('form:not([hidden]) [data-a=close]:not([hidden])')")?;
+            lab.click("acct(was); $('o-acct').click(); $('a-relog').click()")?;
+            lab.click(&format!("$('a-which-make').click(); $('a-new-user').value='{user}'; $('a-new-pass').value=$('a-new-pass2').value='{password}'; $('a-make-go').click()"))?;
+            lab.shows("[A.gate, A.view].join()", "code,code")?;
+            lab.click("$('a-saved').click(); $('a-code-go').click()")?;
+            lab.synced()?;
+            ensure(lab.app.names() == names, "a profile is gone")?;
+            lab.holds("!A.s.out && A.s.problem === ''")
+        })?;
+        self.check("nothing about the account went through a profile's proxy", |lab| {
+            let at = api.trim_start_matches("http://").split('/').next().unwrap_or_default();
+            ensure(!mock.asked().iter().any(|a| a.contains(at)), "a request went through the proxy")?;
+            ensure(!lab.site.seen().iter().any(|(path, _)| path.contains("account")), "a request went to a site")
         })
     }
 }

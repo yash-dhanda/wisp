@@ -70,6 +70,29 @@ Paste several links together and wisp offers them one at a time; none is opened 
 A profile is one page: a link or script that asks for a new window opens in that same page.
 Sign-in popups that report back to the page that opened them may not finish.
 
+## Accounts
+
+This is in the code and in no published version yet: the account server is not online.
+
+On Windows, macOS, Linux and iPhone wisp needs an account: a username and a password, no email. All your profiles belong to
+it. Log in on another device and they are there, already signed in and with their proxies; the device before is logged
+out, for an account is on one device at a time. If you used wisp before, your profiles move into the account you make.
+Save the recovery code: without it and the password nobody can open the account, us included. Profiles are locked on
+your device before they are sent; the server sees your username, device names, and the number, sizes and times of
+profiles, never what is in them or what they are called.
+
+**Anyone who logs in to your account gets all your profiles, already signed in to your sites. Do not share it.** To
+hand over one profile, use Share.
+
+wisp syncs when you log in, log out, quit, put a profile to sleep, every 3 minutes while something changes, and with
+Account > Sync now (on iPhone in Settings). What could not be sent is named and stays on the device. Once logged in wisp
+also works offline. Downloads do not travel, a profile over 6 MB is named and not sent, and sites that keep their login
+in IndexedDB (WhatsApp Web, for one) ask you to sign in again.
+
+Testing, on this computer only: start `site/worker/dev.sh 8801 <new folder>`, then `wisp --apptest accounts`. On a Mac
+also `ios/accounttest.sh` (two iPhones on one account) and `ios/mactest.sh` (an account made on the Mac, used on an
+iPhone, and back).
+
 ## Check
 
     cargo test -- --include-ignored
@@ -160,8 +183,7 @@ must run on the main thread, hence one test thread:
     cd wisp && cargo run --release
 
 Needs Rust (https://rustup.rs). Linux also needs `webkit2gtk-4.1`; macOS (14 or newer) and
-Windows need nothing else. Profiles stay on the machine that made them: they hold logins, so they
-are not in the repo.
+Windows need nothing else. Profiles hold logins, so they are not in the repo.
 
 ## iPhone
 

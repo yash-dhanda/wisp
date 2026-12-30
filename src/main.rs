@@ -69,6 +69,11 @@ mod scripthub;
 mod sharing;
 mod http;
 mod share;
+mod account;
+mod vault;
+mod record;
+mod sync;
+mod syncing;
 #[cfg(any(windows, test))]
 mod relay;
 mod fingerprint;
@@ -235,8 +240,13 @@ enum Msg {
     /// The webview that moves site data is on a page, or its page answered: (which job, address or answer).
     PorterAt(u64, String),
     PorterSaid(u64, String),
+    /// WebKit named the sites that saved something in that webview's profile.
+    #[cfg(target_os = "macos")]
+    PorterSites(u64, Vec<String>),
     /// A background thread of `sharing` is done.
     Share(u64, sharing::Answer),
+    /// Something a thread of `syncing` needs done here, of which turn it is.
+    Account(u64, syncing::Work),
     /// A DNS service the user chose was tried: its address, and why it cannot be used.
     #[cfg(windows)]
     Dns(String, Result<(), String>),
@@ -411,6 +421,8 @@ struct App {
     hub: scripthub::Hub,
     /// Sending a profile to someone and taking one in (see sharing.rs).
     sharing: sharing::Sharing,
+    /// The account everything here belongs to (see syncing.rs).
+    account: syncing::Syncing,
     /// Windows: what every profile with a proxy connects through. Started with the first one.
     #[cfg(windows)]
     relay: Option<relay::Relay>,
@@ -527,6 +539,7 @@ impl App {
             Arc::new(Mutex::new(ids.as_chunks::<16>().0.iter().map(|&id| (id, (0, None))).collect()))
         };
         let hub = scripthub::Hub::new(&root);
+        let account = syncing::Syncing::new(&root);
         let mut app = Self {
             host,
             proxy,
@@ -542,6 +555,7 @@ impl App {
             net_edit: None,
             hub,
             sharing: Default::default(),
+            account,
             #[cfg(windows)]
             relay: None,
             #[cfg(windows)]
@@ -574,6 +588,7 @@ impl App {
             }
             app.remember_net(&name);
         }
+        app.account_start();
         Ok(app)
     }
 
@@ -611,6 +626,7 @@ impl App {
         p.zoom = (tenths / 10.0).clamp(Self::ZOOM_MIN, Self::ZOOM_MAX);
         p.view.zoom(p.zoom)?;
         let _ = fs::write(file, format!("{:.1}", p.zoom));
+        self.touch(asker, "s");
         Ok(())
     }
 
@@ -637,6 +653,9 @@ impl App {
     /// wherever the keyboard is, sidebar included. Returns whether the sidebar needs redrawing.
     #[cfg(target_os = "macos")]
     fn menu(&mut self, word: &str) -> Res<bool> {
+        if !self.may_use() {
+            return Ok(false);
+        }
         if word == "switcher" {
             let _ = self.ui.focus();
             let _ = self.ui.evaluate_script("focusFind(true)");
@@ -702,6 +721,10 @@ impl App {
     fn open(&mut self, name: &str, url: Option<&str>) -> Res {
         if !self.live.contains_key(name) {
             self.eased_at = None; // one more awake: under pressure, another makes way for it
+            // From another device, and never opened here: its logins are put in place first.
+            if self.waits(name) {
+                return self.place(name, true, url);
+            }
         }
         self.load(name, url)?;
         self.queue.retain(|n| n != name);
@@ -716,11 +739,18 @@ impl App {
         if !valid_name(name) {
             return Err("Names use letters, digits, - and _ only.".into());
         }
+        // The one way to a page: nothing gets around the account here.
+        if !self.may_use() {
+            return Err("Log in to wisp first.".into());
+        }
         if self.live.contains_key(name) {
             return Ok(());
         }
         if self.sharing.moving(name) {
             return Err(format!("{name}'s logins are still being put in place. One moment.").into());
+        }
+        if self.waits(name) {
+            return self.place(name, false, url);
         }
         self.ghosts.retain(|(ghost, _)| ghost != name); // the name is a real profile again
         let dir = self.root.join(name);
@@ -897,6 +927,7 @@ impl App {
         }
         let first = cfg!(windows).then(|| url.to_string());
         self.live.insert(name.to_string(), Profile { view, _ctx: ctx, used: 0, loading: Some(Instant::now()), first, next: None, zoom });
+        self.touch(name, "la");
         self.estimate(true);
         Ok(())
     }
@@ -943,6 +974,7 @@ impl App {
                 let _ = fs::write(self.root.join(name).join("last_url"), url);
             }
             drop(p); // the webview goes first, then its cache
+            self.slept(name);
             quiet::trim(&self.root.join(name));
             #[cfg(target_os = "linux")]
             {
@@ -1037,6 +1069,9 @@ impl App {
     /// Write `.awake` for the next `restore`: awake profiles, most recently shown first, then
     /// any still waiting to wake.
     fn save_awake(&self) {
+        if !self.may_use() {
+            return; // nothing was awake, and what was last time is still to come
+        }
         let mut awake: Vec<(&String, u64)> = self.live.iter().map(|(n, p)| (n, p.used)).collect();
         awake.sort_by_key(|&(_, used)| std::cmp::Reverse(used));
         let names: Vec<&str> = awake
@@ -1064,6 +1099,10 @@ impl App {
             let Some(name) = self.queue.pop_front() else { return Ok(()) };
             if self.live.contains_key(&name) || !self.root.join(&name).is_dir() {
                 continue; // woken by hand meanwhile, or deleted
+            }
+            if self.waits(&name) && self.sharing.busy() {
+                self.queue.push_front(name); // its turn comes when the one before has its logins
+                return Ok(());
             }
             self.load(&name, None)?;
             if let Some(p) = self.live.get_mut(&name) {
@@ -1111,6 +1150,10 @@ impl App {
             if self.active.as_deref() != Some(name) {
                 quiet::hidden(&p.view);
             }
+            if let Some(site) = p.view.url().ok().and_then(|url| share::origin_of(&url)) {
+                self.account.seen.entry(name.to_string()).or_default().insert(site);
+            }
+            self.touch(name, "l");
         }
         self.hub_loaded(name);
         self.refresh()
@@ -1283,6 +1326,8 @@ impl App {
         let mut sites = Self::ads_on(&dir);
         if show { sites.insert(site) } else { sites.remove(&site) };
         fs::write(dir.join(Self::ADS_ON), sites.iter().map(String::as_str).collect::<Vec<_>>().join("\n"))?;
+        self.touch(name, "s");
+        let Some(p) = self.live.get(name) else { return Ok(()) };
         adblock::set_ads_on(&p.view, sites);
         p.view.reload()?;
         Ok(())
@@ -1323,6 +1368,7 @@ impl App {
         } else {
             set.remove(name);
         }
+        self.touch(name, "s");
         Ok(())
     }
 
@@ -1368,8 +1414,95 @@ impl App {
         net.label()
     }
 
+    /// A profile goes from this device, with everything of it that is here.
+    fn remove(&mut self, name: &str) -> Res {
+        self.yield_read();
+        self.shut(name);
+        self.sharing.session.remove(name);
+        #[cfg(windows)]
+        if let Some(relay) = &mut self.relay {
+            relay.dismiss(name);
+        }
+        self.drop_store(name);
+        // Out of sight at once and whole, then for good: wisp may be killed in between.
+        match self.account.files.discard(Some(name)) {
+            Ok(()) => self.account.files.empty_trash(),
+            Err(_) => {
+                let dir = self.root.join(name);
+                network::forget(&dir); // the stored password too: it may live outside the folder
+                fs::remove_dir_all(&dir)?;
+            }
+        }
+        self.watch_ghost(name);
+        self.pinned.remove(name);
+        self.lite.remove(name);
+        self.net.remove(name);
+        self.hub.library.profile_changed(name, None);
+        Ok(())
+    }
+
+    /// Have the profile's site data removed, which is not in its folder.
+    #[cfg_attr(target_os = "linux", allow(clippy::unused_self))]
+    fn drop_store(&self, name: &str) {
+        let dir = self.root.join(name);
+        // On macOS the site data lives outside the folder; remove it as well, once
+        // WebKit lets go of it. Its id is saved first, since the folder goes now.
+        #[cfg(target_os = "macos")]
+        if let Some(id) = fs::read(dir.join("store_id")).ok().and_then(|id| <[u8; 16]>::try_from(id).ok()) {
+            let mut pending = self.forget.lock().unwrap();
+            pending.insert(id, (0, None));
+            Self::save_forget(&self.root.join(".forget"), &pending);
+        }
+        #[cfg(target_os = "macos")]
+        self.forget_stores();
+        // Windows: the profile's site data is in the shared WebView2 folder.
+        #[cfg(windows)]
+        if let Ok(data) = fs::read_to_string(dir.join(win::DATA_FILE)) {
+            win::forget(&self.root, Path::new(data.trim()));
+        }
+        let _ = dir;
+    }
+
+    /// Give `old` the name `new`, which is free, with everything that goes by its name.
+    fn rename(&mut self, old: &str, new: &str) -> Res {
+        self.yield_read();
+        let reopen = self.active.as_deref() == Some(old);
+        self.close(old);
+        #[cfg(windows)]
+        if let Some(relay) = &mut self.relay {
+            relay.dismiss(old);
+        }
+        fs::rename(self.root.join(old), self.root.join(new))?;
+        self.watch_ghost(old);
+        if let Some(list) = self.sharing.session.remove(old) {
+            self.sharing.session.insert(new.to_string(), list);
+        }
+        if self.previous.as_deref() == Some(old) {
+            self.previous = Some(new.to_string());
+        }
+        self.hub.library.profile_changed(old, Some(new));
+        // The marker files moved with the folder.
+        for set in [&mut self.pinned, &mut self.lite] {
+            if set.remove(old) {
+                set.insert(new.to_string());
+            }
+        }
+        // So did the network files; the Keychain keeps the password under the store id.
+        if let Some(net) = self.net.remove(old) {
+            self.net.insert(new.to_string(), net);
+        }
+        self.touch(new, "s");
+        if reopen {
+            self.open(new, None)?;
+        }
+        Ok(())
+    }
+
     fn on_ui(&mut self, msg: &str) -> Res {
         let (cmd, arg) = msg.split_once(':').unwrap_or((msg, ""));
+        if self.account_cmd(cmd, arg) || (!self.may_use() && !matches!(cmd, "ready" | "drag")) {
+            return Ok(());
+        }
         match cmd {
             "open" => self.open(arg, None)?,
             "close" => self.close(arg),
@@ -1379,35 +1512,9 @@ impl App {
                 if self.sharing.moving(arg) {
                     return Err(format!("{arg}'s logins are still being put in place. One moment.").into());
                 }
-                self.shut(arg);
-                self.sharing.session.remove(arg);
-                #[cfg(windows)]
-                if let Some(relay) = &mut self.relay {
-                    relay.dismiss(arg);
-                }
-                let dir = self.root.join(arg);
-                // On macOS the site data lives outside the folder; remove it as well, once
-                // WebKit lets go of it. Its id is saved first, since the folder goes now.
-                #[cfg(target_os = "macos")]
-                if let Some(id) = fs::read(dir.join("store_id")).ok().and_then(|id| <[u8; 16]>::try_from(id).ok()) {
-                    let mut pending = self.forget.lock().unwrap();
-                    pending.insert(id, (0, None));
-                    Self::save_forget(&self.root.join(".forget"), &pending);
-                }
-                #[cfg(target_os = "macos")]
-                self.forget_stores();
-                // Windows: the profile's site data is in the shared WebView2 folder.
-                #[cfg(windows)]
-                if let Ok(data) = fs::read_to_string(dir.join(win::DATA_FILE)) {
-                    win::forget(&self.root, Path::new(data.trim()));
-                }
-                network::forget(&dir); // the stored password too: it may live outside the folder
-                fs::remove_dir_all(&dir)?;
-                self.watch_ghost(arg);
-                self.pinned.remove(arg);
-                self.lite.remove(arg);
-                self.net.remove(arg);
-                self.hub.library.profile_changed(arg, None);
+                self.account.files.deleting(arg)?;
+                self.remove(arg)?;
+                self.sync_soon();
             }
             "ren" => {
                 let (old, new) = arg.split_once(':').ok_or("bad rename")?;
@@ -1420,34 +1527,7 @@ impl App {
                 if self.sharing.moving(old) {
                     return Err(format!("{old}'s logins are still being put in place. One moment.").into());
                 }
-                let reopen = self.active.as_deref() == Some(old);
-                self.close(old);
-                #[cfg(windows)]
-                if let Some(relay) = &mut self.relay {
-                    relay.dismiss(old);
-                }
-                fs::rename(self.root.join(old), self.root.join(new))?;
-                self.watch_ghost(old);
-                if let Some(list) = self.sharing.session.remove(old) {
-                    self.sharing.session.insert(new.to_string(), list);
-                }
-                if self.previous.as_deref() == Some(old) {
-                    self.previous = Some(new.to_string());
-                }
-                self.hub.library.profile_changed(old, Some(new));
-                // The marker files moved with the folder.
-                for set in [&mut self.pinned, &mut self.lite] {
-                    if set.remove(old) {
-                        set.insert(new.to_string());
-                    }
-                }
-                // So did the network files; the Keychain keeps the password under the store id.
-                if let Some(net) = self.net.remove(old) {
-                    self.net.insert(new.to_string(), net);
-                }
-                if reopen {
-                    self.open(new, None)?;
-                }
+                self.rename(old, new)?;
             }
             "newprofile" => {
                 let (name, net) = network::parse(arg)?;
@@ -1504,6 +1584,7 @@ impl App {
                 };
                 network::save(&dir, &net)?; // a password of `network::KEEP` leaves the stored one
                 self.remember_net(&name);
+                self.touch(&name, "s");
                 // Windows: a profile that gets a proxy, or loses it, moves to another WebView2
                 // folder. Its logins go along. Saved first, so it cannot open the old way again.
                 #[cfg(windows)]
@@ -1608,7 +1689,7 @@ impl App {
         let url = self.active_view().and_then(|v| v.url().ok()).unwrap_or_default();
         let pinned: Vec<&String> = self.pinned.iter().collect();
         let lite: Vec<&String> = self.lite.iter().collect();
-        let loading: Vec<&String> = self.loading().collect();
+        let loading: Vec<&String> = self.loading().chain(self.sharing.placed_now()).collect();
         // The page each awake profile is on, for the sidebar's second line and the find box.
         let sites: Vec<String> = self
             .live
@@ -1618,9 +1699,10 @@ impl App {
         // Profiles with a proxy and where it points, for the row's "proxy" mark and its tooltip.
         let proxied: Vec<String> = self.net.iter().map(|(name, net)| format!("{name:?}:{:?}", self.net_label(name, net))).collect();
         let extra = format!(
-            "{{pinned:{pinned:?},lite:{lite:?},loading:{loading:?},ads:{{{}}},sites:{{{}}},prev:{:?},wispMB:{},freeMB:{},floorMB:{},pressure:{},proxied:{{{}}},{}}}",
+            "{{pinned:{pinned:?},lite:{lite:?},loading:{loading:?},ads:{{{}}},sites:{{{}}},account:{},prev:{:?},wispMB:{},freeMB:{},floorMB:{},pressure:{},proxied:{{{}}},{}}}",
             self.ads(),
             sites.join(","),
+            self.account_state(),
             self.previous.as_deref().unwrap_or(""),
             self.wisp_kb / 1024,
             self.free_kb / 1024,
@@ -1677,12 +1759,20 @@ impl App {
             Msg::Install(profile, url) => self.hub_install_link(&profile, &url),
             Msg::Read(profile, kind, raw) => self.hub_read(&profile, kind, &raw),
             Msg::Offer(url) => {
-                self.share_offer(&url);
+                if self.may_use() {
+                    self.share_offer(&url);
+                }
                 return;
             }
             Msg::PorterAt(id, url) => self.porter_at(id, &url),
             Msg::PorterSaid(id, raw) => self.porter_said(id, &raw),
+            #[cfg(target_os = "macos")]
+            Msg::PorterSites(id, sites) => self.sites_found(id, sites),
             Msg::Share(id, answer) => self.share_answer(id, answer),
+            Msg::Account(turn, work) => match self.account_work(turn, work) {
+                Ok(false) => return,
+                done => done.map(drop),
+            },
             #[cfg(windows)]
             Msg::Dns(url, tried) => self.dns_tried(url, tried),
             Msg::Update(version) => {
@@ -1709,6 +1799,9 @@ impl App {
         if self.sharing.due().is_some_and(|t| now >= t) {
             done.push(self.share_step());
         }
+        if now >= self.account_due() {
+            done.extend(self.account_tick(now));
+        }
         for done in done {
             self.sync(&done.err().map(|e| e.to_string()).unwrap_or_default());
         }
@@ -1716,7 +1809,7 @@ impl App {
 
     /// When `tick` must run next.
     fn next_tick(&self) -> Instant {
-        [self.hub.fetch_due(), self.sharing.due()].into_iter().flatten().fold(self.due(), Instant::min)
+        [self.hub.fetch_due(), self.sharing.due(), Some(self.account_due())].into_iter().flatten().fold(self.due(), Instant::min)
     }
 
     fn layout(&self) {
@@ -2140,8 +2233,8 @@ fn main() -> Res {
             return Ok(());
         }
         #[cfg(any(windows, target_os = "macos"))]
-        ["--apptest"] | ["--apptest", "second-lock"] => {
-            if let Err(failed) = apptest::run(args.len() == 2) {
+        ["--apptest"] | ["--apptest", "second-lock" | "accounts" | "iphone"] => {
+            if let Err(failed) = apptest::run(args.get(1).map_or("", String::as_str)) {
                 println!("FAIL {failed}");
                 std::process::exit(1);
             }
@@ -2174,9 +2267,12 @@ fn main() -> Res {
         app.max_live = 0;
         app.floor_mb = 0;
         app.bench = true;
+        app.account.free = true;
         stores::track();
         stores::catch_stop();
-    } else if let Err(e) = app.restore() {
+    } else if app.may_use()
+        && let Err(e) = app.restore()
+    {
         eprintln!("wisp: could not wake every profile from last time: {e}");
     }
 
@@ -2212,18 +2308,26 @@ fn main() -> Res {
                 }
             },
             Event::WindowEvent { event: WindowEvent::Resized(_), .. } => app.layout(),
+            // The user turns to something else: a good moment to send what changed.
+            Event::WindowEvent { event: WindowEvent::Focused(false), .. } => app.sync_soon_if_needed(),
             #[cfg(not(target_os = "macos"))]
             Event::WindowEvent { event: WindowEvent::ThemeChanged(theme), .. } => paint_ground(&app.host.window, theme),
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
                 if bench.is_none() {
                     app.save_awake(); // which profiles to wake next start
-                    app.close_all(); // and each profile's address
-                    *flow = ControlFlow::Exit;
+                    if app.account_quit() {
+                        app.close_all(); // and each profile's address
+                        *flow = ControlFlow::Exit;
+                    }
                 } else {
                     done = true; // the bench still has to clean up
                 }
             }
             _ => {}
+        }
+        if app.account.quit_now() {
+            app.close_all();
+            *flow = ControlFlow::Exit;
         }
         if *flow == ControlFlow::Exit {
             return;
