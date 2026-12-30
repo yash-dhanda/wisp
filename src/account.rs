@@ -615,6 +615,34 @@ mod tests {
     }
 
     #[test]
+    fn a_200_that_is_not_the_promised_answer_is_none_for_any_request() {
+        let (root, key) = (Root([1; 32]), [2; 32]);
+        let new = New { user: "u", root: &root, data: &key, recovery: &[3; 20], device: "d" };
+        // A page of the Wi-Fi, an answer cut off, and things that are JSON but no object.
+        for body in ["<html><body>Sign in to the Wi-Fi</body></html>", "", "{", r#"{"version":2"#, "[]", "null", "true", "\"ok\"", "200"] {
+            let wire = says(200, body);
+            let s = Session { wire: &wire, user: "u", token: "t" };
+            let all = [
+                ("state", s.state().err()), ("now", s.now().err()), ("release", s.release().err()), ("password", s.password(&root, &root, &key).err()),
+                ("records", s.records().err()), ("put", s.put(COMMON, 2, b"x").err()), ("delete", s.delete(COMMON, 2).err()), ("erase", s.erase(&root).err()),
+                ("login", login(&wire, "u", &root, "d").err()), ("recover", recover(&wire, "u", &[3; 20], &root, "d").err()), ("new", create(&says(201, body), &new).err()),
+            ];
+            for (what, said) in all {
+                assert!(matches!(said, Some(Fault::Other(_))), "{what}: {body}");
+            }
+        }
+        // An object without what was promised, or with another status than that.
+        for (status, body) in [(200, "{}"), (200, r#"{"version":1}"#), (200, r#"{"version":"2"}"#), (200, r#"{"version":null}"#), (201, r#"{"version":2}"#), (204, r#"{"version":2}"#)] {
+            assert!(Session { wire: &says(status, body), user: "u", token: "t" }.put(COMMON, 2, b"x").is_err(), "{status} {body}");
+        }
+        for status in [201, 202, 204, 302] {
+            let wire = says(status, "{}");
+            let s = Session { wire: &wire, user: "u", token: "t" };
+            assert!(s.release().is_err() && s.delete(COMMON, 2).is_err() && s.erase(&root).is_err(), "{status}");
+        }
+    }
+
+    #[test]
     fn a_list_with_anything_odd_in_it_is_no_list() {
         let list = |body: &str| Session { wire: &says(200, body), user: "u", token: "t" }.records();
         let one = format!(r#"{{"id":"{COMMON}","version":3,"size":10,"at":1,"gone":false}}"#);

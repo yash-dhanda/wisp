@@ -1368,6 +1368,43 @@ mod tests {
     }
 
     #[test]
+    fn a_list_that_cannot_be_read_is_not_an_empty_account() {
+        let (wire, data) = (Fake::default(), account::random());
+        let mut a = Device::new("a", data).with(&wire, "active");
+        a.sign_in("changed", "1");
+        a.sign_in("same", "s");
+        synced(a.sync(&wire, Goal::Quiet));
+        a.sign_in("changed", "2"); // not sent yet
+        let (items, all, puts) = (a.files.items(), a.all(), wire.kept.lock().unwrap().puts);
+        let entry = |id: &str, version: &str| format!(r#"{{"id":"{id}","version":{version},"size":9,"at":1,"gone":false}}"#);
+        let good = format!(r#"{{"records":[{},{}]}}"#, entry(&items[0].id, "1"), entry(&items[1].id, "1"));
+        let mut lists: Vec<(u16, String)> = (0..good.len()).map(|n| (200, good[..n].to_string())).collect();
+        lists.extend(["<html><body>Sign in to the Wi-Fi</body></html>", "{}", "[]", "null", r#"{"records":null}"#, r#"{"records":{}}"#, r#"{"records":"[]"}"#, r#"{"error":"No."}"#].map(|t| (200, t.to_string())));
+        // One bad entry next to a good one.
+        let bad = [entry("", "1"), entry("../x", "1"), entry(&items[1].id.to_uppercase(), "1"), entry(&items[1].id, "0"), entry(&items[1].id, "-1"), entry(&items[1].id, "1.5"), entry(&items[1].id, "\"1\""), entry(&items[1].id, "null"), "{}".into(), "null".into(), "7".into()];
+        lists.extend(bad.map(|b| (200, format!(r#"{{"records":[{},{b}]}}"#, entry(&items[0].id, "1")))));
+        // A list that would do, or an empty one, with another status.
+        lists.extend([201, 202, 204, 206, 302, 404, 500].into_iter().flat_map(|status| [(status, good.clone()), (status, r#"{"records":[]}"#.to_string())]));
+        for (status, list) in lists {
+            let said = list.clone();
+            wire.lie(move |method, path| (method == "GET" && path == "/records").then(|| Ok((status, said.clone().into_bytes()))));
+            for state in ["active", "handover"] {
+                wire.set(&a.token, state);
+                assert!(a.sync(&wire, Goal::Full).is_err(), "{status} {list}");
+                assert_eq!((a.files.items(), a.all()), (items.clone(), all.clone()), "{status} {list}");
+                let kept = wire.kept.lock().unwrap();
+                assert_eq!((kept.puts, kept.sessions[0].1), (puts, state), "{status} {list}");
+            }
+        }
+        wire.honest();
+        wire.set(&a.token, "active");
+        synced(a.sync(&wire, Goal::Quiet));
+        assert_eq!(a.all(), pairs(&[("changed", "2"), ("same", "s")]));
+        let kept = wire.kept.lock().unwrap();
+        assert_eq!((kept.records.len(), kept.records[&items[0].id].0), (2, 2), "the change went up as the next version of the same record");
+    }
+
+    #[test]
     fn an_older_version_from_the_server_is_refused() {
         let (wire, data) = (Fake::default(), account::random());
         let mut a = Device::new("a", data).with(&wire, "active");
@@ -1460,6 +1497,52 @@ mod tests {
         synced(a.sync(&wire, Goal::Full));
         assert_eq!(a.all(), pairs(&[("new", "n"), ("same", "s"), ("work", "2")]));
         assert!(a.files.unsaved().is_empty());
+    }
+
+    #[test]
+    fn a_page_of_the_wifi_is_not_the_servers_word_that_it_has_a_profile() {
+        for page in ["<html><body>Sign in to the Wi-Fi</body></html>", r#"{"version":2"#, "{}", r#"{"version":7}"#, ""] {
+            let (wire, data) = (Fake::default(), account::random());
+            let mut a = Device::new("a", data).with(&wire, "active");
+            for name in ["deleted", "same", "work"] {
+                a.sign_in(name, "1");
+            }
+            synced(a.sync(&wire, Goal::Quiet));
+            a.sign_in("work", "2");
+            a.sign_in("new", "n");
+            let answer = |wire: &Fake, methods: &'static [&str]| wire.lie(move |method, path| (methods.contains(&method) && path != "/state").then(|| Ok((200, page.as_bytes().to_vec()))));
+            // Logging out sends everything first, and names what was not taken.
+            answer(&wire, &["PUT"]);
+            assert!(a.sync(&wire, Goal::Full).is_err(), "{page}");
+            assert_eq!(a.files.unsaved(), ["new", "work"], "{page}");
+            // Handing over: neither that nor an answer like it to /release ends it.
+            wire.set(&a.token, "handover");
+            assert!(a.sync(&wire, Goal::Look).is_err(), "{page}");
+            assert_eq!(wire.kept.lock().unwrap().sessions[0].1, "handover", "{page}");
+            // Replaced: both stay, whatever is said to the one the server may still take.
+            wire.set(&a.token, "replaced");
+            let _ = a.sync(&wire, Goal::Look);
+            assert_eq!((a.files.safe(), a.files.unsaved()), (vec!["deleted".to_string(), "same".to_string()], vec!["new".to_string(), "work".to_string()]), "{page}");
+            wire.honest();
+            assert!(matches!(a.sync(&wire, Goal::Look), Ok(End::Replaced(_, t)) if t.len() == 1 && t[0].name == "work"), "{page}");
+            a.leave().unwrap();
+            assert_eq!(a.all(), pairs(&[("work", "2")]), "{page}");
+            // Logged in here again.
+            wire.set(&a.token, "active");
+            synced(a.sync(&wire, Goal::Full));
+            assert_eq!(a.all(), pairs(&[("deleted", "1"), ("new", "n"), ("same", "1"), ("work", "2")]), "{page}");
+            // One deleted here is not forgotten before the server knows.
+            if !page.starts_with('{') || page.ends_with("2") {
+                a.files.deleting("deleted").unwrap();
+                a.remove("deleted".into()).unwrap();
+                answer(&wire, &["DELETE"]);
+                assert!(a.sync(&wire, Goal::Quiet).is_err(), "{page}");
+                assert_eq!(a.files.removed().len(), 1, "{page}");
+                wire.honest();
+                synced(a.sync(&wire, Goal::Quiet));
+                assert_eq!((a.files.removed().len(), wire.alive().len()), (0, 3), "{page}");
+            }
+        }
     }
 
     #[test]
