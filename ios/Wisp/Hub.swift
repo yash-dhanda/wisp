@@ -521,6 +521,7 @@ final class Hub: NSObject, ObservableObject {
     /// Someone else looks names up now: profiles without a proxy start over.
     func reroute() {
         data.callers.lookup = lookup
+        for (id, s) in sessions where s.way.proxy.kind == .none { data.helper?.cut(id) } // ones that are closing too
         for name in live.keys where !proxies.isProxied(name) { rewire(name) }
     }
 

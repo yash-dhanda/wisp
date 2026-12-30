@@ -243,6 +243,18 @@ final class HubDataTests: XCTestCase {
         watch.cancel()
     }
 
+    func testARenamedProfileGoesOnBeingCounted() async throws {
+        hub.setCounting(true)
+        try await open("old", "a", spec())
+        let used = hub.data.traffic.session("old")
+        XCTAssertTrue(hub.rename("old", "new"))
+        try await loaded("a")
+        hub.go(url("b"))
+        try await loaded("b")
+        XCTAssertGreaterThan(hub.data.traffic.session("new"), used)
+        XCTAssertEqual(hub.data.traffic.session("old"), 0)
+    }
+
     func testTotalsOutliveARunARenameAndADeletedProfile() async throws {
         hub.setCounting(true)
         for n in ["a", "b"] { try hub.profiles.create(n) }

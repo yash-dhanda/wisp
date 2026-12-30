@@ -1,5 +1,6 @@
 #!/bin/sh
-# Proxy leak tests in the iOS Simulator: starts the stand-in site and proxies on this Mac, runs ProxyLeakTests.
+# Proxy leak tests in the iOS Simulator: starts the stand-in site and proxies on this Mac, runs ProxyLeakTests, and then
+# the same with every page going through wisp's helper (ProxyLeakHelperTests).
 # Usage: ios/leaktest/run.sh [simulator name or id]
 set -e
 cd "$(dirname "$0")/.."
@@ -14,4 +15,4 @@ kill -0 $server
 command -v xcodegen >/dev/null || PATH="$PATH:/opt/homebrew/bin"
 xcodegen generate >/dev/null
 TEST_RUNNER_WISP_LEAK_SITE="$(scutil --get LocalHostName).local" xcodebuild test -project Wisp.xcodeproj -scheme Wisp -destination "$dest" \
-  -only-testing:WispTests/ProxyLeakTests
+  -only-testing:WispTests/ProxyLeakTests -only-testing:WispTests/ProxyLeakHelperTests
