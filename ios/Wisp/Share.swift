@@ -56,13 +56,21 @@ struct SharedProfile: Equatable, CustomStringConvertible, CustomDebugStringConve
     }
 
     init(json data: Data) throws {
-        guard let m = try JSONSerialization.jsonObject(with: data) as? [String: Any], m["wisp"] as? String == "1" else { throw Unreadable() }
+        guard let m = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw Unreadable() }
+        try self.init(fields: m)
+    }
+
+    /// Also what an account's record holds (see `ProfileRecord`).
+    init(fields m: [String: Any]) throws {
+        guard m["wisp"] as? String == "1" else { throw Unreadable() }
         func words(_ a: Any?) -> [String]? { (a as? [Any])?.map { $0 as? String ?? "" } }
         func rows(_ key: String) -> [[String]] { (m[key] as? [Any] ?? []).compactMap(words) }
         let flags = (m["flags"] as? String ?? "").split(separator: " ").map(String.init)
         var proxy = ProxySpec()
         if let f = words(m["proxy"]), f.count == 5, let kind = ProxyKind(rawValue: f[0]), kind != .none,
            case .success(let spec) = proxyForm(kind, f[1], f[2], f[3], f[4]) { proxy = spec }
+        // One that this wisp cannot read is still a proxy: the profile must not go direct for it.
+        let unread = proxy.kind == .none && !(m["proxy"] == nil || m["proxy"] is NSNull || words(m["proxy"])?.first == "none")
         var storage: [String: [String: String]] = [:]
         for site in m["storage"] as? [Any] ?? [] {
             guard let s = site as? [Any], let origin = s.first as? String, validOrigin(origin), s.count > 1 else { continue }
@@ -76,13 +84,7 @@ struct SharedProfile: Equatable, CustomStringConvertible, CustomDebugStringConve
         let seed = m["seed"] as? String ?? ""
         self.init(
             name: (m["name"] as? String).flatMap { validName($0) ? $0 : nil } ?? "shared",
-            cookies: Array(rows("cookies").compactMap { f -> WebCookie? in
-                guard f.count == 6 else { return nil }
-                let on = f[5].contains
-                let c = WebCookie(name: f[0], value: f[1], domain: f[2], hostOnly: on("o"), path: f[3], expires: max(Int64(f[4]) ?? 0, 0),
-                                  secure: on("s"), httpOnly: on("h"), sameSite: on("l") ? "lax" : on("t") ? "strict" : on("n") ? "none" : "")
-                return validCookie(c) ? c : nil
-            }.prefix(cookiesMax)),
+            cookies: Array(rows("cookies").compactMap(Self.cookie).prefix(cookiesMax)),
             storage: storage,
             history: Array(rows("history").filter { $0.count == 2 && $0[0].hasPrefix("http") }.map { Page(url: $0[0], title: $0[1]) }.prefix(200)),
             lastURL: (last.hasPrefix("http://") || last.hasPrefix("https://")) && last.count <= 8192 ? last : nil,
@@ -92,10 +94,21 @@ struct SharedProfile: Equatable, CustomStringConvertible, CustomDebugStringConve
                 UInt8(seed.dropFirst($0).prefix(2), radix: 16)!
             },
             proxy: proxy,
-            locked: proxy.kind != .none || flags.contains("lock"))
+            locked: proxy.kind != .none || unread || flags.contains("lock"))
     }
 
-    func json() throws -> Data {
+    /// One row of "cookies", nil when it does not fit.
+    static func cookie(_ f: [String]) -> WebCookie? {
+        guard f.count == 6 else { return nil }
+        let on = f[5].contains
+        let c = WebCookie(name: f[0], value: f[1], domain: f[2], hostOnly: on("o"), path: f[3], expires: max(Int64(f[4]) ?? 0, 0),
+                          secure: on("s"), httpOnly: on("h"), sameSite: on("l") ? "lax" : on("t") ? "strict" : on("n") ? "none" : "")
+        return validCookie(c) ? c : nil
+    }
+
+    func json() throws -> Data { try JSONSerialization.data(withJSONObject: fields()) }
+
+    func fields() -> [String: Any] {
         var m: [String: Any] = ["wisp": "1", "name": name, "from": "ios"]
         m["flags"] = [pinned ? "pinned" : nil, lite ? "lite" : nil, locked ? "lock" : nil].compactMap { $0 }.joined(separator: " ")
         if let lastURL { m["last_url"] = lastURL }
@@ -108,7 +121,7 @@ struct SharedProfile: Equatable, CustomStringConvertible, CustomDebugStringConve
             return [c.name, c.value, c.domain, c.path, String(c.expires), flags]
         }
         m["storage"] = storage.sorted { $0.key < $1.key }.map { [$0.key, $0.value.sorted { $0.key < $1.key }.map { [$0.key, $0.value] }] as [Any] }
-        return try JSONSerialization.data(withJSONObject: m)
+        return m
     }
 
     func seal(key: Data) throws -> Data {

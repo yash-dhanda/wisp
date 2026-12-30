@@ -46,7 +46,10 @@ targets:
   WispTests:
     type: bundle.unit-test
     platform: iOS
-    sources: [WispTests]
+    sources:
+      - path: WispTests
+      - path: ../site/worker/account-vectors.json
+        buildPhase: resources
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES
