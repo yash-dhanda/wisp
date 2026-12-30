@@ -143,7 +143,7 @@ def has(flag):
 
 def seed(sim):
     """SEEDED profiles on the first Simulator, as folders, as they were before there were accounts."""
-    data = subprocess.check_output(["xcrun", "simctl", "get_app_container", sim, "app.wisp.ios", "data"], text=True).strip()
+    data = subprocess.check_output(["xcrun", "simctl", "get_app_container", sim, "xyz.yashnas.wisp", "data"], text=True).strip()
     support = os.path.join(data, "Library", "Application Support")
     for home in ("profiles-twoa", "profiles-twob"):
         shutil.rmtree(os.path.join(support, home), ignore_errors=True)
@@ -180,7 +180,7 @@ def main():
         products = os.path.join(HERE, "build", "dd-two", "Build", "Products", "Debug-iphonesimulator", "Wisp.app")
         for sim in (FIRST, SECOND):
             subprocess.run(["xcrun", "simctl", "bootstatus", sim, "-b"], stdout=subprocess.DEVNULL, check=True)
-            subprocess.run(["xcrun", "simctl", "uninstall", sim, "app.wisp.ios"], check=True)
+            subprocess.run(["xcrun", "simctl", "uninstall", sim, "xyz.yashnas.wisp"], check=True)
             subprocess.run(["xcrun", "simctl", "install", sim, products], check=True)
         seed(FIRST)
         for sim, test in ((FIRST, "testFirst"), (SECOND, "testSecond")):

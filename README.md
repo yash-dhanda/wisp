@@ -74,7 +74,7 @@ Sign-in popups that report back to the page that opened them may not finish.
 
 This is in the code and in no published version yet: the account server is not online.
 
-On Windows, macOS, Linux and iPhone wisp needs an account: a username and a password, no email. All your profiles belong to
+On Windows, macOS, Linux, Android and iPhone wisp needs an account: a username and a password, no email. All your profiles belong to
 it. Log in on another device and they are there, already signed in and with their proxies; the device before is logged
 out, for an account is on one device at a time. If you used wisp before, your profiles move into the account you make.
 Save the recovery code: without it and the password nobody can open the account, us included. Profiles are locked on
@@ -250,11 +250,10 @@ Build it on a Mac with Xcode 15 or newer:
     brew install xcodegen
     cd ios && xcodegen generate && open Wisp.xcodeproj
 
-Pick your Apple ID team under Signing & Capabilities, plug in the iPhone, and press Run. For a
+The team in `ios/project.yml` is the author's paid one: put your own there as `DEVELOPMENT_TEAM`, plug in the iPhone, and press Run. For a
 sideload IPA instead (iloader / SideStore), run `ios/build-ipa.sh`; it writes `dist/wisp-ios.ipa`.
-If Xcode says the bundle id `app.wisp.ios` is taken, change `PRODUCT_BUNDLE_IDENTIFIER` in
-`ios/project.yml`. Running `xcodegen generate` again resets the signing team you picked in Xcode;
-set `DEVELOPMENT_TEAM` in the settings of `ios/project.yml` to keep it.
+If Xcode says the bundle id `xyz.yashnas.wisp` is taken, change `PRODUCT_BUNDLE_IDENTIFIER` in
+`ios/project.yml` too. A team picked in Xcode is lost at the next `xcodegen generate`.
 
 Last built and tested on 2026-12-30 with Xcode 27.3 for the iOS 27.3 Simulator. It has not been run on a
 real iPhone yet.

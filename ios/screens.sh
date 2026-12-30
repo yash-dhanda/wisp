@@ -11,7 +11,7 @@ for name in "iPhone 15" "iPhone 16" "iPhone 17" "iPhone 17 Pro" "iPhone 17 Pro M
     xcrun simctl list devices available | grep -q "^    $name (" ||
         xcrun simctl create "$name" "com.apple.CoreSimulator.SimDeviceType.$(echo "$name" | tr ' ' '-')" "$runtime" >/dev/null
     dest="$dest -destination 'platform=iOS Simulator,name=$name'"
-    { xcrun simctl bootstatus "$name" -b && xcrun simctl uninstall "$name" app.wisp.ios; } >/dev/null &
+    { xcrun simctl bootstatus "$name" -b && xcrun simctl uninstall "$name" xyz.yashnas.wisp; } >/dev/null &
 done
 wait
 xcodegen generate -q
