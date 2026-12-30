@@ -37,7 +37,16 @@ struct RootView: View {
             }
         }
         .animation(.easeOut(duration: 0.18), value: switcher)
-        .onAppear { hub.restore() }
+        .onAppear {
+            hub.restore()
+            hub.deliverLink() // one that waited for the log in
+            if hub.state.pending != nil { switcher = true }
+        }
+        .onChange(of: s.arrivals) { _, _ in
+            // A link from another app: whatever is over the page makes way, and if a profile must be chosen, the list shows.
+            (pages, settings, proxy, cookies, data) = (false, false, nil, nil, nil)
+            switcher = hub.state.pending != nil
+        }
         .sheet(item: $proxy) { target in
             ProxyView(target: target, onSaved: { if target.isNew { switcher = false } })
         }

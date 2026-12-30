@@ -50,6 +50,10 @@ struct SwitcherView: View {
             .padding(.top, 8)
 
             if let m = s.message { Banner(text: m) { hub.dismissMessage() } }
+            if let link = s.pending {
+                let site = link.host().map { $0.hasPrefix("www.") ? String($0.dropFirst(4)) : $0 } ?? "the link"
+                Banner(text: s.all.isEmpty ? "Make a profile to open \(site) in it." : "Tap a profile to open \(site) in it.") { hub.forgetLink() }
+            }
             UpdateNotice(updates: hub.updates, card: .secondarySystemGroupedBackground)
 
             TextField("Find or create profile", text: $query)

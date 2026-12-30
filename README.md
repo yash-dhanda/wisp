@@ -213,6 +213,10 @@ and shows a small notice when there is one. iOS does not let an app update itsel
 download page. The check goes out directly, not through a profile's proxy, and sends nothing about you;
 "Check for Updates" in Settings turns it off.
 
+**Links from other apps.** wisp is ready to open them as the default browser: with one profile straight away, otherwise in the
+profile you tap. iOS offers wisp as the default only once Apple has allowed it, which has not happened yet
+([docs/default-browser.md](docs/default-browser.md)).
+
 **Bookmarks and history.** Bookmarks are one list for every profile: "Bookmark" in the menu. Each
 profile keeps its own history (the last 200 pages), which goes with the profile when it is deleted.
 Both show under the address bar as you type, and in "Bookmarks and History" in the menu, where you can

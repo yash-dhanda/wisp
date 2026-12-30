@@ -24,6 +24,10 @@ struct HubState {
     /// Proxied profiles: "socks5 host:port", or "proxy lost" when the settings cannot be read.
     var proxied: [String: String] = [:]
     var leaving: Leaving?
+    /// A link from another app, waiting for a profile to open it in.
+    var pending: URL?
+    /// Goes up with each link from another app, for the screens to make way for it.
+    var arrivals = 0
     var bookmarks: [Page] = []
     /// The pages the profile on screen visited, newest first.
     var history: [Page] = []
@@ -85,6 +89,8 @@ final class Hub: NSObject, ObservableObject {
     private var waiting: [String: [WebCookie]] = [:]
     private var proxied: [String: String] = [:]
     private var leaving: Leaving?
+    private var pending: URL?
+    private var arrivals = 0
     private var bookmarks: [Page]
     private var active: String?
     private var previous: String?
@@ -162,17 +168,25 @@ final class Hub: NSObject, ObservableObject {
 
     // MARK: opening, switching, sleeping
 
-    func open(_ name: String) {
+    /// `takingLink`: the user chose this profile, so a link that waits is for it.
+    func open(_ name: String, takingLink: Bool = true) {
         guard validName(name) else {
             message = "Names use letters, digits, - and _ only."
             return publish()
         }
-        do { try wake(name) } catch {
+        let link = takingLink ? pending : nil
+        let awake = live[name] != nil
+        do { try wake(name, first: link) } catch {
             message = "Could not open \(name): \(error.localizedDescription)"
             relabel(name)
             return publish()
         }
         show(name)
+        if let link, let l = live[name] {
+            pending = nil
+            l.seen = nil
+            if awake { if l.filling { l.wanted = link } else { l.view.load(URLRequest(url: link)) } }
+        }
         evict()
         publish()
     }
@@ -183,7 +197,8 @@ final class Hub: NSObject, ObservableObject {
         publish()
     }
 
-    private func wake(_ name: String) throws {
+    /// `first`: the address a new page starts at, in place of the one it was on.
+    private func wake(_ name: String, first: URL? = nil) throws {
         if live[name] != nil { return }
         guard mayOpen else { throw AccountTrouble("log in to wisp first.") }
         try profiles.create(name)
@@ -219,6 +234,7 @@ final class Hub: NSObject, ObservableObject {
         view.isFindInteractionEnabled = true
         let l = Live(view: view, used: 0)
         l.history = profiles.history(name)
+        l.wanted = first
         l.watch = [
             view.observe(\.url) { [weak self] v, _ in MainActor.assumeIsolated { self?.changed(v) } },
             view.observe(\.isLoading) { [weak self] v, _ in MainActor.assumeIsolated { self?.changed(v) } },
@@ -613,6 +629,34 @@ final class Hub: NSObject, ObservableObject {
         stay()
     }
 
+    // MARK: links from other apps
+
+    /// A web link from another app; wisp may be the default browser. It goes to that address and nowhere else, in a profile
+    /// the user chose: the only one there is, or the one opened next. Until then no profile asks for it.
+    func openLink(_ url: URL) {
+        guard ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { return }
+        pending = url
+        arrivals += 1
+        deliverLink()
+        publish()
+    }
+
+    /// Open the waiting link if there is nothing to choose: when it arrives, and once the account lets pages open.
+    func deliverLink() {
+        guard let url = pending, mayOpen else { return }
+        if takeShareLink?(url.absoluteString, active) == true {
+            pending = nil
+            return publish()
+        }
+        let names = profiles.names()
+        if names.count == 1 { open(names[0]) }
+    }
+
+    func forgetLink() {
+        pending = nil
+        publish()
+    }
+
     // MARK: the page on screen
 
     private func current() -> WKWebView? { active.flatMap { live[$0]?.view } }
@@ -776,6 +820,8 @@ final class Hub: NSObject, ObservableObject {
             snapshots: snapshots,
             proxied: proxied,
             leaving: leaving,
+            pending: pending,
+            arrivals: arrivals,
             bookmarks: bookmarks,
             history: active.flatMap { live[$0]?.history } ?? [],
             dns: dnsNow,

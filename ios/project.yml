@@ -32,6 +32,12 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}
+        # Web links from other apps, for wisp as the default browser. iOS offers it once the app also has Apple's
+        # default browser entitlement (docs/default-browser.md).
+        CFBundleURLTypes:
+          - CFBundleURLName: Web
+            CFBundleTypeRole: Viewer
+            CFBundleURLSchemes: [http, https]
         UIBackgroundModes: [audio]
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true

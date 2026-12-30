@@ -139,7 +139,7 @@ extension Hub {
         try FileManager.default.moveItem(at: made.root.appendingPathComponent(p.name), to: profiles.root.appendingPathComponent(name))
         noticeNew(name)
         if name == p.name { account?.untouch(name) } // it is as the account has it
-        if shown { open(name) } else if awake { openBehind(name) }
+        if shown { open(name, takingLink: false) } else if awake { openBehind(name) }
         return name
     }
 

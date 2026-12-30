@@ -45,6 +45,10 @@ struct WispApp: App {
     }
 
     var body: some Scene {
-        WindowGroup { AccountGate { RootView() }.environmentObject(hub).environmentObject(sharing).environmentObject(account) }
+        WindowGroup {
+            AccountGate { RootView() }
+                .onOpenURL { hub.openLink($0) } // here, so that a link is kept while the account's screens are up
+                .environmentObject(hub).environmentObject(sharing).environmentObject(account)
+        }
     }
 }
