@@ -2255,7 +2255,13 @@ fn main() -> Res {
     // Bench profiles are throwaway: keep them out of the real profile folder.
     let root = match bench {
         Some(_) => std::env::temp_dir().join(format!("wisp-bench-{}", std::process::id())),
-        None => data_root(),
+        // A debug build can be tried by hand in a folder of its own. Being outside wisp's own, it
+        // has the test Keychain entry too (`network::secret::service`) and no account server.
+        None => match std::env::var_os("WISP_DATA").filter(|_| cfg!(debug_assertions)).map(PathBuf::from) {
+            Some(dir) if dir.is_absolute() && !dir.starts_with(data_root()) => dir,
+            Some(_) => return Err("WISP_DATA must be a full path outside wisp's own folder".into()),
+            None => data_root(),
+        },
     };
 
     let event_loop = EventLoopBuilder::<Msg>::with_user_event().build();
