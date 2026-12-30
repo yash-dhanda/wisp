@@ -23,7 +23,7 @@ extension Hub {
     // MARK: reading one
 
     /// A profile as it is now. `known` is what its record has. No page of any site is loaded, and the page on screen is left alone.
-    func now(_ name: String, known: SharedProfile?) async throws -> ProfileNow {
+    func now(_ name: String, known: SharedProfile?, origins limit: Int = 400) async throws -> ProfileNow {
         guard profiles.exists(name) else { throw AccountTrouble("No profile named \(name).") }
         var p = SharedProfile(name: name)
         p.locked = proxies.isProxied(name)
@@ -45,7 +45,7 @@ extension Hub {
             .filter { validCookie($0) && ($0.expires == 0 || $0.expires > time) }.prefix(cookiesMax))
         var asked: Set<String> = []
         let unplaced = profiles.unplaced(name)
-        let origins = await originsToAsk(p, known, store), locked = p.locked
+        let origins = await originsToAsk(p, known, store, limit), locked = p.locked
         for (origin, items) in try await severalAtOnce(origins, { try await self.storage(of: $0, store: store, proxied: locked) }) {
             guard let items, !(items.isEmpty && unplaced.contains(origin)) else { continue }
             asked.insert(origin)
@@ -70,7 +70,7 @@ extension Hub {
 
     /// Storage can only be asked for origin by origin: the pages visited, what the record has, and the sites that WebKit says
     /// hold any, by every host of theirs that a cookie names.
-    private func originsToAsk(_ p: SharedProfile, _ known: SharedProfile?, _ store: WKWebsiteDataStore) async -> [String] {
+    private func originsToAsk(_ p: SharedProfile, _ known: SharedProfile?, _ store: WKWebsiteDataStore, _ limit: Int) async -> [String] {
         var all = ((p.lastURL.map { [$0] } ?? []) + p.history.map(\.url)).compactMap(originOf)
         all += (known?.storage.keys).map { $0.sorted() } ?? []
         let holding = await store.dataRecords(ofTypes: [WKWebsiteDataTypeLocalStorage]).map(\.displayName)
@@ -80,7 +80,7 @@ extension Hub {
             all += (numeric ? ["https://\(site)"] : ["https://\(site)", "https://www.\(site)"]).filter(validOrigin)
         }
         var seen: Set<String> = []
-        return Array(all.filter { seen.insert($0).inserted }.prefix(400))
+        return Array(all.filter { seen.insert($0).inserted }.prefix(limit))
     }
 
     /// What `origin` keeps in localStorage, nil when it could not be asked.

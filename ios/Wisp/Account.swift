@@ -216,6 +216,8 @@ enum AccountFault: LocalizedError, Equatable {
     case big(String)
     case full(String)
     case refused(String)
+    /// 404 for a record: it was deleted a moment ago.
+    case gone
 
     var errorDescription: String? {
         switch self {
@@ -224,6 +226,7 @@ enum AccountFault: LocalizedError, Equatable {
         case .loginAgain: return "Log in again."
         case .notActive: return "You logged in on another device."
         case .conflict: return "Another version was saved first."
+        case .gone: return "It is not in the account any more."
         case .wrong(let words), .taken(let words), .wait(let words), .big(let words), .full(let words), .refused(let words): return words
         }
     }
@@ -341,7 +344,7 @@ final class AccountAPI: NSObject, URLSessionTaskDelegate, Sendable {
 
     func get(_ me: Me, _ id: String) async throws -> RecordFile {
         let (data, response) = try await send(request("GET", "/records/" + id, me))
-        guard response.statusCode == 200 else { throw Self.fault(response.statusCode, data) }
+        guard response.statusCode == 200 else { throw response.statusCode == 404 ? .gone : Self.fault(response.statusCode, data) }
         guard let version = response.value(forHTTPHeaderField: "X-Wisp-Version").flatMap(Int.init), version > 0, data.prefix(4) == AccountKeys.magic else { throw AccountFault.unreadable }
         return RecordFile(id: id, version: version, sealed: data)
     }
@@ -359,7 +362,7 @@ final class AccountAPI: NSObject, URLSessionTaskDelegate, Sendable {
     func delete(_ me: Me, _ id: String, version: Int) async throws {
         var r = request("DELETE", "/records/" + id, me)
         r.setValue(String(version), forHTTPHeaderField: "X-Wisp-Version")
-        guard let gone = Self.wholeNumber(try await answer(r, expect: 200)["version"]), gone > 0 else { throw AccountFault.unreadable }
+        guard Self.wholeNumber(try await answer(r, expect: 200)["version"]) == version else { throw AccountFault.unreadable }
     }
 
     // MARK: one request

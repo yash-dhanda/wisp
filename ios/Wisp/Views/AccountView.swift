@@ -375,7 +375,7 @@ private struct MovedView: View {
 struct UnsyncedList: View {
     let list: [Unsynced]
     var body: some View {
-        ForEach(list) { one in
+        ForEach(Array(list.enumerated()), id: \.offset) { _, one in
             VStack(alignment: .leading, spacing: 2) {
                 Text(one.name)
                 Text(one.why).font(.footnote).foregroundStyle(.secondary)

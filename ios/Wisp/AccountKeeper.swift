@@ -56,6 +56,8 @@ final class AccountKeeper: ObservableObject {
     private var failures = 0
     /// A PUT was answered 409 in this round.
     private var conflicts = false
+    /// Records the server would not hand over: they are asked for again.
+    private var missing = false
     private var lastSync = Date.distantPast
     private var soon: Date?
     private var tail: Task<Void, Never>?
@@ -184,7 +186,11 @@ final class AccountKeeper: ObservableObject {
         soonAgain()
     }
 
-    func slept(_ name: String) { if touched.contains(name) { soonAgain() } }
+    /// A page can change its logins without a word, so one that was awake at the last sync is read when it goes to sleep.
+    func slept(_ name: String) {
+        if phase == .open, profiles.flag(name, Profiles.awake) { touched.insert(name) }
+        if touched.contains(name) { soonAgain() }
+    }
 
     private func soonAgain() {
         guard phase == .open, loop != nil else { return }
@@ -237,7 +243,7 @@ final class AccountKeeper: ObservableObject {
         if needsLogin { soon = nil; return }
         // The page on screen may have changed without saying so: it is read, but that is not a change yet.
         if let shown = hub.state.active, UIApplication.shared.applicationState == .active { touched.insert(shown) }
-        let changed = !touched.isEmpty || note.marks || !note.deleted.isEmpty
+        let changed = !touched.isEmpty || note.marks || !note.deleted.isEmpty || missing
         let due = soon != nil || failures > 0 || Date().timeIntervalSince(lastSync) >= every
         soon = nil
         await sync(changed && due ? .quiet : .look)
@@ -266,7 +272,7 @@ final class AccountKeeper: ObservableObject {
         case full
     }
 
-    /// True when the account has everything that is here.
+    /// True when the account has everything that was here when it was read, and everything it has is here.
     @discardableResult
     func sync(_ depth: Depth) async -> Bool { await inTurn { await self.round(depth) } }
 
@@ -283,7 +289,7 @@ final class AccountKeeper: ObservableObject {
             }
             failures = 0
             problem = nil
-            return phase == .open && unsynced.isEmpty
+            return phase == .open && unsynced.isEmpty && !note.marks && note.deleted.isEmpty
         } catch {
             failed(error)
             return false
@@ -293,6 +299,7 @@ final class AccountKeeper: ObservableObject {
     private func failed(_ error: Error) {
         failures += 1
         problem = error.localizedDescription
+        try? save { $0.unheard = true }
         if error as? AccountFault == .loginAgain, !needsLogin {
             needsLogin = true
             hub.say("wisp could not sync your account. Log in again in Settings.")
@@ -348,7 +355,10 @@ final class AccountKeeper: ObservableObject {
         try await push(me, data, remote, depth, &found)
         unsynced = found
         lastSync = Date()
-        try save { $0.synced = Date() }
+        try save {
+            $0.synced = Date()
+            if depth == .full { $0.unheard = false }
+        }
         if Date().timeIntervalSince(began) > 10 { soon = Date() } // another device may have come meanwhile
     }
 
@@ -376,28 +386,36 @@ final class AccountKeeper: ObservableObject {
                 try fuse("removed a deleted one")
             }
         }
+        missing = false
         guard !fetch.isEmpty else { return }
         let api = api
-        try await withThrowingTaskGroup(of: Fetched?.self) { group in
+        var refused: [String] = []
+        try await withThrowingTaskGroup(of: (String, Fetched?).self) { group in
             func next(_ r: RemoteRecord) {
                 group.addTask {
                     let file: RecordFile
-                    do { file = try await api.get(me, r.id) } catch AccountFault.refused { return nil } // gone a moment ago
-                    guard file.version >= r.version else { return Fetched(file: file, profile: nil, common: nil) }
+                    // Gone a moment ago, or not to be had now: the others still come.
+                    do { file = try await api.get(me, r.id) } catch AccountFault.gone { return ("", nil) } catch AccountFault.refused { return (r.id, nil) }
+                    guard file.version >= r.version else { return (r.id, Fetched(file: file, profile: nil, common: nil)) }
                     let plain = try? file.open(data)
                     let common = r.id == RecordFile.common
-                    return Fetched(file: file, profile: common ? nil : plain.flatMap { try? ProfileRecord(json: $0) },
-                                   common: common ? plain.flatMap { try? CommonRecord(json: $0) } : nil)
+                    return (r.id, Fetched(file: file, profile: common ? nil : plain.flatMap { try? ProfileRecord(json: $0) },
+                                          common: common ? plain.flatMap { try? CommonRecord(json: $0) } : nil))
                 }
             }
             var rest = fetch[...], done = 0
             for _ in 0..<6 { if let r = rest.popFirst() { next(r) } }
-            while let got = try await group.next() {
+            while let (id, got) = try await group.next() {
                 done += 1
                 progress = "Getting your profiles: \(done) of \(fetch.count)"
-                if let got { try await receive(got, &found) }
+                if let got { try await receive(got, &found) } else if !id.isEmpty { refused.append(id) }
                 if let r = rest.popFirst() { next(r) }
             }
+        }
+        missing = !refused.isEmpty
+        if missing { // one line, however many: their names are inside what did not come
+            let name = refused.count > 1 ? "\(refused.count) profiles" : profiles.named(refused[0]) ?? (refused[0] == RecordFile.common ? "Bookmarks" : "A profile")
+            found.append(Unsynced(name: name, why: "wisp could not get this from the account. It tries again."))
         }
     }
 
@@ -569,8 +587,11 @@ final class AccountKeeper: ObservableObject {
         phase = .moving
         other = who
         var kept: [Unsynced] = []
-        // Before the pages close: a cookie that lasts as long as its page is still there.
-        for name in profiles.names() where profiles.version(name) > 0 && profiles.flag(name, Profiles.used) && !profiles.flag(name, Profiles.big) {
+        // Before the pages close: a cookie that lasts as long as its page is still there. While syncs were not getting through,
+        // an awake page may have changed with nothing to say so, and is compared too.
+        let doubtful = note.unheard ? [Profiles.used, Profiles.awake] : [Profiles.used]
+        for name in profiles.names() where profiles.version(name) > 0 && !profiles.flag(name, Profiles.big)
+            && (doubtful.contains { profiles.flag(name, $0) } || (note.unheard && hub.live[name] != nil)) {
             let base = await base(of: name), now = try await hub.now(name, known: base?.profile)
             if let base, try await aside({ base.with(now).mark == base.mark }) { untouch(name) } else { kept.append(Unsynced(name: name, why: Self.late)) }
         }
@@ -797,6 +818,7 @@ final class AccountKeeper: ObservableObject {
 
     /// Back from "Getting the latest" to the first screen. Profiles that were here before stay; those of the account go again.
     func cancelJoining() async {
+        current?.cancel() // a download that hangs is not waited for
         await inTurn {
             guard self.phase == .joining, let me = self.me else { return }
             try? await self.api.release(me)
@@ -822,9 +844,12 @@ final class AccountKeeper: ObservableObject {
         await inTurn {
             guard self.phase == .open else { return .done }
             if !anyway {
-                let sent = await self.round(.full)
+                self.touched.formUnion(self.profiles.names().filter { self.profiles.flag($0, Profiles.used) })
+                var sent = await self.round(.full)
+                // What changed while it was sending goes too.
+                if sent, !self.unsaved(known: true).isEmpty { sent = await self.round(.full) }
                 guard self.phase == .open else { return .done } // another device took over
-                let left = sent ? [] : self.unsaved()
+                let left = self.unsaved(known: sent)
                 if !left.isEmpty { return .unsaved(left, why: self.problem ?? self.unsynced.first?.why ?? "") }
             }
             do {
@@ -837,10 +862,11 @@ final class AccountKeeper: ObservableObject {
         }
     }
 
-    /// Everything that the account may not have, by name.
-    private func unsaved() -> [String] {
-        let flags = [Profiles.used, Profiles.awake, Profiles.big]
-        let names = profiles.names().filter { name in profiles.version(name) == 0 || flags.contains { profiles.flag(name, $0) } || hub.live[name] != nil }
+    /// What the account does not have, by name. `known`: the last sync got through, so only what changed since it was read.
+    /// Otherwise everything that the account may not have, awake pages too.
+    private func unsaved(known: Bool) -> [String] {
+        let flags = known ? [Profiles.used, Profiles.big] : [Profiles.used, Profiles.awake, Profiles.big]
+        let names = profiles.names().filter { name in profiles.version(name) == 0 || flags.contains { profiles.flag(name, $0) } || (!known && hub.live[name] != nil) }
         let deleted = note.deleted.count
         return names + (note.marks ? ["bookmarks"] : []) + (deleted == 0 ? [] : ["\(deleted) deleted \(deleted == 1 ? "profile" : "profiles")"])
     }

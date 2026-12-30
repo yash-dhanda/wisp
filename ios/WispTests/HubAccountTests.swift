@@ -517,7 +517,7 @@ final class HubAccountTests: XCTestCase {
         try p.make("work"); try p.make("gone")
         await p.signUp("yash-1")
         await p.keeper.sync(.full)
-        for body in [html, "{}", #"{"version":true}"#] { // DELETE: it is sent again until the server says so
+        for body in [html, "{}", #"{"version":true}"#, #"{"version":7}"#] { // DELETE: it is sent again until the server says so
             server.play { $0.hasPrefix("DELETE /records") ? .answer(200, body) : nil }
             if p.hub.profiles.exists("gone") { p.hub.delete("gone") }
             await p.keeper.sync(.quiet)
@@ -635,6 +635,110 @@ final class HubAccountTests: XCTestCase {
         await p.keeper.sync(.look)
         XCTAssertEqual(p.keeper.phase, .moved)
         XCTAssertEqual(p.names, ["big"])
+    }
+
+    /// The bookmarks and the rest of the shared record follow the rules of a profile.
+    func testBookmarksThatAreNotSavedAreNamedAndKept() async throws {
+        let odd: [(String, AccountServer.Trick)] = [("409", .answer(409, #"{"error":"Another version was saved first.","version":9}"#)),
+                                                    ("500", .answer(500, "")), ("another version", .answer(200, #"{"version":9}"#))]
+        for (what, trick) in odd {
+            server.change("yash-1") { $0 = nil }
+            let p = phone(timeout: 2), q = phone("Two")
+            let a = Page(url: "https://a.example/", title: "A"), b = Page(url: "https://b.example/", title: "B")
+            await p.signUp("yash-1")
+            p.hub.setBookmarks([a]); p.keeper.touchBookmarks()
+            await p.keeper.sync(.full)
+            p.hub.setBookmarks([b, a]); p.keeper.touchBookmarks()
+            server.play { $0.hasPrefix("PUT") ? trick : nil }
+            let end = await p.keeper.logOut()
+            guard case .unsaved(let names, _) = end else { XCTFail("logged out after \(what)"); continue }
+            XCTAssertEqual(names, ["bookmarks"], what)
+            XCTAssertEqual(p.hub.profiles.bookmarks(), [b, a], what)
+
+            server.pass(60)
+            await q.logIn("yash-1")
+            await q.keeper.sync(.look)
+            server.play(nil)
+            await p.keeper.sync(.look)
+            XCTAssertEqual(p.keeper.phase, .moved, what)
+            XCTAssertEqual(p.hub.profiles.bookmarks(), [b, a], "\(what): a replaced device keeps them")
+            server.pass(60)
+            await p.logIn("yash-1")
+            await p.keeper.sync(.look)
+            await p.keeper.sync(.quiet)
+            XCTAssertEqual(Set(p.hub.profiles.bookmarks().map(\.url)), [a.url, b.url], what)
+        }
+    }
+
+    /// Log out removes the profiles, so what changed while it was syncing has to go too, or be named.
+    func testAChangeMadeWhileLoggingOutIsNotLost() async throws {
+        for again in [false, true] {
+            server.change("yash-1") { $0 = nil }
+            let p = phone()
+            try p.make("work", url: "https://one.example/")
+            await p.signUp("yash-1")
+            await p.keeper.sync(.full)
+            p.hub.profiles.setLastUrl("work", "https://two.example/"); p.keeper.touch("work")
+            var n = 0
+            p.keeper.fuse = { [p] step in
+                guard step == "before sending", again || n == 0 else { return }
+                n += 1
+                p.hub.profiles.setLastUrl("work", "https://three.example/\(n)"); p.keeper.touch("work")
+            }
+            let end = await p.keeper.logOut()
+            if again {
+                guard case .unsaved(let names, _) = end else { return XCTFail("logged out while it kept changing") }
+                XCTAssertEqual(names, ["work"])
+                XCTAssertEqual(p.names, ["work"])
+                continue
+            }
+            XCTAssertEqual(end, .done)
+            server.pass(60)
+            let q = phone("Two")
+            await q.logIn("yash-1")
+            await q.keeper.sync(.look)
+            XCTAssertEqual(q.hub.profiles.lastUrl("work"), "https://three.example/1")
+        }
+    }
+
+    func testAProfileThatCannotBeFetchedIsSaidAndFetchedLater() async throws {
+        let p = phone()
+        try p.make("a"); try p.make("b")
+        await p.signUp("yash-1")
+        await p.keeper.sync(.full)
+        let id = p.hub.profiles.accountID("a")!
+        server.pass(60)
+        let q = phone("Two")
+        await q.logIn("yash-1")
+        server.play { $0 == "GET /records/" + id ? .answer(500, "") : nil }
+        let all = await q.keeper.sync(.look)
+        check(!all, "not all of them are here")
+        XCTAssertEqual(q.names, ["b"])
+        XCTAssertEqual(q.keeper.unsynced.count, 1)
+        server.play(nil)
+        let later = await q.keeper.sync(.quiet)
+        check(later)
+        XCTAssertEqual(q.names, ["a", "b"])
+    }
+
+    func testCancelDoesNotWaitForADownloadThatHangs() async throws {
+        let p = phone()
+        try p.make("a")
+        await p.signUp("yash-1")
+        await p.keeper.sync(.full)
+        server.pass(60)
+        let q = phone("Two", timeout: 30)
+        await q.logIn("yash-1")
+        server.play { $0.hasPrefix("GET /records/") ? .hang : nil }
+        server.forget()
+        let fetching = Task { await q.keeper.sync(.look) }
+        for _ in 0..<200 where !server.asked.contains(where: { $0.hasPrefix("GET /records/") }) { try await Task.sleep(for: .milliseconds(20)) }
+        let start = Date()
+        await q.keeper.cancelJoining()
+        XCTAssertLessThan(Date().timeIntervalSince(start), 5)
+        XCTAssertEqual(q.keeper.phase, .start)
+        XCTAssertEqual(q.names, [])
+        _ = await fetching.value
     }
 
     // MARK: another data key

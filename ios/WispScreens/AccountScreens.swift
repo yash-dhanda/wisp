@@ -13,15 +13,15 @@ extension XCUIApplication {
         for _ in 0..<6 where !field.isHittable { swipeUp() }
         field.tap()
         if buttons["Continue"].firstMatch.waitForExistence(timeout: 0.7), keyboards.buttons["Continue"].exists { keyboards.buttons["Continue"].tap() }
+        noStrongPassword(field)
         field.typeText(text)
-        // iOS offers a password of its own over a new one, and drops what is typed meanwhile.
-        let wanted = text.hasSuffix("\n") ? text.count - 1 : text.count
-        for _ in 0..<3 where field.elementType == .secureTextField && field.exists {
-            let there = (field.value as? String ?? "").filter { $0 == "•" }.count
-            if there == wanted { return }
-            field.tap()
-            field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: wanted + 2) + text)
-        }
+    }
+
+    /// Over a new password iOS offers one of its own, and takes what is typed until that is closed.
+    private func noStrongPassword(_ field: XCUIElement) {
+        guard field.elementType == .secureTextField, buttons["Fill Strong Password"].firstMatch.waitForExistence(timeout: 1.5) else { return }
+        buttons["Close"].firstMatch.tap()
+        field.tap()
     }
 
     /// iOS asks to save a password whenever a form with one goes away.

@@ -200,6 +200,68 @@ final class AccountPagesTests: XCTestCase {
         XCTAssertEqual(record?.profile.cookies.map(\.value), ["a"])
     }
 
+    /// A page changes its logins without a word: an awake profile is read again when it goes to sleep.
+    func testWhatAPageChangedBeforeItSleptIsSent() async throws {
+        let q = phone("Two")
+        await q.signUp("yash-1")
+        try give(SharedProfile(name: "a", cookies: [cookie("a")], storage: [site.origin: ["token": "first"]], lastURL: site.origin + "/a"), to: q)
+        await q.keeper.sync(.full)
+        q.hub.open("a")
+        try await wait("the page") { (try? self.page(q.hub).title) == "token first" }
+        await q.keeper.sync(.full)
+        _ = try await page(q.hub).evaluateJavaScript("localStorage.setItem('token', 'later'); 1")
+        q.hub.sleep("a", snapshot: false)
+        await q.keeper.sync(.quiet)
+        let stored = try await stored("a", of: q)
+        XCTAssertEqual(stored, ["token": "later"])
+    }
+
+    /// While syncs do not get through, nobody knows what an awake page changed. A replaced phone keeps such a profile.
+    func testAnUnnoticedChangeStaysWhenSyncsWereNotGettingThrough() async throws {
+        let p = phone("One"), q = phone("Two")
+        await p.signUp("yash-1")
+        try give(SharedProfile(name: "a", storage: [site.origin: ["token": "first"]], lastURL: site.origin + "/a"), to: p)
+        try give(SharedProfile(name: "b", storage: [site.origin: ["other": "same"]], lastURL: site.origin + "/b"), to: p)
+        await p.keeper.sync(.full)
+        p.hub.open("a")
+        try await wait("the page") { (try? self.page(p.hub).title) == "token first" }
+        await p.keeper.sync(.full)
+        server.play { _ in .breakBefore }
+        _ = try await page(p.hub).evaluateJavaScript("localStorage.setItem('token', 'offline'); 1")
+        await p.keeper.sync(.quiet)
+        p.restart() // and iOS ended wisp before the server was back
+        server.play(nil)
+        server.pass(60)
+        await q.logIn("yash-1")
+        await p.keeper.sync(.look)
+        XCTAssertEqual(p.keeper.phase, .moved)
+        XCTAssertEqual(p.names, ["a"], "the one that changed stays, the other one is in the account")
+        XCTAssertEqual(p.keeper.note.kept.map(\.name), ["a"])
+    }
+
+    /// Only so many origins are asked. The others keep what the record had.
+    func testOriginsThatWereNotAskedKeepWhatTheRecordHad() async throws {
+        let q = phone("Two")
+        await q.signUp("yash-1")
+        let storage = Dictionary(uniqueKeysWithValues: (0..<5).map { ("https://site-\($0).example", ["k": "\($0)"]) })
+        try give(SharedProfile(name: "a", storage: storage, seed: [UInt8](repeating: 7, count: 16)), to: q)
+        await q.keeper.sync(.full)
+        try await q.hub.settle("a")
+        let file = try XCTUnwrap(q.hub.profiles.record("a"))
+        let record = await q.keeper.open(file)
+        let base = try XCTUnwrap(record)
+        let now = try await q.hub.now("a", known: base.profile, origins: 2)
+        XCTAssertEqual(now.asked.count, 2)
+        XCTAssertEqual(base.with(now).profile.storage, storage)
+    }
+
+    private func stored(_ name: String, of phone: Phone) async throws -> [String: String]? {
+        let id = try XCTUnwrap(phone.hub.profiles.accountID(name))
+        let there = try XCTUnwrap(server.account("yash-1")?.records[id])
+        let record = await phone.keeper.open(RecordFile(id: id, version: there.version, sealed: there.bytes))
+        return record?.profile.storage[site.origin]
+    }
+
     /// How long reading takes with many sites: it must not hold up a phone that has 30 seconds in the background.
     func testReadingManyOriginsIsQuick() async throws {
         let q = phone("Two")
