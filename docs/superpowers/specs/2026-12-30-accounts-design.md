@@ -43,6 +43,14 @@ need the server.
   keeps everything, works on, and says it could not sync ("Log in again" for a 401).
 - Before removing, a replaced device sends profiles the server has never had (new record ids). The server takes those.
 - A profile that could not be sent (over 6 MB) is not removed silently: it is named, and log out needs a second yes.
+- "Sent" means the server answered 200 for this content, or already has it. A 409 is not sent: the next sync settles it, and until then
+  the profile counts as not saved, for logging out and for handing over. One that is still not sent when the device is replaced stays.
+- `account_id` and version belong to one `data` key, not to a username: an account can be deleted and its name taken again. When a login or
+  a new account brings another `data` key, every profile here is new to it: a new id, version 0. So is a profile whose id is missing from
+  `GET /records`, which lists deleted ones too.
+- Logins that wait sealed for a profile's first opening can only be read with the old `data` key. Before that key goes (another account,
+  delete account), open them and put them in place, or seal them again so that they stay readable. Never drop a waiting record that
+  cannot be opened without saying so.
 - Nothing about the account, a key, a cookie or a profile name goes in a log or an error message sent anywhere.
 - Account requests go straight from the device to browser.yashnas.xyz over TLS, not through any profile's proxy: they belong to
   the device, not to a profile, and hold nothing readable. No site is contacted. A profile with a proxy arrives locked: it
