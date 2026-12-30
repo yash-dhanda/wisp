@@ -97,6 +97,7 @@ pub struct Removal {
 impl Removal {
     /// Drop every webview of the run first: WebKit keeps a store that one still holds.
     pub fn new() -> Self {
+        super::proxy::let_go_all();
         let ledgers = ledgers(&std::env::temp_dir(), std::process::id());
         let left = ledgers.iter().flat_map(|file| read(file)).collect();
         Self { left: Arc::new(Mutex::new(left)), ledgers, asked: None, end: Instant::now() + Duration::from_secs(20) }

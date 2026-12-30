@@ -393,6 +393,29 @@ impl Lab {
 
     /// Without a proxy: a count of zero means nothing unless this page's packets are seen.
     fn heard(&mut self, ear: &Ear) -> Check {
+        // WebKit writes a new cookie some ten seconds after the site sets it. A store let go before that, with wisp
+        // then ending, takes the sign-in with it.
+        #[cfg(target_os = "macos")]
+        self.check("a sleeping profile's data store is held until its cookies are written", |lab| {
+            lab.settled("giver-2")?;
+            let store = lab.act(|app| {
+                use wry::WebViewExtMacOS;
+                objc2::rc::autoreleasepool(|_| {
+                    // SAFETY: on the main thread, inside the app's loop.
+                    let store = app.live.get("giver-2").map(|p| unsafe { p.view.webview().configuration().websiteDataStore() });
+                    store.map(|s| objc2::rc::Weak::from_retained(&s))
+                })
+            })?;
+            let store = store.ok_or("giver-2 has no page")?;
+            lab.act(|app| app.on_ui("close:giver-2").map_err(|e| e.to_string()))??;
+            lab.idle(1000);
+            ensure(store.load().is_some(), "it was let go at once")?;
+            // Not for ever: held stores keep WebKit's network process and its memory.
+            lab.act(|_| crate::mac::proxy::let_go_older(Duration::ZERO))?;
+            lab.until("the store to be let go", |_, _| store.load().is_none().then_some(()))?;
+            lab.act(|app| app.on_ui("open:giver-2").map_err(|e| e.to_string()))??;
+            lab.settled("giver-2")
+        })?;
         self.check("a page without a proxy is heard sending UDP", |lab| {
             lab.say("newprofile:bare\tnone\t\t\t\t")?;
             lab.udp(ear, "bare")?;
