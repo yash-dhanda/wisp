@@ -154,6 +154,24 @@ pub fn available_kb() -> u64 {
     pages * page / 1024
 }
 
+/// The kernel's memory pressure level: 1 normal, 2 warning, 4 critical. None if it cannot be read.
+fn pressure_level() -> Option<libc::c_int> {
+    let mut level: libc::c_int = 0;
+    let mut size = mem::size_of_val(&level);
+    let name = c"kern.memorystatus_vm_pressure_level";
+    // SAFETY: `name` is NUL-terminated, `level` has room for `size` bytes, and the null new value
+    // makes this a read.
+    let failed = unsafe { libc::sysctlbyname(name.as_ptr(), (&raw mut level).cast(), &mut size, ptr::null_mut(), 0) };
+    (failed == 0).then_some(level)
+}
+
+/// Whether macOS says memory is short (warning or worse). `available_kb` does not show this: the
+/// system keeps it up by compressing and swapping. On a 48 GB Mac filling with heavy profiles the
+/// level turned to warning about 5 s before swap began to grow, with 10 GB still "available".
+pub fn under_pressure() -> bool {
+    pressure_level().is_some_and(|level| level >= 2)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -213,6 +231,11 @@ mod tests {
     #[test]
     fn free_ram_is_measured() {
         assert!(available_kb() > 0);
+    }
+
+    #[test]
+    fn pressure_level_is_read() {
+        assert!(matches!(pressure_level(), Some(1 | 2 | 4)), "{:?}", pressure_level());
     }
 
     #[test]

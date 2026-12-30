@@ -90,9 +90,13 @@ The macOS code can be type-checked from Linux (`rustup target add aarch64-apple-
 Opens up to 20 throwaway profiles on that address, lets them run, then prints RAM per profile
 and per engine process, CPU in use, video state and disk per profile, and deletes them.
 Give a big count (say 500) to find the ceiling: it stops opening profiles once free RAM drops
-under 5 GB (2 GB on macOS). On macOS that floor may never trip, because macOS swaps to keep memory
-free: on 2026-12-30 (48 GB M5 Pro) 500 profiles of about 200 MB each all opened, swap reached 65 GB,
-and WebKit's limit of about 400 web processes ended the oldest 101, which the report calls "crashed". In a bench run pages are muted and media may autoplay, so it measures the worst case.
+under 5 GB (2 GB on macOS), or on macOS once the system reports memory pressure, because macOS keeps
+free RAM looking plentiful by swapping. The pool goes by the same signal: under pressure it wakes
+nothing by itself and puts one profile to sleep at a time, unless "Keep free" is empty. On 2026-12-30
+(48 GB M5 Pro), with a page holding 192 MB that does not compress, a run of 500 stopped at 117 profiles
+and swap did not grow. WebKit runs at most about 400 web processes for one app and ends the oldest
+page's process past that; wisp names that limit instead of calling it a crash. In a bench run pages are
+muted and media may autoplay, so it measures the worst case.
 The numbers are PSS on Linux, physical footprint on macOS and private bytes on Windows, so do not
 compare them across systems.
 

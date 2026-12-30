@@ -4,7 +4,8 @@
 //! Two limits apply. The cap (`max_live`) is the user's own bound on how many profiles are awake.
 //! The floor (`floor_kb`) is free RAM to keep, so wisp never pushes the Mac into swap: swapping
 //! slows every app, the visible profile included, while a sleeping profile costs no RAM, keeps
-//! its login and wakes on its last page in a few seconds.
+//! its login and wakes on its last page in a few seconds. macOS holds free RAM up by swapping, so
+//! there the floor also goes by the system's own word that memory is short (`pressure`).
 
 use std::collections::HashSet;
 
@@ -32,6 +33,24 @@ pub struct Limits {
     pub free_kb: u64,
     /// Average RAM of one awake profile, in KiB. 0 means unknown.
     pub avg_kb: u64,
+    /// The system says it is short of memory. macOS only, where `free_kb` does not show it: it
+    /// stays up while the Mac compresses and swaps. Part of the floor, so off when `floor_kb` is 0.
+    pub pressure: bool,
+    /// A profile was slept too recently to see whether that ended the pressure.
+    pub eased: bool,
+}
+
+/// WebKit on macOS runs at most this many web processes for one app. To stay under it, it ends the
+/// process of the page seen longest ago, and reports that to the app as a crash.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const WEBKIT_PROCESS_LIMIT: usize = 400;
+
+/// Whether a web process that ended while `processes` of them were running was ended by WebKit at
+/// its limit. "Near" the limit is WebKit's own margin of 8: it ends one to get back under, so
+/// fewer than the limit are left by the time wisp hears of it.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn at_process_limit(processes: usize) -> bool {
+    processes + 8 >= WEBKIT_PROCESS_LIMIT
 }
 
 /// Profiles to put to sleep now, least recently used first, since those are the least likely to
@@ -39,19 +58,22 @@ pub struct Limits {
 /// a pinned one: pinning is how the user keeps a profile awake, for sites that log out or flag
 /// accounts that are woken and slept often, or that must keep sending notifications.
 ///
-/// Two needs, each a number of profiles:
+/// Three needs, each a number of profiles:
 /// - Cap: enough to get back within `max_live`.
 /// - Floor: when free RAM is known and under `floor_kb`, enough to cover the deficit at `avg_kb`
 ///   each, rounded up. With no average yet, one at a time: dropping a webview does not hand its
 ///   RAM back at once (free RAM only rises after the web process exits), so the next check sees
 ///   what that one gave back and decides again, instead of guessing and sleeping too many.
+/// - Pressure: one, for the same reason, and none while `eased`. The system does not say how much
+///   it is short, and it takes a moment to take its word back.
 ///
-/// The answer is the larger need, not the sum: both come off the same least-recently-used list,
-/// so sleeping the larger number meets the smaller too. When pins and the active profile leave
+/// The answer is the largest need, not the sum: both come off the same least-recently-used list,
+/// so sleeping the largest number meets the others too. When pins and the active profile leave
 /// too few candidates it returns what it can and the pool stays over; the user chose those pins.
 pub fn to_sleep(awake: &[Awake], active: Option<&str>, limits: &Limits) -> Vec<String> {
     let live = awake.iter().map(|a| a.name).collect::<HashSet<_>>().len();
-    let need = live.saturating_sub(cap(limits)).max(floor_need(limits));
+    let relief = usize::from(under_pressure(limits) && !limits.eased);
+    let need = live.saturating_sub(cap(limits)).max(floor_need(limits)).max(relief);
     let mut candidates: Vec<&Awake> = awake.iter().filter(|a| Some(a.name) != active && !a.pinned).collect();
     candidates.sort_by_key(|a| a.used);
     let mut seen = HashSet::new();
@@ -79,8 +101,9 @@ pub fn wake_order(last_awake: &[String], pinned: &[String]) -> Vec<String> {
 /// The floor check counts the newcomer at `avg_kb`. With no average yet it counts it as free, so
 /// only a floor already breached refuses: the average is unknown until profiles are awake, which
 /// is exactly when a start-up restore begins, and `to_sleep` corrects any overshoot after the load.
+/// Under pressure nothing is woken, whatever free RAM says.
 pub fn can_wake(limits: &Limits, awake_now: usize) -> bool {
-    if awake_now >= cap(limits) {
+    if awake_now >= cap(limits) || under_pressure(limits) {
         return false;
     }
     !floor_known(limits) || limits.free_kb.saturating_sub(limits.avg_kb) >= limits.floor_kb
@@ -95,6 +118,11 @@ fn cap(limits: &Limits) -> usize {
 /// Windows) must not read as "no RAM at all", which would put everything to sleep.
 fn floor_known(limits: &Limits) -> bool {
     limits.floor_kb > 0 && limits.free_kb > 0
+}
+
+/// Whether the system's word that memory is short counts: it is part of the floor.
+fn under_pressure(limits: &Limits) -> bool {
+    limits.floor_kb > 0 && limits.pressure
 }
 
 /// Profiles to sleep to bring free RAM back up to the floor; 0 when the floor does not apply or
@@ -115,7 +143,7 @@ mod tests {
     use super::*;
 
     /// Every limit off: no cap, no floor, nothing known. Tests turn on what they need.
-    const OFF: Limits = Limits { max_live: 0, floor_kb: 0, free_kb: 0, avg_kb: 0 };
+    const OFF: Limits = Limits { max_live: 0, floor_kb: 0, free_kb: 0, avg_kb: 0, pressure: false, eased: false };
 
     /// `"a b c"`: awake profiles listed in order of use, `a` least recently used. A trailing `*`
     /// pins one: `"a* b"`.
@@ -211,10 +239,10 @@ mod tests {
     #[test]
     fn cap_and_floor_together_take_the_larger_need() {
         // Cap wants 1, floor wants 3.
-        let floor_bigger = Limits { max_live: 4, floor_kb: 2_000, free_kb: 1_100, avg_kb: 300 };
+        let floor_bigger = Limits { max_live: 4, floor_kb: 2_000, free_kb: 1_100, avg_kb: 300, ..OFF };
         assert_eq!(sleep("a b c d e", None, &floor_bigger), "a b c");
         // Cap wants 3, floor wants 1 (unknown average).
-        let cap_bigger = Limits { max_live: 2, floor_kb: 2_000, free_kb: 1_100, avg_kb: 0 };
+        let cap_bigger = Limits { max_live: 2, floor_kb: 2_000, free_kb: 1_100, avg_kb: 0, ..OFF };
         assert_eq!(sleep("a b c d e", None, &cap_bigger), "a b c");
         // Both skip the active and the pinned.
         assert_eq!(sleep("a* b c d e", Some("b"), &floor_bigger), "c d e");
@@ -225,7 +253,7 @@ mod tests {
         let mut list = awake("a b c");
         list.push(Awake { name: "a", used: 9, pinned: false });
         assert_eq!(to_sleep(&list, None, &Limits { max_live: 2, ..OFF }), ["a"]);
-        let all = to_sleep(&list, None, &Limits { max_live: 1, floor_kb: 2_000, free_kb: 100, avg_kb: 10 });
+        let all = to_sleep(&list, None, &Limits { max_live: 1, floor_kb: 2_000, free_kb: 100, avg_kb: 10, ..OFF });
         assert_eq!(all, ["a", "b", "c"]);
     }
 
@@ -256,10 +284,64 @@ mod tests {
 
     #[test]
     fn can_wake_needs_both_cap_and_floor() {
-        let plenty = Limits { max_live: 3, floor_kb: 2_000, free_kb: 9_000, avg_kb: 1_000 };
+        let plenty = Limits { max_live: 3, floor_kb: 2_000, free_kb: 9_000, avg_kb: 1_000, ..OFF };
         assert!(can_wake(&plenty, 2));
         assert!(!can_wake(&plenty, 3), "RAM to spare, but at the cap");
         assert!(!can_wake(&Limits { free_kb: 2_500, ..plenty }, 0), "under the cap, but the floor");
+    }
+
+    /// A floor that free RAM meets many times over, on a system that says it is short of memory.
+    const SHORT: Limits = Limits { floor_kb: 2_000, free_kb: 9_000, avg_kb: 300, pressure: true, ..OFF };
+
+    #[test]
+    fn pressure_sleeps_one_though_free_ram_looks_fine() {
+        assert_eq!(sleep("a b c d", None, &SHORT), "a");
+        assert_eq!(sleep("a b c d", None, &Limits { free_kb: 0, ..SHORT }), "a", "free RAM unknown");
+    }
+
+    #[test]
+    fn pressure_waits_to_see_what_the_last_sleep_gave_back() {
+        assert_eq!(sleep("a b c d", None, &Limits { eased: true, ..SHORT }), "");
+        // A real shortfall of free RAM does not wait.
+        assert_eq!(sleep("a b c d", None, &Limits { eased: true, free_kb: 1_100, ..SHORT }), "a b c");
+    }
+
+    #[test]
+    fn pressure_adds_nothing_to_a_larger_need() {
+        assert_eq!(sleep("a b c d e", None, &Limits { free_kb: 1_100, ..SHORT }), "a b c");
+        assert_eq!(sleep("a b c d e", None, &Limits { max_live: 3, ..SHORT }), "a b");
+    }
+
+    #[test]
+    fn pressure_never_chooses_the_active_or_a_pinned_one() {
+        assert_eq!(sleep("a* b c d", Some("b"), &SHORT), "c");
+        assert_eq!(sleep("a* b", Some("b"), &SHORT), "");
+    }
+
+    #[test]
+    fn pressure_stops_waking() {
+        assert!(!can_wake(&SHORT, 0));
+        assert!(!can_wake(&Limits { eased: true, ..SHORT }, 5), "still short, however recent the sleep");
+        assert!(!can_wake(&Limits { free_kb: 0, ..SHORT }, 0), "free RAM unknown");
+        assert!(can_wake(&Limits { pressure: false, ..SHORT }, 0));
+    }
+
+    #[test]
+    fn floor_off_ignores_pressure() {
+        let off = Limits { floor_kb: 0, ..SHORT };
+        assert_eq!(sleep("a b c d", None, &off), "");
+        assert!(can_wake(&off, 0));
+    }
+
+    #[test]
+    fn an_end_near_webkits_process_limit_is_the_limit() {
+        // 399 left running once it ended the 401st.
+        assert!(at_process_limit(399));
+        assert!(at_process_limit(400));
+        assert!(at_process_limit(392), "WebKit's own margin");
+        assert!(!at_process_limit(391));
+        assert!(!at_process_limit(30));
+        assert!(!at_process_limit(0));
     }
 
     #[test]

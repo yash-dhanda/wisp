@@ -463,7 +463,7 @@
   <div class="knobs">
     <label class="knob" title="Most profiles awake at once. Past it, the least recently used unpinned one goes to sleep. Empty or 0: no limit, the RAM floor decides.">Limit
       <input id="max" type="number" min="0" step="1" inputmode="numeric" placeholder="none" aria-label="Awake limit, empty for none"></label>
-    <label class="knob" id="floor-knob" title="Free RAM wisp leaves for the rest of the computer. Below it, the least recently used unpinned profile goes to sleep. Empty or 0 turns it off.">Keep free
+    <label class="knob" id="floor-knob" title="Free RAM wisp leaves for the rest of the computer. Below it, or when macOS says memory is short, the least recently used unpinned profile goes to sleep. Empty or 0 turns it off.">Keep free
       <input id="floor" type="number" min="0" step="0.5" inputmode="decimal" placeholder="off" aria-label="RAM to keep free, in GB, empty for off"> GB</label>
   </div>
   <p id="full" hidden></p>
@@ -766,7 +766,7 @@
   }
 
   // Last state pushed by Rust, plus what is being edited locally.
-  let S = { all: [], live: [], active: '', address: '', max: 0, pinned: [], lite: [], loading: [], sites: {}, ads: {}, proxied: {}, wispMB: 0, freeMB: 0, floorMB: 0, pull: true, updates: true, update: '', busy: '' };
+  let S = { all: [], live: [], active: '', address: '', max: 0, pinned: [], lite: [], loading: [], sites: {}, ads: {}, proxied: {}, wispMB: 0, freeMB: 0, floorMB: 0, pressure: false, pull: true, updates: true, update: '', busy: '' };
   let P = new Set(), L = new Set(), LD = new Set();
   let renaming = null, draft = '', confirming = null, drawn = null, want = null, building = false;
   let rows = new Map(), visible = [], hiName = null; // the drawn rows, in order, and the switcher's highlight
@@ -916,9 +916,10 @@
       ? 'wisp uses ' + mb(w) + '; ' + mb(free) + ' is free.' + (floor > 0 ? ' The mark keeps ' + mb(floor) + ' free.' : '')
       : (capped() ? live + ' of ' + S.max + ' awake' : '');
 
-    const atCap = capped() && live >= S.max, atFloor = ram && floor > 0 && free <= floor;
+    const short = floor > 0 && S.pressure; // the system says so, whatever it counts as free
+    const atCap = capped() && live >= S.max, atFloor = short || (ram && floor > 0 && free <= floor);
     $('full').hidden = !(atCap || atFloor);
-    $('full').textContent = (atCap ? 'At the limit.' : 'Free RAM is at the floor.') + ' Waking another puts the least recently used unpinned one to sleep.';
+    $('full').textContent = (atCap ? 'At the limit.' : short ? 'The computer is short of memory.' : 'Free RAM is at the floor.') + ' Waking another puts the least recently used unpinned one to sleep.';
 
     for (const k of KNOBS) if (document.activeElement !== k.input) k.input.value = k.show();
     $('floor-knob').hidden = !free; // the floor only works where free RAM is known
@@ -1670,7 +1671,7 @@
     S = { all: names(all), live: names(live), active: active || '', address: address || '', max: num(max),
           pinned: names(x.pinned), lite: names(x.lite), loading: names(x.loading), sites, ads, proxied,
           prev: typeof x.prev === 'string' ? x.prev : '',
-          wispMB: num(x.wispMB), freeMB: num(x.freeMB), floorMB: num(x.floorMB),
+          wispMB: num(x.wispMB), freeMB: num(x.freeMB), floorMB: num(x.floorMB), pressure: x.pressure === true,
           pull: x.pull !== false, updates: x.updates !== false, update: typeof x.update === 'string' ? x.update : '',
           dns: Array.isArray(x.dns) && x.dns.length === 3 && typeof x.dns[0] === 'string' ? x.dns : null, busy: typeof x.busy === 'string' ? x.busy : '' };
     P = new Set(S.pinned); L = new Set(S.lite); LD = new Set(S.loading);

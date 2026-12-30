@@ -404,6 +404,10 @@ struct App {
     /// scans every process, so `measure` runs every `MEASURE_EVERY` and after each page load,
     /// and `estimate` keeps the numbers roughly right in between.
     free_kb: u64,
+    /// The system said memory is short at the last measurement, and when a profile was last put
+    /// to sleep for that.
+    pressure: bool,
+    eased_at: Option<Instant>,
     wisp_kb: u64,
     avg_kb: u64,
     measured_at: Instant,
@@ -440,6 +444,9 @@ impl App {
     const DEFAULT_FLOOR_MB: u64 = 2048;
     /// How often RAM is measured when nothing else happens.
     const MEASURE_EVERY: Duration = Duration::from_secs(10);
+    /// After a profile is put to sleep under memory pressure, how long before another is, unless
+    /// the user wakes one. Shorter than `MEASURE_EVERY`, so each measurement may act.
+    const EASE_AFTER: Duration = Duration::from_secs(5);
     /// A page still loading after this stops counting as loading.
     const LOAD_TIMEOUT: Duration = Duration::from_secs(30);
     /// Marker files in a profile's folder.
@@ -521,6 +528,8 @@ impl App {
             dns,
             queue: VecDeque::new(),
             free_kb: 0,
+            pressure: false,
+            eased_at: None,
             wisp_kb: 0,
             avg_kb: 0,
             measured_at: Instant::now(),
@@ -671,6 +680,9 @@ impl App {
 
     /// Show `name`, waking it first if it is asleep (see `load`). Creates the profile if new.
     fn open(&mut self, name: &str, url: Option<&str>) -> Res {
+        if !self.live.contains_key(name) {
+            self.eased_at = None; // one more awake: under pressure, another makes way for it
+        }
         self.load(name, url)?;
         self.queue.retain(|n| n != name);
         self.show(name)?;
@@ -931,6 +943,8 @@ impl App {
             floor_kb: self.floor_mb.saturating_mul(1024),
             free_kb: self.free_kb,
             avg_kb: self.avg_kb,
+            pressure: self.pressure,
+            eased: self.eased_at.is_some_and(|t| t.elapsed() < Self::EASE_AFTER),
         }
     }
 
@@ -941,9 +955,13 @@ impl App {
             .iter()
             .map(|(name, p)| pool::Awake { name, used: p.used, pinned: self.pinned.contains(name) })
             .collect();
-        let asleep = pool::to_sleep(&awake, self.active.as_deref(), &self.limits());
+        let limits = self.limits();
+        let asleep = pool::to_sleep(&awake, self.active.as_deref(), &limits);
         for name in &asleep {
             self.close(name);
+        }
+        if limits.pressure && !asleep.is_empty() {
+            self.eased_at = Some(Instant::now());
         }
         asleep.len()
     }
@@ -1103,6 +1121,7 @@ impl App {
     /// Read free RAM and wisp's own RAM. Scans every process, so not on every update.
     fn measure(&mut self) {
         self.free_kb = mem::available_kb();
+        self.pressure = short_of_memory();
         self.wisp_kb = mem::tree_pss_kb();
         self.avg_kb = match self.live.len() {
             0 => 0,
@@ -1579,13 +1598,14 @@ impl App {
         // Profiles with a proxy and where it points, for the row's "proxy" mark and its tooltip.
         let proxied: Vec<String> = self.net.iter().map(|(name, net)| format!("{name:?}:{:?}", self.net_label(name, net))).collect();
         let extra = format!(
-            "{{pinned:{pinned:?},lite:{lite:?},loading:{loading:?},ads:{{{}}},sites:{{{}}},prev:{:?},wispMB:{},freeMB:{},floorMB:{},proxied:{{{}}},{}}}",
+            "{{pinned:{pinned:?},lite:{lite:?},loading:{loading:?},ads:{{{}}},sites:{{{}}},prev:{:?},wispMB:{},freeMB:{},floorMB:{},pressure:{},proxied:{{{}}},{}}}",
             self.ads(),
             sites.join(","),
             self.previous.as_deref().unwrap_or(""),
             self.wisp_kb / 1024,
             self.free_kb / 1024,
             self.floor_mb,
+            self.pressure,
             proxied.join(","),
             self.hub_extra()
         );
@@ -1629,6 +1649,7 @@ impl App {
             },
             Msg::Loaded(name) => self.loaded(&name),
             Msg::Died(name, reason) => {
+                let reason = why_ended(reason); // before its webview goes
                 self.close(&name); // back to asleep; its address is kept, a click wakes it
                 Err(format!("{name} stopped ({reason}) and was put to sleep. Click it to wake it.").into())
             }
@@ -1696,9 +1717,32 @@ impl App {
     }
 }
 
-/// The bench stops opening profiles once free RAM drops under this, so a max-load run
-/// cannot push the machine into swap. macOS counts free RAM as free + inactive + purgeable
-/// and a 16 GB Mac often shows under 5 GB of that, so there it matches the pool's default floor.
+/// Whether the system says memory is short. Only macOS is asked: it keeps free RAM looking
+/// plentiful by swapping (see `mac::mem::under_pressure`).
+fn short_of_memory() -> bool {
+    #[cfg(target_os = "macos")]
+    return mem::under_pressure();
+    #[cfg(not(target_os = "macos"))]
+    false
+}
+
+/// A web process's end as wisp reports it. macOS's WebKit calls it a crash also when it ended the
+/// process itself to stay under its limit, so that is told apart by how many are running.
+fn why_ended(reason: String) -> String {
+    #[cfg(target_os = "macos")]
+    {
+        let running = mem::tree_pss_by_name().get("com.apple.WebKit.WebContent").map_or(0, |p| p.0 as usize);
+        if pool::at_process_limit(running) {
+            return "WebKit's limit of about 400 web processes".to_string();
+        }
+    }
+    reason
+}
+
+/// The bench stops opening profiles once free RAM drops under this, or the system says memory is
+/// short, so a max-load run cannot push the machine into swap. macOS counts free RAM as free +
+/// inactive + purgeable and a 16 GB Mac often shows under 5 GB of that, so there it matches the
+/// pool's default floor.
 #[cfg(target_os = "macos")]
 const BENCH_FLOOR_KB: u64 = 2 * 1024 * 1024;
 #[cfg(not(target_os = "macos"))]
@@ -1723,7 +1767,7 @@ fn dir_size(path: &Path) -> u64 {
 }
 
 /// `--bench <url> <count>`: open up to `count` fresh profiles on `url` one after another, let
-/// them run, then report RAM, CPU, video state and disk use. Stops early at the free-RAM floor.
+/// them run, then report RAM, CPU, video state and disk use. Stops early at the RAM floor.
 struct Bench {
     url: String,
     count: usize,
@@ -1788,12 +1832,20 @@ impl Bench {
         }
         let opened = app.live.len();
         let free_kb = mem::available_kb();
-        if opened > 0 && opened < self.count && free_kb != 0 && free_kb < BENCH_FLOOR_KB {
-            self.stopped_early = Some(format!(
-                "free RAM fell to {} MB (floor is {} MB)",
-                free_kb / 1024,
-                BENCH_FLOOR_KB / 1024
-            ));
+        let limits = pool::Limits {
+            max_live: 0,
+            floor_kb: BENCH_FLOOR_KB,
+            free_kb,
+            avg_kb: 0,
+            pressure: short_of_memory(),
+            eased: false,
+        };
+        if opened > 0 && opened < self.count && !pool::can_wake(&limits, opened) {
+            self.stopped_early = Some(if limits.pressure {
+                format!("the system reports memory pressure ({} MB still counted as free)", free_kb / 1024)
+            } else {
+                format!("free RAM fell to {} MB (floor is {} MB)", free_kb / 1024, BENCH_FLOOR_KB / 1024)
+            });
             self.count = opened;
         }
         if opened < self.count {
@@ -2114,7 +2166,7 @@ fn main() -> Res {
         let working = may_work(&event);
         match event {
             Event::UserEvent(msg) => match (bench.as_mut(), msg) {
-                (Some(b), Msg::Died(name, reason)) => b.died.push(format!("{name}: {reason}")),
+                (Some(b), Msg::Died(name, reason)) => b.died.push(format!("{name}: {}", why_ended(reason))),
                 (b, msg) => {
                     let (ui, loaded) = (matches!(msg, Msg::Ui(_)), if let Msg::Loaded(name) = &msg { Some(name.clone()) } else { None });
                     app.handle(msg);
