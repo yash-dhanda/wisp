@@ -564,9 +564,8 @@ impl Lab {
     }
 }
 
-/// NOT YET FIXED, so not part of the whole run: `wisp --apptest proxy-change` fails. A profile that has loaded a
-/// site and then gets a proxy still reaches that site directly (macOS; seen with the old release of the data
-/// store too, and after the store was gone).
+/// Not part of the whole run, since it needs the internet: `wisp --apptest proxy-change`. A proxy set, changed or
+/// taken off on a used profile takes all that it loads from then on, and what its sites saved goes along.
 impl Lab {
     /// The pages are asked for by a real site's name: a browser treats this computer's own address apart, so it shows
     /// nothing about a site. Only a proxy brings that name to the server here; a request sent direct reaches the real site.
@@ -579,8 +578,9 @@ impl Lab {
             for kind in [Kind::Http, Kind::Socks5] {
                 let (first, then) = (relay::upstream(kind, port, "alice", "s3cret"), relay::upstream(kind, port, "alice", "s3cret"));
                 let through = |mock: u16| format!("{}\t127.0.0.1\t{mock}\talice\ts3cret", kind.word());
-                for (proxied, asleep) in [(false, false), (false, true), (true, false), (true, true)] {
-                    let name = format!("kept-{}-{proxied}-{asleep}", kind.word());
+                // The last two take the proxy off again, which moves the profile back.
+                for (proxied, off, asleep) in [(false, false, false), (false, false, true), (true, false, false), (true, false, true), (true, true, false), (true, true, true)] {
+                    let name = format!("kept-{}-{proxied}-{off}-{asleep}", kind.word());
                     let start = if proxied { through(first.port) } else { "none\t\t\t\t".to_string() };
                     lab.say(&format!("newprofile:{name}\t{start}"))?;
                     lab.say(&format!("go:{REAL}/{name}-one"))?;
@@ -589,32 +589,45 @@ impl Lab {
                     // Signed in, and something saved, as a site would.
                     lab.act(|app| app.live.get(&name).map(|p| p.view.evaluate_script("localStorage.setItem('k','kept');document.cookie='sid=1; path=/; max-age=3600'")))?;
                     lab.idle(1000);
+                    // Where it was saved. With no proxy this is the real site, which the browser may have taken to https.
+                    let at = lab.act(|app| app.live.get(&name).and_then(|p| p.view.url().ok()).and_then(|url| crate::share::origin_of(&url)))?.ok_or("no page")?;
                     let open: Vec<usize> = got.lock().unwrap().iter().map(|r| r.0).collect();
                     if asleep {
                         lab.say(&format!("close:{name}"))?;
                     }
                     let asked_first = first.asked().len();
                     let from = got.lock().unwrap().len();
-                    lab.say(&format!("netset:{name}\t{}", through(then.port)))?;
+                    let to = if off { "none\t\t\t\t".to_string() } else { through(then.port) };
+                    lab.say(&format!("netset:{name}\t{to}"))?;
                     if asleep {
                         lab.say(&format!("open:{name}"))?;
                     }
-                    lab.until("the profile to be back", |app, _| app.live.contains_key(&name).then_some(()))?;
+                    lab.until("the profile to be back", |app, _| (app.live.contains_key(&name) && !app.sharing.busy()).then_some(()))?;
                     lab.settled(&name)?;
-                    let path = format!("/{name}-after");
-                    lab.say(&format!("go:{REAL}{path}"))?;
-                    if !arrives(lab, &path, from) {
-                        wrong.push(format!("{name}: went direct"));
-                    } else {
-                        let saved = arrives(lab, "/store-kept", from);
-                        let kept = lab.act(|app| app.live.get(&name).and_then(|p| crate::sharing::cookies(&p.view).ok()))?.unwrap_or_default();
-                        let old = got.lock().unwrap()[from..].iter().filter(|r| open.contains(&r.0)).count();
-                        let stray = first.asked().len() - asked_first;
-                        if !saved || !kept.iter().any(|c| c.name == "sid") {
-                            wrong.push(format!("{name}: signed out (saved data kept: {saved})"));
-                        }
-                        if old > 0 || stray > 0 {
-                            wrong.push(format!("{name}: {old} requests on a connection from before, {stray} new ones through the old proxy"));
+                    // What is saved is read where it was saved: http and https keep theirs apart, so no page
+                    // loaded now need see it.
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    lab.act(|app| app.read_logins(&name, tx).map_err(|e| e.to_string()))??;
+                    let now = lab.until("what it has saved", |_, _| rx.try_recv().ok())?;
+                    let crate::syncing::Read::Now(now) = now else { return Err(format!("{name}: what it has saved could not be read")) };
+                    let logins = now.logins.ok_or("no logins were read")?;
+                    let saved = logins.storage.iter().any(|(o, items)| *o == at && items.iter().any(|(k, v)| k == "k" && v == "kept"));
+                    let signed_in = logins.cookies.iter().any(|c| c.name == "sid");
+                    if !saved || !signed_in {
+                        wrong.push(format!("{name}: signed out (saved data kept: {saved}, cookie kept: {signed_in})"));
+                    }
+                    // With the proxy off, going direct is what was asked for.
+                    if !off {
+                        let path = format!("/{name}-after");
+                        lab.say(&format!("go:{REAL}{path}"))?;
+                        if !arrives(lab, &path, from) {
+                            wrong.push(format!("{name}: went direct"));
+                        } else {
+                            let old = got.lock().unwrap()[from..].iter().filter(|r| open.contains(&r.0)).count();
+                            let stray = first.asked().len() - asked_first;
+                            if old > 0 || stray > 0 {
+                                wrong.push(format!("{name}: {old} requests on a connection from before, {stray} new ones through the old proxy"));
+                            }
                         }
                     }
                     lab.say(&format!("close:{name}"))?;

@@ -122,9 +122,11 @@ carried over (other site data, such as IndexedDB, is not). Checked by `wisp --ap
 this: it waits for the old store to be gone before opening again (`testAProxySetAfterAPageWentDirectTakesAllOfIt`, which asks
 for this Mac's own network name, not a public site).
 
-**Proxy changes on Windows (tested on the PC 2026-12-31):** no leak, on `next` or on the released v0.4.0. But a profile that
-goes from no proxy to a proxy **loses its sites' saved data** (localStorage; cookies go along), so some sites sign it out.
-`--apptest proxy-change` fails there for that reason alone. Not fixed.
+**Proxy changes on Windows (checked on the PC 2026-12-31):** no leak on `next` or v0.4.0, and nothing saved is lost. The
+"loses saved data" seen first was the test's: with no proxy its first page reached the real example.com, which the browser
+took to https, and the page loaded through the proxy afterwards was http, which keeps its own storage. `--apptest
+proxy-change` now reads the storage where it was saved (and also takes the proxy off again); all cases pass on Windows.
+The changed test has not been run on the Mac.
 
 **Mac, sign-ins:** Quit (Dock or Cmd+Q) now sends the last changes and keeps a fresh sign-in (merged). A profile put to
 sleep seconds before a quit can still lose one.
