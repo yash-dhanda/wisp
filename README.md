@@ -97,8 +97,10 @@ free RAM looking plentiful by swapping. The pool goes by the same signal: under 
 nothing by itself and puts one profile to sleep at a time, unless "Keep free" is empty. On 2026-12-30
 (48 GB M5 Pro), with a page holding 192 MB that does not compress, a run of 500 stopped at 117 profiles
 and swap did not grow. WebKit runs at most about 400 web processes for one app and ends the oldest
-page's process past that; wisp names that limit instead of calling it a crash. In a bench run pages are
-muted and media may autoplay, so it measures the worst case.
+page's process past that; wisp names that limit instead of calling it a crash. With an ordinary page a run
+of 1,000 opened all 1,000 (399 with a running page, 15 GB). Past about 900 web views held at once, macOS
+takes 15 s to make each new one; closing a view frees it, so sleeping profiles do not count. In a bench run
+pages are muted and media may autoplay, so it measures the worst case.
 The numbers are PSS on Linux, physical footprint on macOS and private bytes on Windows, so do not
 compare them across systems.
 
@@ -162,6 +164,10 @@ own, so logins never mix; ad blocking and lite mode use the same rules as deskto
 profile keeps its own history (the last 200 pages), which goes with the profile when it is deleted.
 Both show under the address bar as you type, and in "Bookmarks and History" in the menu, where you can
 search, swipe a line away or clear the profile's history. The files are the same as Android's.
+
+**Import cookies.** "Import Cookies…" in the menu or on a profile's card takes a cookie extension's JSON
+export, a `cookies.txt` file, or `name=value;` pairs with the site they belong to, pasted or chosen as a
+file. They sign that profile in and no other. WebKit keeps a cookie at most 400 days.
 
 **Proxy per profile.** HTTP or SOCKS5, with or without a login: "Proxy for this profile…" in the menu,
 "Proxy…" on a profile's card, or "Create … with a proxy…". A proxied profile loads through its proxy or

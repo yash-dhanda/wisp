@@ -4,15 +4,29 @@ import Network
 /// Serves a small page on this device for any path: its title is "Page <path>".
 final class PageServer {
     private let listener: NWListener
+    private let lock = NSLock()
+    private var last = ""
+    private var firsts: [String: String] = [:]
+    /// The Cookie header of the latest request, and of the first one for each path.
+    var lastCookies: String {
+        get { lock.withLock { last } }
+        set { lock.withLock { last = newValue } }
+    }
+    var firstCookies: [String: String] { lock.withLock { firsts } }
     var base: String { "http://127.0.0.1:\(listener.port!.rawValue)/" }
 
     init() throws {
         listener = try NWListener(using: .tcp)
-        listener.newConnectionHandler = { c in
+        listener.newConnectionHandler = { [weak self] c in
             c.start(queue: .global())
             c.receive(minimumIncompleteLength: 1, maximumLength: 8192) { data, _, _, _ in
                 let request = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
                 let path = request.split(separator: " ").dropFirst().first.map(String.init) ?? "/"
+                let cookies = request.components(separatedBy: "\r\n").first { $0.lowercased().hasPrefix("cookie:") }
+                    .map { String($0.dropFirst(7)).trimmingCharacters(in: .whitespaces) } ?? ""
+                if let self, !path.hasPrefix("/favicon"), !path.hasPrefix("/apple-touch") {
+                    self.lock.withLock { self.last = cookies; if self.firsts[path] == nil { self.firsts[path] = cookies } }
+                }
                 let body = "<!doctype html><title>Page \(path.dropFirst())</title><p>\(path)"
                 let reply = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: \(body.utf8.count)\r\n\r\n\(body)"
                 c.send(content: Data(reply.utf8), completion: .contentProcessed { _ in c.cancel() })

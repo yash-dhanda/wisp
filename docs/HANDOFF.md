@@ -50,7 +50,13 @@ Share server check: `node site/worker/test.mjs https://browser.yashnas.xyz`.
 - Yash asked for the app to be made for the iPhone 15, 16, 17, 17 Pro and 17 Pro Max: run `ios/screens.sh`
   after any change to a screen (XCUITest in `ios/WispScreens/`, all five Simulators at once). Its first run found
   the address bar pushed under the keyboard when typing with the phone sideways; fixed.
-- Far behind Android. Missing on iPhone, compare with the README's Android section: profile sharing and cookie import, DNS over HTTPS, the big ad list, per-site ad switch, data counter, update check. Agree the scope with Yash first.
+- Cookie import added on 2026-12-30 (`Cookies.swift`, `Views/CookiesView.swift`), same rules as `src/share.rs`.
+- Yash asked on 2026-12-30 for sharing several profiles at once on all four apps: one link per profile, one
+  warning and one trust tick for the batch, links made one after another (the server takes 5 new ones a
+  minute, so wait and retry on 429), "Stop" keeps the links already made, and pasted text holding several
+  links offers them one at a time. No change to the format or the server. Android's is on the branch
+  `android/multi-share`, not yet compiled.
+- Far behind Android. Missing on iPhone, compare with the README's Android section: profile sharing, DNS over HTTPS, the big ad list, per-site ad switch, data counter, update check. Agree the scope with Yash first.
 - iOS only allows WebKit, so no Chromium engine or extensions there.
 - Data stores by identifier need iOS 17.
 

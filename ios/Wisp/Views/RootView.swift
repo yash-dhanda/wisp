@@ -5,6 +5,7 @@ struct RootView: View {
     @State private var switcher = false
     @State private var proxy: ProxyTarget?
     @State private var pages = false
+    @State private var cookies: CookieTarget?
 
     var body: some View {
         let s = hub.state
@@ -12,7 +13,7 @@ struct RootView: View {
             BrowserView(openSwitcher: {
                 hub.snapshotActive()
                 switcher = true
-            }, editProxy: { proxy = ProxyTarget(name: $0) }, openPages: { pages = true })
+            }, editProxy: { proxy = ProxyTarget(name: $0) }, openPages: { pages = true }, importCookies: { cookies = CookieTarget(name: $0) })
             if switcher || s.active == nil {
                 SwitcherView(
                     onOpen: { name in
@@ -20,7 +21,8 @@ struct RootView: View {
                         if hub.state.active == name { switcher = false } // a failed open keeps its message on screen
                     },
                     onClose: s.active == nil ? nil : { switcher = false },
-                    onProxy: { proxy = $0 }
+                    onProxy: { proxy = $0 },
+                    onCookies: { cookies = CookieTarget(name: $0) }
                 )
                 .transition(.opacity)
             }
@@ -31,6 +33,12 @@ struct RootView: View {
             ProxyView(target: target, onSaved: { if target.isNew { switcher = false } })
         }
         .sheet(isPresented: $pages) { PagesView() }
+        .sheet(item: $cookies) { target in
+            CookiesView(target: target, onDone: {
+                hub.open(target.name) // show the profile the cookies went into
+                if hub.state.active == target.name { switcher = false }
+            })
+        }
         .alert("Open another app?", isPresented: Binding(get: { s.leaving != nil }, set: { if !$0 { hub.stay() } })) {
             Button("Open") { hub.goOut() }
             Button("Cancel", role: .cancel) { hub.stay() }
