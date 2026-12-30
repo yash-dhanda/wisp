@@ -33,8 +33,9 @@ func isLocalName(_ name: String) -> Bool {
 
 /// Looks up a site's addresses for a connection straight out. Any thread.
 protocol NameLookup: AnyObject {
-    /// Addresses, never names. Empty when the name does not exist or the service blocks it; throws DnsFailure when the
-    /// service itself failed. It must never ask the phone's DNS instead.
+    /// Addresses, never names, with one exception: a name only the phone's own network can know (`isLocalName`) comes
+    /// back as it is, as `.name`, for the system to find. Empty when the name does not exist or the service blocks it;
+    /// throws DnsFailure when the service itself failed. It must never ask the phone's DNS instead.
     func addresses(of host: String) async throws -> [NWEndpoint.Host]
 }
 

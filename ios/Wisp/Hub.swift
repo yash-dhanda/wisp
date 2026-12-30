@@ -27,6 +27,9 @@ struct HubState {
     var bookmarks: [Page] = []
     /// The pages the profile on screen visited, newest first.
     var history: [Page] = []
+    /// Who looks names up for profiles without a proxy (see `dnsLabel`): a DNS over HTTPS address, nil for the
+    /// phone, "" for a saved one that cannot be read.
+    var dns: String?
 }
 
 /// Every awake profile's page. Each is a WKWebView with a WKWebsiteDataStore of its own (iOS 17), so
@@ -83,6 +86,7 @@ final class Hub: NSObject, ObservableObject {
         self.profiles = profiles
         proxies = ProxyStore(profiles: profiles)
         bookmarks = profiles.bookmarks()
+        lookup = Hub.savedLookup(profiles) // before any page loads
         let all = profiles.names()
         pinned = Set(all.filter { profiles.flag($0, Profiles.pinned) })
         lite = Set(all.filter { profiles.flag($0, Profiles.lite) })
@@ -697,7 +701,8 @@ final class Hub: NSObject, ObservableObject {
             proxied: proxied,
             leaving: leaving,
             bookmarks: bookmarks,
-            history: active.flatMap { live[$0]?.history } ?? []
+            history: active.flatMap { live[$0]?.history } ?? [],
+            dns: dnsNow
         )
     }
 }

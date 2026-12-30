@@ -137,4 +137,19 @@ final class Profiles {
         let f = root.appendingPathComponent(".\(key)")
         if let value { try? String(value).write(to: f, atomically: true, encoding: .utf8) } else { try? fm.removeItem(at: f) }
     }
+
+    /// The DNS over HTTPS service for pages that go straight out, when the user chose one. Throws when one was saved
+    /// that cannot be read or understood: that is not the same as none.
+    func dns() throws -> String? {
+        let f = root.appendingPathComponent(".dns")
+        guard fm.fileExists(atPath: f.path) else { return nil }
+        guard let url = dnsUrl(try String(contentsOf: f, encoding: .utf8)) else { throw CocoaError(.fileReadCorruptFile) }
+        return url
+    }
+
+    func setDns(_ url: String?) throws {
+        let f = root.appendingPathComponent(".dns")
+        if let url { return try url.write(to: f, atomically: true, encoding: .utf8) }
+        if fm.fileExists(atPath: f.path) { try fm.removeItem(at: f) }
+    }
 }
