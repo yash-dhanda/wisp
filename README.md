@@ -88,7 +88,9 @@ The macOS code can be type-checked from Linux (`rustup target add aarch64-apple-
     cargo run --release -- --bench https://example.com 20
 
 Opens up to 20 throwaway profiles on that address, lets them run, then prints RAM per profile
-and per engine process, CPU in use, video state and disk per profile, and deletes them.
+and per engine process, CPU in use, video state and disk per profile, and deletes them. On macOS
+their data stores, which WebKit keeps outside the profile folder, go too, also after Ctrl+C. Those of a
+run killed outright go at the next `--bench`, `--selftest` or `--apptest`.
 Give a big count (say 500) to find the ceiling: it stops opening profiles once free RAM drops
 under 5 GB (2 GB on macOS), or on macOS once the system reports memory pressure, because macOS keeps
 free RAM looking plentiful by swapping. The pool goes by the same signal: under pressure it wakes

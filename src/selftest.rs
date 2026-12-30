@@ -29,6 +29,7 @@ pub fn run() -> Result<(), String> {
     // Before App::new compiles the block list: puts localhost on it, so the ad-block check has a
     // blocked host the local site can serve.
     crate::rules::SELFTEST.store(true, Ordering::Relaxed);
+    crate::stores::track();
     let site = Site::start().map_err(|e| format!("setup: local site: {e}"))?;
     let root = std::env::temp_dir().join(format!("wisp-selftest-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
@@ -37,7 +38,9 @@ pub fn run() -> Result<(), String> {
         .with_title("wisp selftest")
         .build(&event_loop)
         .map_err(|e| format!("setup: window: {e}"))?;
-    let result = match App::new(Host::new(window), event_loop.create_proxy(), root.clone()) {
+    // In a pool of its own: outside tao's loop nothing else frees what the checks autorelease, and
+    // a webview still referenced keeps its data store from being removed below.
+    let result = turn(|| match App::new(Host::new(window), event_loop.create_proxy(), root.clone()) {
         Ok(mut app) => {
             let result = checks(&mut app, &site, &root);
             turn(|| app.close_all());
@@ -50,8 +53,13 @@ pub fn run() -> Result<(), String> {
             result
         } // the app and its window close here
         Err(e) => Err(format!("setup: {e}")),
-    };
+    });
     let _ = fs::remove_dir_all(&root);
+    // macOS: the data stores of every profile the checks made, deleted ones too.
+    let mut removal = crate::stores::Removal::new();
+    while !removal.done() {
+        turn(|| settle(100));
+    }
     result
 }
 

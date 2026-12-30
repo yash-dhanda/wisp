@@ -34,11 +34,29 @@ mod rules;
 #[cfg(target_os = "macos")]
 mod mac;
 #[cfg(target_os = "macos")]
-use mac::{adblock, mem, quiet};
+use mac::{adblock, mem, quiet, stores};
 #[cfg(windows)]
 mod win;
 #[cfg(windows)]
 use win::{adblock, mem, quiet};
+/// Only macOS keeps a profile's site data outside its folder (see `mac/stores.rs`).
+#[cfg(not(target_os = "macos"))]
+mod stores {
+    pub fn track() {}
+    pub fn catch_stop() {}
+    pub fn stop_asked() -> bool {
+        false
+    }
+    pub struct Removal;
+    impl Removal {
+        pub fn new() -> Self {
+            Self
+        }
+        pub fn done(&mut self) -> bool {
+            true
+        }
+    }
+}
 #[cfg(any(windows, test))]
 mod winproxy;
 #[cfg(any(windows, test))]
@@ -287,6 +305,8 @@ fn store_id(dir: &Path) -> std::io::Result<[u8; 16]> {
     id[..8].copy_from_slice(&random());
     id[8..].copy_from_slice(&random());
     fs::write(&file, id)?;
+    #[cfg(target_os = "macos")]
+    stores::made(&id);
     Ok(id)
 }
 
@@ -2154,6 +2174,8 @@ fn main() -> Res {
         app.max_live = 0;
         app.floor_mb = 0;
         app.bench = true;
+        stores::track();
+        stores::catch_stop();
     } else if let Err(e) = app.restore() {
         eprintln!("wisp: could not wake every profile from last time: {e}");
     }
@@ -2161,7 +2183,18 @@ fn main() -> Res {
     if bench.is_none() {
         scripthub::spawn_update_checks(event_loop.create_proxy(), app.hub.check_updates.clone());
     }
+    // Bench: set once the run is over; from then on the loop only turns to remove its data stores.
+    let mut removal: Option<stores::Removal> = None;
     event_loop.run(move |event, _, flow| {
+        if let Some(r) = removal.as_mut() {
+            if r.done() {
+                let _ = fs::remove_dir_all(&root);
+                *flow = if stores::stop_asked() { ControlFlow::ExitWithCode(130) } else { ControlFlow::Exit };
+            } else {
+                *flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(100));
+            }
+            return;
+        }
         let mut done = false;
         let working = may_work(&event);
         match event {
@@ -2185,8 +2218,10 @@ fn main() -> Res {
                 if bench.is_none() {
                     app.save_awake(); // which profiles to wake next start
                     app.close_all(); // and each profile's address
+                    *flow = ControlFlow::Exit;
+                } else {
+                    done = true; // the bench still has to clean up
                 }
-                *flow = ControlFlow::Exit;
             }
             _ => {}
         }
@@ -2198,18 +2233,20 @@ fn main() -> Res {
         }
         let mut until = app.next_tick();
         if let Some(b) = bench.as_mut() {
-            if working && b.deadline.is_some_and(|d| Instant::now() >= d) {
+            let stopped = stores::stop_asked();
+            if working && !done && !stopped && b.deadline.is_some_and(|d| Instant::now() >= d) {
                 done = b.step(&mut app); // page never reported "finished": move on anyway
             }
-            if done {
-                app.live.clear();
-                let _ = fs::remove_dir_all(&root);
-                *flow = ControlFlow::Exit;
+            if done || stopped {
+                app.live.clear(); // WebKit keeps a data store that a webview still holds
+                removal = Some(stores::Removal::new());
+                *flow = ControlFlow::WaitUntil(Instant::now());
                 return;
             }
             if let Some(d) = b.deadline {
                 until = until.min(d);
             }
+            until = until.min(Instant::now() + Duration::from_millis(250)); // to notice Ctrl+C
         }
         *flow = ControlFlow::WaitUntil(until);
     });

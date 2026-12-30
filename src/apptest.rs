@@ -41,6 +41,7 @@ pub fn run(second: bool) -> Check {
     let site = Site::start().map_err(|e| format!("setup: {e}"))?;
     let root = std::env::temp_dir().join(format!("wisp-apptest-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
+    crate::stores::track();
     let el = EventLoopBuilder::<Msg>::with_user_event().build();
     let window = WindowBuilder::new().with_title("wisp app test").build(&el).map_err(|e| e.to_string())?;
     let mut app = App::new(Host::new(window), el.create_proxy(), root.clone()).map_err(|e| e.to_string())?;
@@ -58,6 +59,10 @@ pub fn run(second: bool) -> Check {
         let _ = lab.say(&format!("del:{name}"));
     }
     lab.idle(500);
+    // macOS: the data stores of every profile the checks made, once no webview holds them.
+    lab.app.live.clear();
+    let mut removal = crate::stores::Removal::new();
+    let _ = lab.within(Duration::from_secs(30), "this run's data stores to go", |_, _| removal.done().then_some(()));
     drop(lab);
     // On Windows the browser holds its files a little longer than its last view.
     for _ in 0..40 {

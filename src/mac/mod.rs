@@ -5,6 +5,7 @@ pub mod mem;
 pub mod menu;
 pub mod proxy;
 pub mod quiet;
+pub mod stores;
 pub mod window;
 
 /// Injected into every page of a `--bench` run: WebKit on macOS has no public mute switch, so
