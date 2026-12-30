@@ -13,6 +13,9 @@ import android.os.SystemClock
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.webkit.ProfileStore
+import java.net.InetAddress
+import java.net.ServerSocket
+import kotlin.concurrent.thread
 import java.util.Base64
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -229,6 +232,153 @@ class AccountTest {
 
         assertNull(asked("the account to go") { done -> hub.account.deleteAccount(third, done) })
         main { hub.delete("work") }
+    }
+
+    /** Stands between the phone and the server, and can answer every save of a record as if another had come first. */
+    private inner class Clash : AutoCloseable {
+        @Volatile var on = false
+        private val socket = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
+        val api = "http://127.0.0.1:${socket.localPort}/api/account"
+
+        init {
+            thread(isDaemon = true) {
+                while (true) {
+                    val c = runCatching { socket.accept() }.getOrNull() ?: break
+                    thread(isDaemon = true) { runCatching { c.use(::serve) } }
+                }
+            }
+        }
+
+        private fun serve(c: java.net.Socket) {
+            val head = parseHead(readHead(c.getInputStream()) ?: return)
+            val (method, path) = head.first.split(' ')
+            val body = c.getInputStream().upTo(head.header("Content-Length")?.toIntOrNull() ?: 0)
+            fun answer(status: Int, version: String?, bytes: ByteArray) {
+                val more = version?.let { "X-Wisp-Version: $it\r\n" }.orEmpty()
+                c.getOutputStream().write("HTTP/1.1 $status x\r\nContent-Length: ${bytes.size}\r\n${more}Connection: close\r\n\r\n".toByteArray() + bytes)
+                c.getOutputStream().flush()
+            }
+            if (on && method == "PUT") return answer(409, null, """{"error":"Another version was saved first.","version":0}""".toByteArray())
+            val pass = listOf("Authorization", "X-Wisp-User", "X-Wisp-Version", "Content-Type").mapNotNull { k -> head.header(k)?.let { k to it } }
+            Http.send(Route.Direct, method, server.removeSuffix("/api/account") + path, pass, body.takeIf { it.isNotEmpty() }).use { r ->
+                answer(r.status, r.header("X-Wisp-Version"), r.bytes(8_000_000))
+            }
+        }
+
+        override fun close() { runCatching { socket.close() } }
+    }
+
+    private fun ready(): Boolean {
+        assumeTrue("no local account server", runCatching { Http.send(Route.Direct, "GET", "$server/state").use { it.status } }.isSuccess)
+        assumeTrue("this device's WebView cannot keep profiles apart", Engine.supported() && ProfileData.canReadCookies())
+        assertTrue("wisp already has profiles here", hub.profiles.names().isEmpty())
+        return true
+    }
+
+    private fun someone(prefix: String) = prefix + SystemClock.elapsedRealtimeNanos().toString(36).takeLast(12)
+
+    private fun makeAccount(user: String) {
+        main { hub.account.signUp(user, password) }
+        waitFor("the recovery code") { hub.account.state.recovery != null }
+        main { hub.account.recoverySaved() }
+        waitFor("the first sync") { hub.account.state.synced > 0 }
+    }
+
+    /** A new account with "work" in it, then out and in again: "work" is here and has never been opened. */
+    private fun neverOpened(user: String) {
+        main { hub.account.required = false; hub.profiles.create("work") }
+        signIn("work", "kept")
+        makeAccount(user)
+        loggedOut()
+        loggedIn { hub.account.logIn(user, password) }
+        assertTrue(hub.account.pending("work"))
+    }
+
+    private fun cleanUp() {
+        if (hub.account.state.user != null && hub.account.state.active) asked("the account to go") { done -> hub.account.deleteAccount(password, done) }
+        main { hub.profiles.names().forEach { hub.delete(it) } }
+    }
+
+    @Test fun deletingTheAccountKeepsLoginsThatWereNeverOpened() {
+        ready()
+        main { hub.account.api = server }
+        neverOpened(someone("d"))
+        assertNull(asked("the account to go") { done -> hub.account.deleteAccount(password, done) })
+        assertTrue(!hub.account.pending("work"))
+        assertEquals("sid=kept", main { cookieManager("work").getCookie("$site/") })
+        cleanUp()
+    }
+
+    @Test fun aNewAccountUnderTheSameNameTakesEverythingAgain() {
+        ready()
+        main { hub.account.api = server }
+        val user = someone("s")
+        neverOpened(user)
+        // Another device deletes the account.
+        val other = Device(user)
+        other.logIn()
+        other.call("POST", "/now")
+        val auth = Base64.getUrlEncoder().withoutPadding().encodeToString(AccountCrypto.auth(AccountCrypto.root(user, password)))
+        other.call("DELETE", "", Json.write(mapOf("auth" to auth)).toString().toByteArray())
+        main { hub.account.sync() }
+        waitFor("to be logged out") { hub.account.state.again }
+        assertEquals(listOf("work"), hub.profiles.names())
+
+        makeAccount(user)
+        assertNull(hub.account.state.syncError)
+        val check = Device(user)
+        check.logIn()
+        check.call("POST", "/now")
+        assertEquals(listOf("sid=kept"), cookies(check.read(check.named("work"))))
+        check.call("POST", "/release")
+        main { hub.account.sync() }
+        waitFor("to hear of the takeover") { !hub.account.state.active }
+        loggedIn { hub.account.logIn(user, password) }
+        cleanUp()
+    }
+
+    @Test fun aSaveThatIsTurnedDownNeverCostsTheProfile() {
+        ready()
+        Clash().use { clash ->
+            main { hub.account.required = false; hub.account.api = clash.api; hub.profiles.create("work") }
+            signIn("work", "kept")
+            val user = someone("c")
+            makeAccount(user)
+
+            clash.on = true
+            signIn("work", "changed")
+            main { hub.account.touched("work") }
+            main { hub.account.logOut() }
+            waitFor("the answer to log out") { hub.account.state.busy == null && (hub.account.state.unsaved.isNotEmpty() || !hub.account.state.active) }
+            assertEquals(listOf("work"), hub.account.state.unsaved)
+            assertEquals(listOf("work"), hub.profiles.names())
+            main { hub.account.keepProfiles() }
+
+            // Another device takes over while this one still cannot save.
+            val other = Device(user)
+            assertEquals("waiting", other.logIn())
+            main { hub.account.touched("work") }
+            main { hub.account.sync() }
+            waitFor("to hear of the takeover") { !hub.account.state.active }
+            assertEquals(listOf("work"), hub.profiles.names())
+            assertEquals(listOf("work"), hub.account.state.kept)
+
+            // And one that was never saved, when the takeover is already over.
+            clash.on = false
+            other.call("POST", "/release")
+            loggedIn { hub.account.logIn(user, password) }
+            main { hub.profiles.create("fresh") }
+            other.logIn()
+            other.call("POST", "/now")
+            clash.on = true
+            main { hub.account.sync() }
+            waitFor("to hear of the takeover") { !hub.account.state.active }
+            assertTrue("fresh" in hub.profiles.names())
+            clash.on = false
+            other.call("POST", "/release")
+            loggedIn { hub.account.logIn(user, password) }
+            cleanUp()
+        }
     }
 
     @Test fun profilesFollowTheAccountBetweenTwoDevices() {

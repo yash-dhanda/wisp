@@ -81,6 +81,7 @@ class Account(private val app: Application, private val context: Context, privat
         val user = AccountCrypto.user(typedUser) ?: return show { it.copy(error = "A username is 3 to 32 of a-z, 0-9, . _ -, starting with a letter or digit.") }
         if (password.length < AccountCrypto.PASSWORD_MIN) return show { it.copy(error = "A password needs ${AccountCrypto.PASSWORD_MIN} characters or more.") }
         job("Making your account...") {
+            placeWaiting()
             val root = AccountCrypto.root(user, password)
             val key = AccountCrypto.random(32)
             val code = AccountCrypto.random(20)
@@ -99,6 +100,7 @@ class Account(private val app: Application, private val context: Context, privat
     fun logIn(typedUser: String, password: String) {
         val user = AccountCrypto.user(typedUser) ?: return show { it.copy(error = "The username or password is not right.") }
         job("Logging in...") {
+            placeWaiting()
             val root = AccountCrypto.root(user, password)
             enter(user, post("/login", "user" to user, "auth" to b64(AccountCrypto.auth(root)), "device" to device), AccountCrypto.wrap(root))
         }
@@ -110,6 +112,7 @@ class Account(private val app: Application, private val context: Context, privat
         val code = AccountCrypto.recoveryBytes(typedCode) ?: return show { it.copy(error = "A recovery code has 32 letters and digits.") }
         if (password.length < AccountCrypto.PASSWORD_MIN) return show { it.copy(error = "A password needs ${AccountCrypto.PASSWORD_MIN} characters or more.") }
         job("Checking the code...") {
+            placeWaiting()
             val proof = b64(AccountCrypto.recoveryAuth(code))
             val opened = post("/recover/open", "user" to user, "recovery_auth" to proof)
             val key = AccountCrypto.unwrap(AccountCrypto.recoveryWrap(code), bytes(opened["wrapped_recovery"]))
@@ -142,8 +145,9 @@ class Account(private val app: Application, private val context: Context, privat
         val user = state.user ?: return
         background {
             val why = runCatching {
+                placeWaiting()
                 request("DELETE", "", Json.write(mapOf("auth" to b64(AccountCrypto.auth(AccountCrypto.root(user, password))))).toString().toByteArray())
-                onMain { for (n in profiles.names()) unlink(n); prefs.edit().clear().commit(); state = AccountState(); hub.publish() }
+                onMain { for (n in profiles.names()) unlink(n); clearState(); state = AccountState(); hub.publish() }
             }.exceptionOrNull()?.let(::words)
             main.post { done(why) }
         }
@@ -166,7 +170,7 @@ class Account(private val app: Application, private val context: Context, privat
     fun sync(after: ((String?) -> Unit)? = null) {
         if (session == null) { after?.invoke("Not logged in."); return }
         background {
-            val why = runCatching { round() }.fold({ if (it.isEmpty()) null else "Too big to sync: ${it.joinToString()}" }, ::words)
+            val why = runCatching { round() }.fold({ if (it.isEmpty()) null else "Not saved: ${it.joinToString()}" }, ::words)
             show { it.copy(syncError = why) }
             if (after != null) main.post { after(why) }
         }
@@ -222,7 +226,7 @@ class Account(private val app: Application, private val context: Context, privat
     fun pending(name: String) = profiles.exists(name) && file(name, "pending").exists()
 
     private fun record(name: String): String? = runCatching {
-        String(AccountCrypto.openRecord(data!!, text(name, "id")!!, text(name, "version")!!.toLong(), file(name, "record").readBytes()))
+        String(AccountCrypto.openRecord(data!!, text(name, "id")!!, text(name, "sealed")!!.toLong(), file(name, "record").readBytes()))
     }.getOrNull()
 
     private val placing = HashMap<String, MutableList<() -> Unit>>()
@@ -231,7 +235,7 @@ class Account(private val app: Application, private val context: Context, privat
     fun place(name: String, done: () -> Unit) {
         placing[name]?.let { it.add(done); return }
         val got = record(name)?.let { runCatching { SharedProfile.fromJson(it) }.getOrNull() }
-        if (got == null) { file(name, "pending").delete(); return done() }
+        if (got == null) return done() // it stays waiting: nothing may be thrown away
         val waiting = mutableListOf(done).also { placing[name] = it }
         fun end(ok: Boolean) {
             placing.remove(name)
@@ -252,7 +256,7 @@ class Account(private val app: Application, private val context: Context, privat
     // ---- logging in ----
 
     private fun signedIn(user: String, token: String, key: ByteArray) {
-        if (prefs.getString("user", null) != user) { onMain { for (n in profiles.names()) unlink(n); clearState() } }
+        if (data?.contentEquals(key) != true) { onMain { for (n in profiles.names()) unlink(n); clearState() } }
         data = key
         session = token
         prefs.edit().putString("user", user).remove("moved").commit()
@@ -277,10 +281,21 @@ class Account(private val app: Application, private val context: Context, privat
         if (why != null) show { it.copy(syncError = words(why)) }
     }
 
+    /** Put every login that is still waiting into its browser: the key that opens them is about to go. */
+    private fun placeWaiting() {
+        for (name in onMain { profiles.names().filter(::pending) }) {
+            await<Unit> { done -> place(name) { done(Unit) } }
+            if (onMain { pending(name) }) throw Refused(0, "Could not put $name's logins in place, so nothing was changed.")
+        }
+    }
+
+    /** The server has no such record: it is sent again as a new one. */
+    private fun forgetSaved(name: String) { for (f in listOf("version", "hash", "sent", "clean")) file(name, f).delete() }
+
     /** The profile is no longer any account's: the next one it joins takes it as new. */
     private fun unlink(name: String) {
         if (pending(name)) return // its logins exist only in the record
-        for (f in listOf("id", "version", "hash", "sent", "name", "local", "record", "clean")) file(name, f).delete()
+        for (f in listOf("id", "version", "hash", "sent", "name", "local", "record", "sealed", "clean", "unsent")) file(name, f).delete()
     }
 
     private fun clearState() {
@@ -311,11 +326,18 @@ class Account(private val app: Application, private val context: Context, privat
     /** Another device took over, and the server said so: send what it never had, then take the sent profiles off this phone. */
     private fun replaced(other: String, tooBig: List<String>) {
         val big = tooBig + runCatching { push(onlyNew = true) }.getOrDefault(emptyList())
+        // The ones that stay need their logins before the key is gone.
+        for (name in onMain { profiles.names().filter { pending(it) && (text(it, "version") == null || file(it, "unsent").exists() || it in big) } }) {
+            await<Unit> { done -> place(name) { done(Unit) } }
+        }
         onMain {
             // What the server never got stays, and joins the account at the next login.
-            val sent = profiles.names().filter { text(it, "version") != null && it !in big }
+            val sent = profiles.names().filter { text(it, "version") != null && !file(it, "unsent").exists() && it !in big }
             hub.forgetAccountProfiles(sent)
+            // Should one of them still wait, its key stays until a login has put it in place.
+            val key = prefs.getString("data", null).takeIf { profiles.names().any(::pending) }
             clearState()
+            if (key != null) prefs.edit().putString("data", key).commit()
             prefs.edit().putString("moved", other).commit()
             state = AccountState(movedTo = other, kept = profiles.names())
             hub.publish()
@@ -329,6 +351,11 @@ class Account(private val app: Application, private val context: Context, privat
             val m = r as? Map<*, *> ?: return@mapNotNull null
             Entry(m["id"] as? String ?: return@mapNotNull null, (m["version"] as? Double)?.toLong() ?: return@mapNotNull null, m["gone"] == true)
         }.filter { it.id.matches(Regex("[0-9a-f]{32}")) }
+        val listed = list.map { it.id }.toSet()
+        onMain {
+            for (name in profiles.names()) if (text(name, "version") != null && text(name, "id") !in listed) forgetSaved(name)
+            if (AccountRecord.SHARED_ID !in listed) for (f in listOf("version", "hash", "sent")) sharedFile(f).delete()
+        }
         val joining = !prefs.getBoolean("joined", false)
         for (e in list) {
             if (e.id == AccountRecord.SHARED_ID) { pullShared(e, joining); continue }
@@ -355,8 +382,8 @@ class Account(private val app: Application, private val context: Context, privat
         val hash = AccountRecord.hash(plain)
         fun note(name: String) {
             file(name, "id").writeText(id); file(name, "version").writeText("$version"); file(name, "hash").writeText(hash)
-            file(name, "record").writeBytes(sealed); file(name, "name").writeText(got.name); file(name, "local").writeText(name)
-            file(name, "clean").createNewFile()
+            file(name, "record").writeBytes(sealed); file(name, "sealed").writeText("$version"); file(name, "name").writeText(got.name); file(name, "local").writeText(name)
+            file(name, "clean").createNewFile(); file(name, "unsent").delete()
         }
         // Our own upload whose answer got lost: what is here is what the server has.
         if (here != null && text(here, "sent") == hash) return note(here)
@@ -429,25 +456,26 @@ class Account(private val app: Application, private val context: Context, privat
             } ?: return true
             val (called, plain) = content
             val hash = AccountRecord.hash(plain)
-            if (before > 0 && text(name, "hash") == hash) { onMain { file(name, "local").writeText(name) }; return true }
+            if (before > 0 && text(name, "hash") == hash) { onMain { file(name, "local").writeText(name); file(name, "unsent").delete() }; return true }
             val sealed = AccountCrypto.sealRecord(data!!, id, before + 1, plain.toByteArray())
-            if (sealed.size > MAX_RECORD) { onMain { touched(name) }; return false }
+            if (sealed.size > MAX_RECORD) { onMain { unsent(name) }; return false }
             onMain { file(name, "sent").writeText(hash) }
             try { request("PUT", "/records/$id", sealed, before + 1) }
             catch (e: Refused) {
-                onMain { touched(name) }
-                if (e.status == 413) return false
-                if (e.status == 409) return true // another version was saved first: the next sync takes it
+                // 409: another version was saved first, which the next sync takes. Until then what is here is nowhere else.
+                if (e.status == 413 || e.status == 409) { onMain { unsent(name) }; return false }
                 throw e
             }
             onMain {
                 if (!profiles.exists(name)) return@onMain
-                file(name, "version").writeText("${before + 1}"); file(name, "hash").writeText(hash); file(name, "record").writeBytes(sealed)
-                file(name, "name").writeText(called); file(name, "local").writeText(name)
+                file(name, "version").writeText("${before + 1}"); file(name, "hash").writeText(hash); file(name, "record").writeBytes(sealed); file(name, "sealed").writeText("${before + 1}")
+                file(name, "name").writeText(called); file(name, "local").writeText(name); file(name, "unsent").delete()
             }
             return true
         } catch (e: Throwable) { onMain { touched(name) }; throw e }
     }
+
+    private fun unsent(name: String) { if (profiles.exists(name)) { touched(name); file(name, "unsent").createNewFile() } }
 
     private fun pushShared() {
         val base = sharedText()
