@@ -39,11 +39,12 @@ Share server check: `node site/worker/test.mjs https://browser.yashnas.xyz`.
   limit. Yash is getting the paid Apple Developer Program; after it is active, select that team in Xcode and install.
 - Build: `brew install xcodegen; cd ios && xcodegen generate && open Wisp.xcodeproj` (the Mac had no Homebrew when last checked). Sideload IPA: `ios/build-ipa.sh`, installed with iloader/SideStore (free Apple ID: re-sign every 7 days, 3-app limit).
 - Yash's phone: iPhone 17 Pro Max, paired with the Mac, Developer Mode on. Xcode was 27.2.
-- The paid Apple Developer Program is active since 2026-12-30: team `7CH24JUX8M`, signatures last a year. `app.wisp.ios` is held
-  by the free team `M7373YG3Y5`, so the phone's copy is `xyz.yashnas.wisp`. First run on the real iPhone 17 Pro Max on
-  2026-12-31: `next` as of 642cae7 (without accounts), built with `xcodebuild ... -allowProvisioningUpdates DEVELOPMENT_TEAM=7CH24JUX8M
-  PRODUCT_BUNDLE_IDENTIFIER=xyz.yashnas.wisp`. It installed and started; nothing in it was tried by hand. Keep that id, or the phone
-  gets a second wisp without the first one's profiles. An accounts build can go there only once the Worker is deployed.
+- The paid Apple Developer Program is active since 2026-12-30: team `7CH24JUX8M`, signatures last a year. Build wisp for Yash's
+  phone with that team only, never the free one (Yash, 2026-12-31). The app's id is `xyz.yashnas.wisp`, set in `ios/project.yml`
+  (`app.wisp.ios` is held by the free team `M7373YG3Y5`). The team is set there too, so a phone
+  build needs only `-allowProvisioningUpdates`. Keep that id, or the phone gets a second wisp without the first one's
+  profiles. First run on the real iPhone 17 Pro Max on 2026-12-31: `next` as of 642cae7 (without accounts). It installed and
+  started; nothing in it was tried by hand. An accounts build can go there only once the Worker is deployed.
 - Per-profile proxy added on 2026-12-30 (`ProxySpec`, `ProxyStore`, `ProxyNet`, `Hub`, `Views/ProxyView`), with leak
   tests in `ios/leaktest/` (`run.sh`, `http3.sh`). What it does and what was not checked: README, iPhone section.
   Found and closed by those tests: WebRTC and WebTransport sent UDP past the proxy (turned off with private WebKit
@@ -98,10 +99,9 @@ login, logout and with a button. Design and protocol: `docs/superpowers/specs/20
 |---|---|---|
 | iPhone | `next` | Built, reviewed, merged. Not run on a real iPhone. |
 | Mac | `next` | Built, reviewed, merged. Tried with `--apptest`, never by hand as the normal app. |
-| Windows | `next` (the same code as the Mac) | Compiles for Windows. Not run there. |
+| Windows | `next` (the same code as the Mac) | Built, run and tried by hand on the Windows PC (below). |
 | Linux | `next` (the same code) | Asks for an account too. Neither built nor run there. |
-| Android | `android/accounts-fixes` (83bcfa3, holds `android/accounts` and `-more-tests`) | Built on the Windows PC; 29 device tests pass there on Android 16. Not merged. |
-| Android, script index | `android/fix-script-index` (c004c27) | One small fix. Not merged. |
+| Android | `next` | Built on the Windows PC, merged 2026-12-31. Not run on a real phone by us yet. |
 | iPhone, cookies without an end date | `ios/session-cookies`, being worked on in `~/wisp-work/accounts` on the Mac | See below. |
 
 Checked on the merged code (2026-12-31): Mac: 208 unit tests (1 ignored), 38 app tests, self-test. iPhone: 301 unit tests, 35 skipped,
@@ -113,20 +113,25 @@ Checked on the merged code (2026-12-31): Mac: 208 unit tests (1 ignored), 38 app
 profile sleeps, so some sites ask to sign in again. It was so before accounts. The stores are held weakly on purpose: that is
 how `Hub` knows that an old proxy connection is gone. A fix must keep that.
 
-**Not tested:** real sites, a real iPhone, Windows, VoiceOver. On the Mac, Dock > Quit skips the last sync (it is sent at the next
-start). There is no way to get a new recovery code, and the desktop only passes bookmarks on, for it has no screen for them.
+**On the Windows PC (2026-12-31):** Android: 155 unit tests (10 skipped), 31 of 31 device tests on Android 14 and on Android 16,
+and `MeetTest` passed (one account made in the Windows app, taken over by an Android 16 emulator and back, proxied profile
+included). Windows: 192 unit tests (1 ignored), `--apptest` 43, `--apptest accounts` 17, `--apptest second-lock` 5, all passing,
+and quit, restart, log out and log in by hand with the key file checked. One unit test failed once on the GNU toolchain
+(`userscripts::the_wrapper_runs_the_matching_scripts_at_their_time`) and not again.
 
-Open on Android, found by reading (not fixed yet): `GET /state` is believed on any 2xx, not only 200; with more than 200 origins the storage
-of the rest is dropped from the record; bookmarks that could not be saved are cleared at log out or when replaced, without a word.
+**Not tested:** real sites, a real iPhone with accounts, a real Android phone with accounts, Linux, VoiceOver. On the Mac,
+Dock > Quit skips the last sync (it is sent at the next start). There is no way to get a new recovery code, and the desktop only
+passes bookmarks on, for it has no screen for them.
+
+Open on Android, not from accounts: while a profile has a proxy, a profile whose first page is on 127.0.0.1 or localhost gets
+"wisp: login needed", because the helper password is never given to loopback pages. Left as it is, on purpose.
 
 Next, in this order:
 
 1. Review and merge `ios/session-cookies`.
-2. Test the desktop build on Windows.
-3. Android: close the three gaps above, merge both branches into `next`, and try it with the Mac or the iPhone on one local server.
-   Yash said on 2026-12-30 to do only the Mac and the iPhone for now.
-4. Ask Yash before deploying the Worker, and again before each release. Before an iPhone release: the website's card and answer, above.
-5. Yash's paid Apple Developer membership was not active yet at the last check. When it is: pick that team in Xcode, install on the iPhone.
+2. Mac: send before quitting from the Dock, and use the app by hand (branch `mac/finish`).
+3. Ask Yash before deploying the Worker, and again before each release. Before an iPhone release: the website's card and answer, above.
+4. After the Worker is deployed, put the accounts build on Yash's iPhone.
 
 `ios/screens.sh` uses the iPhone 15, 16, 17, 17 Pro and 17 Pro Max simulators and removes wisp from them first; use others meanwhile.
 

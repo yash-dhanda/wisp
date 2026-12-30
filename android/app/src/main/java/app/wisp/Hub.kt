@@ -138,6 +138,7 @@ data class HubState(
     val shareOut: ShareOut? = null,
     val shareIn: ShareIn? = null,
     val shareMany: ShareMany? = null,
+    val account: AccountState = AccountState(),
 )
 
 /**
@@ -231,6 +232,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
     private val downloadTick: Runnable = Runnable { watchDownload() }
     /** Sending a profile to someone, and taking one in. */
     val sharing = Sharing(app, context, this)
+    val account = Account(app, context, this)
     private val _state = MutableStateFlow(HubState())
     val state: StateFlow<HubState> = _state
     var host: HubHost? = null
@@ -258,6 +260,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
             message = "Names use letters, digits, - and _ only."
             return publish()
         }
+        if (account.pending(name)) return account.place(name) { if (!account.pending(name)) open(name) else say("Could not put $name's logins in place.") }
         val link = pending
         val wasAwake = live.containsKey(name)
         runCatching { wake(name, link) }.onFailure {
@@ -273,7 +276,9 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
     private fun wake(name: String, first: String? = null) {
         if (live.containsKey(name)) return
         requireNetwork(name)
+        check(!account.pending(name)) { "its logins are still being put in place." }
         profiles.create(name)
+        account.touched(name)
         val page = Engine.create(context, name, profiles.engineId(name), profiles.fpSeed(name), rules, name in lite, lookOf(name), isProxied(name), this)
         page.adsOn = profiles.adsOn(name)
         live[name] = Live(page, 0, profiles.history(name).toMutableList())
@@ -317,6 +322,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
         drop(name)
         saveLogins(listOf(name))
         publish()
+        if (account.state.active) account.sync()
     }
 
     /** WebView writes cookies to the disk up to 30 seconds late. If Android stops wisp before that, a new login is gone. */
@@ -348,9 +354,12 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
     /** Sleep every awake profile, pinned and active too (the notification's "Sleep all"). */
     fun sleepEverything() { live.keys.toList().forEach { sleep(it) } }
 
-    fun delete(name: String) {
+    fun delete(name: String) = delete(name, forAccount = false)
+
+    private fun delete(name: String, forAccount: Boolean) {
         if (!profiles.exists(name)) return
         val id = profiles.engineId(name)
+        if (!forAccount) account.deleting(name)
         drop(name)
         if (previous == name) previous = null
         cutOff(name, forget = true)
@@ -384,6 +393,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
         scripts.renameProfile(old, new)
         proxies.remove(old)?.let { proxies[new] = it; proxyStore.rename(old, new) }
         if (locked.remove(old)) locked.add(new) // the lock file moved with the folder
+        account.touched(new)
         for ((id, n) in owners) if (n == old) owners[id] = new // last: until here its connections are refused
         health.remove(old); looks.remove(old)?.let { looks[new] = it }
         dataBase.remove(old)?.let { dataBase[new] = it }; traffic.rename(old, new)
@@ -395,6 +405,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
     }
 
     fun setPinned(name: String, on: Boolean) {
+        account.touched(name)
         profiles.setFlag(name, Profiles.PINNED, on)
         if (on) pinned.add(name) else pinned.remove(name)
         if (!on) evict()
@@ -406,6 +417,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
     /** Text size for one profile, applied to its page at once. */
     fun setZoom(name: String, percent: Int) {
         if (!profiles.exists(name)) return
+        account.touched(name)
         val look = lookOf(name).copy(zoom = percent)
         runCatching { profiles.setLook(name, look) }.onSuccess { looks[name] = look; live[name]?.page?.view?.settings?.textZoom = percent }
         publish()
@@ -417,6 +429,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
     /** Browser identity and language. An awake profile is put to sleep and woken again: both are read when its page is made. */
     fun setLook(name: String, look: Look, note: String? = null) {
         if (!profiles.exists(name)) return
+        account.touched(name)
         runCatching { profiles.setLook(name, look) }.onFailure { message = "Could not save: ${it.message}"; return publish() }
         looks[name] = look
         val wasAwake = live.containsKey(name)
@@ -500,6 +513,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
         val list = parseCookieText(text, at, System.currentTimeMillis() / 1000)
         if (list.isEmpty()) return "wisp found no cookies in that. It reads the JSON a cookie extension exports, a cookies.txt file, or name=value pairs with the site filled in."
         val cm = try { ProfileStore.getInstance().getOrCreateProfile(profiles.engineId(name)).cookieManager } catch (e: Throwable) { return "Could not open the profile: ${e.message}" }
+        account.touched(name)
         ProfileData.putCookies(cm, list) { n ->
             live[name]?.page?.view?.reload()
             say(if (n == list.size) "Added ${plural(n, "cookie")} to $name." else "Added $n of ${plural(list.size, "cookie")} to $name. WebView refused the others.")
@@ -508,6 +522,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
     }
 
     fun setLite(name: String, on: Boolean) {
+        account.touched(name)
         profiles.setFlag(name, Profiles.LITE, on)
         if (on) lite.add(name) else lite.remove(name)
         live[name]?.page?.let { it.lite = on; it.view.reload() } // applies from the next load
@@ -521,7 +536,65 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
         val sites = if (blocked) page.adsOn - here else page.adsOn + here
         runCatching { profiles.setAdsOn(name, sites) }.onFailure { return say("Could not save: ${it.message}") }
         page.adsOn = sites
+        account.touched(name)
         page.view.reload()
+        publish()
+    }
+
+    // ---- the account ----
+
+    internal fun isAwake(name: String) = live.containsKey(name)
+
+    /** What a record holds of profile `name`, apart from its logins. `called` is its name in the account. */
+    internal fun pack(name: String, called: String, cookies: List<WebCookie>, storage: Map<String, Map<String, String>>): SharedProfile {
+        val files = SharedProfile.FILES.mapNotNull { f -> profiles.fileOf(name, f).takeIf { it.isFile }?.let { f to it.readText().trim() } }.toMap()
+        return SharedProfile(called, cookies, storage, historyOf(name).take(200), files, profiles.fpSeed(name), secretProxyOf(name), isProxied(name))
+    }
+
+    /**
+     * Put a record's settings on profile `name`, a new one or one that was changed on another device. An existing one loses its
+     * page and its old logins first. A profile with a proxy is locked before the proxy is tried, so it never goes direct.
+     */
+    internal fun applyRecord(name: String, got: SharedProfile, adsOn: Set<String>, isNew: Boolean) {
+        val wasActive = active == name
+        if (isNew) profiles.create(name) else {
+            drop(name)
+            profiles.existingEngineId(name)?.let { profiles.forgetEngineId(name); deleteEngine(it) }
+            for (f in listOf(Profiles.PINNED, Profiles.LITE, "last_url")) profiles.fileOf(name, f).delete()
+        }
+        val lock = got.locked || got.proxy.kind != ProxyKind.None
+        if (lock) { profiles.setFlag(name, PROXY_LOCK, true); locked.add(name) }
+        got.seed?.let { profiles.fileOf(name, "fp_seed").writeBytes(it) }
+        ProfileBundle.applySettings(profiles, name, got.files.keys) { got.files[it].orEmpty() }
+        profiles.saveHistory(name, got.history)
+        profiles.setAdsOn(name, adsOn)
+        looks.remove(name); lastUrls.remove(name); pinned.remove(name); lite.remove(name)
+        noticeNew(name)
+        if (got.proxy.kind != ProxyKind.None) setProxy(name, got.proxy)?.let { message = "$name: its proxy could not be set, so it loads nothing. $it" }
+        else if (!lock && (proxies.containsKey(name) || name in locked)) setProxy(name, ProxySpec())
+        if (wasActive) message = "$name was changed on another device. Open it again."
+        publish()
+    }
+
+    /** Take profiles off this phone because they are with the account: the server is not told to delete them. */
+    internal fun forgetAccountProfiles(names: List<String>, keepShared: Boolean = false) {
+        for (n in names) delete(n, forAccount = true)
+        if (profiles.names().isEmpty()) {
+            // What the server never got of these stays, and joins the account at the next login.
+            if (!keepShared) { bookmarks.clear(); profiles.saveBookmarks(bookmarks); profiles.setHome(null); setGoogle(false) }
+            pending = null
+        }
+        publish()
+    }
+
+    internal fun sharedContent(base: String?) = AccountRecord.writeShared(bookmarks, profiles.home(), if (google()) "google" else "duckduckgo", base)
+
+    /** `merge`: this phone is joining the account, so what it had stays beside the account's. */
+    internal fun applyShared(got: AccountRecord.Shared, merge: Boolean) {
+        val all = if (merge) (got.bookmarks + bookmarks).distinctBy { it.url } else got.bookmarks
+        bookmarks.clear(); bookmarks.addAll(all); profiles.saveBookmarks(bookmarks)
+        if (!merge || got.home != null) profiles.setHome(got.home)
+        profiles.setSetting("google", if (got.search == "google") 1 else null)
         publish()
     }
 
@@ -585,6 +658,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
      */
     fun clearData(name: String) {
         if (!profiles.exists(name)) return
+        account.signedOut(name)
         val wasAwake = live.containsKey(name)
         val wasActive = active == name
         if (wasAwake) sleep(name)
@@ -911,6 +985,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
     /** Save `spec` as profile `name`'s proxy. An awake profile is put to sleep and woken again once WebView is set up. Returns why not, or null. */
     fun setProxy(name: String, spec: ProxySpec): String? {
         if (!profiles.exists(name)) return "No profile named $name."
+        account.touched(name)
         val next = withSavedPass(name, spec)
         proxyProblem(next)?.let { return it }
         if (next.kind != ProxyKind.None && !ProxyNet.supported()) return "This phone's Android System WebView cannot use a proxy. Update it from the Play Store."
@@ -1361,6 +1436,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
             shareOut = sharing.out,
             shareIn = sharing.incoming,
             shareMany = sharing.many,
+            account = account.state,
             zoom = active?.let { lookOf(it).zoom } ?: 100,
             proxies = proxies.mapNotNull { (n, sp) -> proxyLabel(sp)?.let { n to it } }.toMap() + locked.filter { !proxies.containsKey(it) }.associateWith { "settings lost" },
         )
