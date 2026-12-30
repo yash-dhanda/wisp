@@ -77,4 +77,18 @@ final class ProfilesTests: XCTestCase {
         try p.create("a"); p.delete("a")
         XCTAssertFalse(p.exists("a"))
     }
+
+    func testSitesWithAdsAreKeptOneALineAndMoveWithTheProfile() throws {
+        let p = Profiles(root: FileManager.default.temporaryDirectory.appendingPathComponent("wisp-adson-\(UUID().uuidString)"))
+        defer { try? FileManager.default.removeItem(at: p.root) }
+        try p.create("a")
+        XCTAssertEqual(p.adsOn("a"), [])
+        try p.setAdsOn("a", ["news.example", "bbc.co.uk"])
+        XCTAssertEqual(try String(contentsOf: p.root.appendingPathComponent("a/ads_on"), encoding: .utf8), "bbc.co.uk\nnews.example")
+        XCTAssertTrue(p.rename("a", "b"))
+        XCTAssertEqual(p.adsOn("b"), ["news.example", "bbc.co.uk"])
+        try p.setAdsOn("b", [])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: p.root.appendingPathComponent("b/ads_on").path))
+        XCTAssertThrowsError(try p.setAdsOn("nobody", ["x.example"]))
+    }
 }

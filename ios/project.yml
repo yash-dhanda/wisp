@@ -20,6 +20,8 @@ targets:
         excludes: [Info.plist]
       - path: ../src/blocked_hosts.txt
         buildPhase: resources
+      - path: ../android/app/src/main/assets/adlist.txt
+        buildPhase: resources
     info:
       path: Wisp/Info.plist
       properties:
