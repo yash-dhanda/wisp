@@ -158,6 +158,11 @@ are not in the repo.
 Native Swift app in `ios/` (iOS 17 or newer). Each profile is a WebKit view with a data store of its
 own, so logins never mix; ad blocking and lite mode use the same rules as desktop.
 
+**Bookmarks and history.** Bookmarks are one list for every profile: "Add Bookmark" in the menu. Each
+profile keeps its own history (the last 200 pages), which goes with the profile when it is deleted.
+Both show under the address bar as you type, and in "Bookmarks and History" in the menu, where you can
+search, swipe a line away or clear the profile's history. The files are the same as Android's.
+
 **Proxy per profile.** HTTP or SOCKS5, with or without a login: "Proxy for this profile…" in the menu,
 "Proxy…" on a profile's card, or "Create … with a proxy…". A proxied profile loads through its proxy or
 not at all. Only choosing None lets it go direct again. In a proxied profile:
@@ -188,6 +193,10 @@ set `DEVELOPMENT_TEAM` in the settings of `ios/project.yml` to keep it.
 
 Last built and tested on 2026-12-30 with Xcode 27.3 for the iOS 27.3 Simulator. It has not been run on a
 real iPhone yet.
+
+The screens are checked on the iPhone 15, 16, 17, 17 Pro and 17 Pro Max: `ios/screens.sh` walks through
+them on all five at once, fails if a control is off screen, covered or under the keyboard, and leaves
+pictures in `ios/build/screens/pictures`. It passed on 2026-12-30.
 
 Limits iOS sets: pages in the background run only while one plays audio; everything else pauses
 until you come back. Hidden pages are slowed down by WebKit. When iOS needs memory it closes pages;

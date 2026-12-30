@@ -12,8 +12,10 @@ struct BrowserView: View {
     @EnvironmentObject var hub: Hub
     let openSwitcher: () -> Void
     let editProxy: (String) -> Void
+    let openPages: () -> Void
     @State private var editing = false
     @State private var text = ""
+    @State private var prefill = ""   // what the box held when it opened; only typing filters the suggestions
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -27,12 +29,20 @@ struct BrowserView: View {
             if let m = s.message, active != nil {
                 Banner(text: m) { hub.dismissMessage() }
             }
+            if editing, active != nil {
+                SuggestionList(typed: text == prefill ? "" : text) { url in
+                    hub.go(url)
+                    editing = false
+                }
+                .layoutPriority(1) // offered the room before the page is, so it scrolls only when there is too little
+            }
             HStack(spacing: 14) {
                 Button { hub.back() } label: { Image(systemName: "chevron.backward") }
                     .disabled(active == nil)
                     .accessibilityLabel("Back")
                 if editing {
                     TextField("Search or type address", text: $text)
+                        .accessibilityIdentifier("addressField")
                         .focused($focused)
                         .keyboardType(.URL)
                         .textInputAutocapitalization(.never)
@@ -47,6 +57,7 @@ struct BrowserView: View {
                 } else {
                     Button {
                         text = active.flatMap { s.sites[$0] } ?? ""
+                        prefill = text
                         editing = true
                     } label: {
                         HStack(spacing: 8) {
@@ -60,6 +71,7 @@ struct BrowserView: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(active == nil)
+                    .accessibilityIdentifier("address")
                 }
                 // The switcher button shows how many profiles are awake, like a browser's tab count.
                 Button(action: openSwitcher) {
@@ -73,6 +85,11 @@ struct BrowserView: View {
                     Button { hub.reload() } label: { Label("Reload", systemImage: "arrow.clockwise") }
                     Button { hub.find() } label: { Label("Find in Page", systemImage: "magnifyingglass") }
                     if let active {
+                        let marked = s.bookmarks.contains { $0.url == s.sites[active] }
+                        Button { hub.toggleBookmark() } label: {
+                            Label(marked ? "Remove Bookmark" : "Add Bookmark", systemImage: marked ? "star.slash" : "star")
+                        }
+                        Button(action: openPages) { Label("Bookmarks and History", systemImage: "book") }
                         Button { hub.setPinned(active, !s.pinned.contains(active)) } label: {
                             Label(s.pinned.contains(active) ? "Unpin" : "Pin (never sleeps on its own)", systemImage: "pin")
                         }

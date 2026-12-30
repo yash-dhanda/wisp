@@ -49,3 +49,22 @@ targets:
         BUNDLE_LOADER: "$(TEST_HOST)"
     dependencies:
       - target: Wisp
+  # Walks through every screen on a real layout: ios/screens.sh
+  WispScreens:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [WispScreens, WispTests/PageServer.swift]
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: Wisp
+    dependencies:
+      - target: Wisp
+schemes:
+  WispScreens:
+    build:
+      targets:
+        Wisp: all
+        WispScreens: [test]
+    test:
+      targets: [WispScreens]

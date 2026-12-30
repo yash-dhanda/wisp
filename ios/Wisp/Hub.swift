@@ -24,6 +24,9 @@ struct HubState {
     /// Proxied profiles: "socks5 host:port", or "proxy lost" when the settings cannot be read.
     var proxied: [String: String] = [:]
     var leaving: Leaving?
+    var bookmarks: [Page] = []
+    /// The pages the profile on screen visited, newest first.
+    var history: [Page] = []
 }
 
 /// Every awake profile's page. Each is a WKWebView with a WKWebsiteDataStore of its own (iOS 17), so
@@ -34,6 +37,8 @@ final class Hub: NSObject, ObservableObject {
         let view: WKWebView
         var used: Int
         var watch: [NSKeyValueObservation] = []
+        var history: [Page] = []
+        var seen: String?   // the address last put in history
         init(view: WKWebView, used: Int) { self.view = view; self.used = used }
     }
 
@@ -51,6 +56,7 @@ final class Hub: NSObject, ObservableObject {
     private var sessions: [UUID: Session] = [:]
     private var proxied: [String: String] = [:]
     private var leaving: Leaving?
+    private var bookmarks: [Page]
     private var active: String?
     private var previous: String?
     private var tick = 0
@@ -70,6 +76,7 @@ final class Hub: NSObject, ObservableObject {
     init(profiles: Profiles, hostsText: String) {
         self.profiles = profiles
         proxies = ProxyStore(profiles: profiles)
+        bookmarks = profiles.bookmarks()
         let all = profiles.names()
         pinned = Set(all.filter { profiles.flag($0, Profiles.pinned) })
         lite = Set(all.filter { profiles.flag($0, Profiles.lite) })
@@ -175,9 +182,11 @@ final class Hub: NSObject, ObservableObject {
         view.allowsLinkPreview = proxy.kind == .none // a preview is a page load of its own
         view.isFindInteractionEnabled = true
         let l = Live(view: view, used: 0)
+        l.history = profiles.history(name)
         l.watch = [
             view.observe(\.url) { [weak self] v, _ in MainActor.assumeIsolated { self?.changed(v) } },
             view.observe(\.isLoading) { [weak self] v, _ in MainActor.assumeIsolated { self?.changed(v) } },
+            view.observe(\.title) { [weak self] v, _ in MainActor.assumeIsolated { self?.titled(v) } },
         ]
         live[name] = l
         owner[ObjectIdentifier(view)] = name
@@ -298,6 +307,49 @@ final class Hub: NSObject, ObservableObject {
         publish()
     }
 
+    // MARK: bookmarks and history
+
+    /// Save the page on screen, or take it off the list when it is there already.
+    func toggleBookmark() {
+        guard let view = current(), let url = address(view) else { return }
+        if bookmarks.contains(where: { $0.url == url }) { return removeBookmark(url) }
+        bookmarks.insert(Page(url: url, title: view.title ?? ""), at: 0)
+        profiles.saveBookmarks(bookmarks)
+        publish()
+    }
+
+    func removeBookmark(_ url: String) {
+        bookmarks.removeAll { $0.url == url }
+        profiles.saveBookmarks(bookmarks)
+        publish()
+    }
+
+    /// Forget one page of the history of the profile on screen.
+    func removeHistory(_ url: String) { setHistory(active) { $0.filter { $0.url != url } } }
+
+    /// Forget every page the profile on screen visited. Its logins stay.
+    func clearHistory() { setHistory(active) { _ in [] } }
+
+    private func setHistory(_ name: String?, _ change: ([Page]) -> [Page]) {
+        guard let name, let l = live[name] else { return }
+        let pages = change(l.history)
+        guard pages != l.history else { return }
+        l.history = pages
+        profiles.saveHistory(name, pages)
+        publish()
+    }
+
+    /// The web page a view shows. A page that did not load is not it: the back-forward list only has ones that did.
+    private func address(_ view: WKWebView) -> String? {
+        let url = view.backForwardList.currentItem?.url.absoluteString
+        return url?.hasPrefix("http") == true ? url : nil
+    }
+
+    private func titled(_ view: WKWebView) {
+        guard let url = address(view), let title = view.title else { return }
+        setHistory(owner[ObjectIdentifier(view)]) { retitle($0, url, title) }
+    }
+
     // MARK: proxy
 
     /// The profile's saved proxy, or nil when it cannot be read back.
@@ -399,6 +451,7 @@ final class Hub: NSObject, ObservableObject {
 
     func go(_ input: String) {
         guard let s = addressOf(input), let url = URL(string: s) else { return }
+        if let a = active { live[a]?.seen = nil } // asked for by hand: list it, even straight after forgetting it
         current()?.load(URLRequest(url: url))
     }
     func reload() { current()?.reload() }
@@ -524,7 +577,13 @@ final class Hub: NSObject, ObservableObject {
     }
 
     private func changed(_ view: WKWebView) {
-        if let name = owner[ObjectIdentifier(view)], let u = view.url?.absoluteString { profiles.setLastUrl(name, u) }
+        if let name = owner[ObjectIdentifier(view)] {
+            if let u = view.url?.absoluteString { profiles.setLastUrl(name, u) }
+            if !view.isLoading, let url = address(view), live[name]?.seen != url {
+                live[name]?.seen = url
+                setHistory(name) { visit($0, url, view.title ?? "") }
+            }
+        }
         publish()
     }
 
@@ -544,7 +603,9 @@ final class Hub: NSObject, ObservableObject {
             message: message,
             snapshots: snapshots,
             proxied: proxied,
-            leaving: leaving
+            leaving: leaving,
+            bookmarks: bookmarks,
+            history: active.flatMap { live[$0]?.history } ?? []
         )
     }
 }

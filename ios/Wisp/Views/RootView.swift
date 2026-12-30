@@ -4,6 +4,7 @@ struct RootView: View {
     @EnvironmentObject var hub: Hub
     @State private var switcher = false
     @State private var proxy: ProxyTarget?
+    @State private var pages = false
 
     var body: some View {
         let s = hub.state
@@ -11,7 +12,7 @@ struct RootView: View {
             BrowserView(openSwitcher: {
                 hub.snapshotActive()
                 switcher = true
-            }, editProxy: { proxy = ProxyTarget(name: $0) })
+            }, editProxy: { proxy = ProxyTarget(name: $0) }, openPages: { pages = true })
             if switcher || s.active == nil {
                 SwitcherView(
                     onOpen: { name in
@@ -29,6 +30,7 @@ struct RootView: View {
         .sheet(item: $proxy) { target in
             ProxyView(target: target, onSaved: { if target.isNew { switcher = false } })
         }
+        .sheet(isPresented: $pages) { PagesView() }
         .alert("Open another app?", isPresented: Binding(get: { s.leaving != nil }, set: { if !$0 { hub.stay() } })) {
             Button("Open") { hub.goOut() }
             Button("Cancel", role: .cancel) { hub.stay() }

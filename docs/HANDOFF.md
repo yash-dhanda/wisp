@@ -46,7 +46,11 @@ Share server check: `node site/worker/test.mjs https://browser.yashnas.xyz`.
   own network address is never proxied, so the tests reach the site by the Mac's `.local` name.
   Not done compared with Android: time zone, language and location following the proxy; the periodic "proxy down"
   check; the exit address.
-- Far behind Android. Missing on iPhone, compare with the README's Android section: profile sharing and cookie import, DNS over HTTPS, the big ad list, per-site ad switch, bookmarks/history, data counter, update check. Agree the scope with Yash first.
+- Bookmarks and history added on 2026-12-30 (`Library.swift`, `Views/PagesView.swift`), in Android's file format.
+- Yash asked for the app to be made for the iPhone 15, 16, 17, 17 Pro and 17 Pro Max: run `ios/screens.sh`
+  after any change to a screen (XCUITest in `ios/WispScreens/`, all five Simulators at once). Its first run found
+  the address bar pushed under the keyboard when typing with the phone sideways; fixed.
+- Far behind Android. Missing on iPhone, compare with the README's Android section: profile sharing and cookie import, DNS over HTTPS, the big ad list, per-site ad switch, data counter, update check. Agree the scope with Yash first.
 - iOS only allows WebKit, so no Chromium engine or extensions there.
 - Data stores by identifier need iOS 17.
 
