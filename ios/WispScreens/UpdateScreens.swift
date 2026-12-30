@@ -104,7 +104,7 @@ final class UpdateScreens: XCTestCase {
         check(app.buttons["Dismiss"], "Dismiss")
         app.buttons["Dismiss"].firstMatch.tap()
         XCTAssertTrue(words.waitForNonExistence(timeout: 3), "dismissed")
-        launch()
+        app.launch() // the same phone again, logged in already
         check(words, "back after a new start", target: false)
     }
 
