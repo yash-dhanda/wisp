@@ -51,6 +51,8 @@ need the server.
   `GET /records`, which lists deleted ones too.
 - A list of records counts only with status 200 and a `records` list whose every entry has a valid id and version. Anything else ends the
   sync with nothing changed: an unreadable answer must not look like an empty account.
+- Bookmarks, home page and search (the shared record) follow the same rules as a profile: when they could not be saved, log out names them and
+  asks, and a replaced device keeps them.
 - Logins that wait sealed for a profile's first opening can only be read with the old `data` key. Before that key goes (another account,
   delete account), open them and put them in place, or seal them again so that they stay readable. Never drop a waiting record that
   cannot be opened without saying so.
@@ -93,7 +95,7 @@ unchanged, or a day on the iPhone would erase what Android knows about a profile
 a setting it cannot use, and for a proxy it cannot read (the profile then stays locked).
 
 **Site storage has to be asked for origin by origin** on every platform. Ask the sites in the history, the domains of the cookies, the
-origins the record already has, and what the web view lists. An origin that could not be read keeps what the record had.
+origins the record already has, and what the web view lists. An origin that could not be read, or was not asked because there are too many, keeps what the record had.
 
 The record with id `00000000000000000000000000000001` holds what is not of one profile, as JSON: `{"wisp":"1","bookmarks":[[url,title],...],
 "home":"...","search":"..."}`, with the same rule for unknown keys. `search` is "google" or "duckduckgo"; `home` is there only when set. Things about the device itself (memory limits, DNS, data
