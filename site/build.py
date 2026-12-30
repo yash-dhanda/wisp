@@ -16,9 +16,11 @@ import json
 import os
 import re
 import pathlib
+import plistlib
 import shutil
 import subprocess
 import sys
+import zipfile
 
 REPO = "yash-dhanda/wisp"
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -67,6 +69,25 @@ def size_label(n):
 
 # The last Mac build. Work on it has stopped, so it is kept here (site/mac) and served as it is.
 MAC = {"file": "wisp-macos-arm64.zip", "version": "0.3.1", "date": "2026-12-13"}
+
+
+# Written by ios/build-ipa.sh. Until it exists there is no iPhone entry, and the iPhone app says so.
+IPA = ROOT / "dist" / "wisp-ios.ipa"
+
+
+def iphone(ipa, down):
+    """The iPhone entry of releases.json, with the file copied to `down`, or None when there is no build."""
+    if not ipa.exists():
+        return None
+    try:
+        with zipfile.ZipFile(ipa) as z:
+            version = plistlib.loads(z.read("Payload/Wisp.app/Info.plist"))["CFBundleShortVersionString"]
+    except (zipfile.BadZipFile, KeyError, plistlib.InvalidFileException) as e:
+        sys.exit(f"build.py: cannot read the version in {ipa}: {e}")
+    if not re.fullmatch(r"[0-9]{1,6}(\.[0-9]{1,6}){0,5}", version):  # the app would refuse the entry
+        sys.exit(f"build.py: {ipa} has an odd version: {version}")
+    shutil.copy(ipa, down)
+    return dict(file=ipa.name, version=version, date=datetime.date.fromtimestamp(ipa.stat().st_mtime).isoformat())
 
 
 STEPS = {
@@ -197,6 +218,8 @@ def main():
     changes = pool.submit(changelog)
     fetching = [pool.submit(fetch, *what) for what in (("windows", "v", "wisp-windows-x64.zip"), ("android", "android-", "wisp-android.apk"))]
     releases |= dict(f.result() for f in fetching)
+    if ios := iphone(IPA, DOWN):
+        releases["ios"] = ios
     for entry in releases.values():
         path = DOWN / entry["file"]
         entry["size"] = size_label(path.stat().st_size)

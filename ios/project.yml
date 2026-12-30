@@ -24,6 +24,8 @@ targets:
       path: Wisp/Info.plist
       properties:
         CFBundleDisplayName: wisp
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}
         UIBackgroundModes: [audio]
         UIFileSharingEnabled: true
@@ -53,7 +55,7 @@ targets:
   WispScreens:
     type: bundle.ui-testing
     platform: iOS
-    sources: [WispScreens, WispTests/PageServer.swift, WispTests/ShareServer.swift]
+    sources: [WispScreens, WispTests/PageServer.swift, WispTests/ShareServer.swift, WispTests/UpdateServer.swift]
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES

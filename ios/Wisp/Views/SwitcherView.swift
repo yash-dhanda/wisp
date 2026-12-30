@@ -49,6 +49,7 @@ struct SwitcherView: View {
             .padding(.top, 8)
 
             if let m = s.message { Banner(text: m) { hub.dismissMessage() } }
+            UpdateNotice(updates: hub.updates, card: .secondarySystemGroupedBackground)
 
             TextField("Find or create profile", text: $query)
                 .textInputAutocapitalization(.never)

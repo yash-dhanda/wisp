@@ -48,6 +48,8 @@ final class Hub: NSObject, ObservableObject {
     var lookup: NameLookup? { didSet { reroute() } }
     /// Asks the user about share links: the text they came in, and the profile it was in. False when there are none.
     var takeShareLink: ((_ text: String, _ from: String?) -> Bool)?
+    /// Whether a newer wisp is out. Asks nothing until WispApp starts it.
+    private(set) lazy var updates = UpdateCheck(profiles: profiles)
     @Published private(set) var state = HubState()
 
     private var live: [String: Live] = [:]
