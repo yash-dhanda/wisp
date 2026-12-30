@@ -1938,8 +1938,8 @@
   const acctErr = m => { $('a-err').hidden = !m; $('a-err').textContent = m || ''; };
   const profiles = n => n === 1 ? '1 profile' : n + ' profiles';
   const when = ms => new Date(ms).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
-  // No password stays in the page once it is used or the view is left.
-  const acctForget = () => { for (const id of A_PASS) $(id).value = ''; };
+  // No password or recovery code stays in the page once it is used or the view is left.
+  const acctForget = () => { for (const id of A_PASS) $(id).value = ''; $('a-code').replaceChildren(); };
   function acctView(v) {
     const s = A.s;
     if (A.view === v && !$('adlg').hidden) return acctWords();
