@@ -39,6 +39,11 @@ Share server check: `node site/worker/test.mjs https://browser.yashnas.xyz`.
   limit. Yash is getting the paid Apple Developer Program; after it is active, select that team in Xcode and install.
 - Build: `brew install xcodegen; cd ios && xcodegen generate && open Wisp.xcodeproj` (the Mac had no Homebrew when last checked). Sideload IPA: `ios/build-ipa.sh`, installed with iloader/SideStore (free Apple ID: re-sign every 7 days, 3-app limit).
 - Yash's phone: iPhone 17 Pro Max, paired with the Mac, Developer Mode on. Xcode was 27.2.
+- The paid Apple Developer Program is active since 2026-12-30: team `7CH24JUX8M`, signatures last a year. `app.wisp.ios` is held
+  by the free team `M7373YG3Y5`, so the phone's copy is `xyz.yashnas.wisp`. First run on the real iPhone 17 Pro Max on
+  2026-12-31: `next` as of 642cae7 (without accounts), built with `xcodebuild ... -allowProvisioningUpdates DEVELOPMENT_TEAM=7CH24JUX8M
+  PRODUCT_BUNDLE_IDENTIFIER=xyz.yashnas.wisp`. It installed and started; nothing in it was tried by hand. Keep that id, or the phone
+  gets a second wisp without the first one's profiles. An accounts build can go there only once the Worker is deployed.
 - Per-profile proxy added on 2026-12-30 (`ProxySpec`, `ProxyStore`, `ProxyNet`, `Hub`, `Views/ProxyView`), with leak
   tests in `ios/leaktest/` (`run.sh`, `http3.sh`). What it does and what was not checked: README, iPhone section.
   Found and closed by those tests: WebRTC and WebTransport sent UDP past the proxy (turned off with private WebKit
@@ -87,28 +92,39 @@ login, logout and with a button. Design and protocol: `docs/superpowers/specs/20
 `site/worker/account.js`, **not deployed**; run it here with `site/worker/dev.sh`, check it with
 `node site/worker/account-test.mjs`. Deploying it, and releasing apps that need it, wait for Yash's yes, server first.
 
-**Where it stands (2026-12-30, evening):**
+**Where it stands (2026-12-31):**
 
-| Part | Branch | State |
+| Part | Where | State |
 |---|---|---|
+| iPhone | `next` | Built, reviewed, merged. Not run on a real iPhone. |
+| Mac | `next` | Built, reviewed, merged. Tried with `--apptest`, never by hand as the normal app. |
+| Windows | `next` (the same code as the Mac) | Compiles for Windows. Not run there. |
+| Linux | `next` (the same code) | Asks for an account too. Neither built nor run there. |
 | Android | `android/accounts-fixes` (83bcfa3, holds `android/accounts` and `-more-tests`) | Built on the Windows PC; 29 device tests pass there on Android 16. Not merged. |
 | Android, script index | `android/fix-script-index` (c004c27) | One small fix. Not merged. |
-| iPhone | `ios/accounts`, folder `~/wisp-work/accounts` on the Mac | The app's side is committed (fc92502); its screen tests were being written. Not reviewed. |
-| Mac and Windows | `desktop/accounts`, folder `~/wisp-work/desktop` on the Mac | Built up to d34638b, last tests being written. Not reviewed, not run on Windows. |
+| iPhone, cookies without an end date | `ios/session-cookies`, being worked on in `~/wisp-work/accounts` on the Mac | See below. |
 
-The iPhone and desktop branches are only on the Mac until someone pushes them. Rules for the agents that worked there:
-`~/wisp-work/RULES.md`. The design changed after those branches were cut (what counts as saved, a new data key, unreadable
-answers): check both against "Never lose or leak profiles" in the version on `next`.
+Checked on the merged code (2026-12-31): Mac: 208 unit tests (1 ignored), 38 app tests, self-test. iPhone: 301 unit tests, 35 skipped,
+2 failing (the cookie ones below); account server tests 3 of 3; proxy leak tests 29, 2 skipped, none failing; `ios/mactest.sh` passed
+(account made on the Mac, used on the iPhone, and back); `ios/screens.sh` on the five iPhones 56 passed, 18 skipped, and
+`testEveryScreenFits` on the 17 Pro Max ran out of time with everything running at once, then passed alone.
+
+**iPhone, open:** a cookie with no end date is lost when nothing holds the profile's data store any more, for one when the
+profile sleeps, so some sites ask to sign in again. It was so before accounts. The stores are held weakly on purpose: that is
+how `Hub` knows that an old proxy connection is gone. A fix must keep that.
+
+**Not tested:** real sites, a real iPhone, Windows, VoiceOver. On the Mac, Dock > Quit skips the last sync (it is sent at the next
+start). There is no way to get a new recovery code, and the desktop only passes bookmarks on, for it has no screen for them.
 
 Open on Android, found by reading (not fixed yet): `GET /state` is believed on any 2xx, not only 200; with more than 200 origins the storage
 of the rest is dropped from the record; bookmarks that could not be saved are cleared at log out or when replaced, without a word.
 
 Next, in this order:
 
-1. Finish and review `ios/accounts` and `desktop/accounts`; merge both, `android/accounts-fixes` and `android/fix-script-index` into `next`.
-2. Run the apps against one local server (`site/worker/dev.sh`): make an account on one, log in on another, see the profiles arrive signed
-   in and leave the first; a profile with a proxy must load nothing without it.
-3. Test the desktop build on Windows.
+1. Review and merge `ios/session-cookies`.
+2. Test the desktop build on Windows.
+3. Android: close the three gaps above, merge both branches into `next`, and try it with the Mac or the iPhone on one local server.
+   Yash said on 2026-12-30 to do only the Mac and the iPhone for now.
 4. Ask Yash before deploying the Worker, and again before each release. Before an iPhone release: the website's card and answer, above.
 5. Yash's paid Apple Developer membership was not active yet at the last check. When it is: pick that team in Xcode, install on the iPhone.
 
