@@ -37,7 +37,7 @@ struct Lab {
 type Check = Result<(), String>;
 
 /// `only`: "second-lock" only counts UDP, with the WebRTC switches left out, so that the second lock
-/// stands alone; "accounts" does only that part.
+/// stands alone; "accounts" does only that part, and "iphone" the one with wisp on an iPhone (ios/mactest.sh).
 pub fn run(only: &str) -> Check {
     #[cfg(windows)]
     crate::winproxy::NO_WEBRTC_SWITCH.store(only == "second-lock", std::sync::atomic::Ordering::Relaxed);
@@ -53,8 +53,8 @@ pub fn run(only: &str) -> Check {
     let mut lab = Lab { el, app, site, asked: 1, other: None };
     let result = match only {
         "second-lock" => lab.second_lock(),
-        "accounts" => lab.accounts(),
-        _ => lab.checks().and_then(|()| lab.accounts()),
+        "accounts" | "iphone" => lab.accounts(only == "iphone"),
+        _ => lab.checks().and_then(|()| lab.accounts(false)),
     };
     if result.is_err() {
         eprintln!("site: {:#?}", lab.site.seen());
@@ -561,10 +561,11 @@ const ACCOUNTS: &str = "http://127.0.0.1:8801/api/account";
 
 /// Two devices of one user, each an app of its own with its own folder, and a real account server.
 impl Lab {
-    fn accounts(&mut self) -> Check {
+    fn accounts(&mut self, iphone: bool) -> Check {
         let api = std::env::var("WISP_ACCOUNT_API").unwrap_or_else(|_| ACCOUNTS.to_string());
         let at = api.trim_start_matches("http://").split('/').next().unwrap_or_default().to_string();
         if !at.starts_with("127.0.0.1:") || TcpStream::connect(&at).is_err() {
+            ensure(!iphone, "there is no account server on this computer: run ios/mactest.sh")?;
             println!("--  not checked: accounts (needs a server on this computer: site/worker/dev.sh 8801 <new folder>)");
             return Ok(());
         }
@@ -572,7 +573,7 @@ impl Lab {
         let _ = fs::remove_dir_all(&base);
         let first = self.device(&base.join("first"), &api)?;
         let before = std::mem::replace(&mut self.app, first);
-        let result = self.two_devices(&base.join("second"), &api);
+        let result = if iphone { self.with_an_iphone() } else { self.two_devices(&base.join("second"), &api) };
         if result.is_err() {
             eprintln!("account: {}", self.app.account_state());
             eprintln!("panel: {:?}", self.js("return $('adlg').hidden+' '+$('adlg').innerText"));
@@ -618,6 +619,76 @@ impl Lab {
 
     fn synced(&mut self) -> Check {
         self.within(Duration::from_secs(60), "a sync to end", |app, _| app.account.idle().then_some(()))
+    }
+
+    /// The other device is wisp on an iPhone: `MacTests` in ios/WispTests does its part at the same time.
+    fn with_an_iphone(&mut self) -> Check {
+        let (user, password) = (std::env::var("WISP_MEET").map_err(|_| "run ios/mactest.sh")?, "correct horse");
+        let page = format!("{}/in", self.site.base());
+        let mock = relay::upstream(Kind::Socks5, self.site.port, "alice", "s3cret");
+        self.shows("typeof acct", "function")?;
+
+        self.check("an account made here has the profiles that were here", |lab| {
+            lab.app.account.free = true;
+            lab.act(|app| app.open("work", Some(&format!("{page}?last"))).map_err(|e| e.to_string()))??;
+            lab.asked("/saw", &["sid=secret1"], 0)?;
+            lab.settled("work")?;
+            lab.say(&format!("newprofile:far\tsocks5\t127.0.0.1\t{}\talice\ts3cret", mock.port))?;
+            lab.say(&format!("go:http://{FAR}/in?far"))?;
+            lab.asked("/in?far", &[], 0)?;
+            lab.settled("far")?;
+            lab.act(App::close_all)?;
+            lab.app.account.free = false;
+            lab.act(|app| app.sync(""))?;
+            lab.click(&format!("$('a-new-user').value='{user}'; $('a-new-pass').value=$('a-new-pass2').value='{password}'; $('a-make-go').click()"))?;
+            lab.shows("A.view", "code")?;
+            lab.click("$('a-saved').click(); $('a-code-go').click()")?;
+            lab.shows("A.gate", "")?;
+            lab.synced()?;
+            lab.act(|app| app.account.bookmarks_unsaved().map_err(|e| e.to_string()))??;
+            lab.click("$('o-acct').click(); $('a-sync').click()")?;
+            lab.until("all to be sent", |app, _| (app.account.idle() && app.account.files.unsaved().is_empty()).then_some(()))?;
+            lab.click("acctClose()")
+        })?;
+        println!("ready for the iPhone");
+        let (from, before) = (self.site.seen().len(), mock.asked().len());
+        self.check("the iPhone takes over, and nothing stays here", |lab| {
+            let end = Instant::now() + Duration::from_secs(400);
+            while !lab.app.names().is_empty() {
+                ensure(Instant::now() < end, "the iPhone did not come")?;
+                lab.act(App::sync_look)?;
+                lab.idle(500);
+            }
+            lab.shows("[A.gate, A.view].join()", "start,login")?;
+            lab.holds("$('a-intro').textContent.startsWith('You logged in on iPhone')")
+        })?;
+        let saw = |lab: &mut Lab, path: &str, cookies: &[&str]| {
+            lab.within(Duration::from_secs(90), path, |_, site| site.seen()[from..].iter().any(|(p, c)| p == path && cookies.iter().all(|x| c.contains(x))).then_some(()))
+        };
+        self.check("there they open signed in, with what the sites saved, and the one with a proxy through it", |lab| {
+            saw(lab, "/in?last", &["sid=secret1", "seen=1"])?;
+            saw(lab, "/saw?store=kept", &["sid=secret1"])?;
+            saw(lab, "/in?far", &["sid=secret1"])?;
+            ensure(mock.asked()[before..].iter().any(|a| a.contains(FAR)), "it did not go through its proxy")
+        })?;
+        self.check("logged in here again, all of it is back, with what changed there and the profile made there", |lab| {
+            saw(lab, "/in?moved", &["sid=secret1"])?;
+            saw(lab, "/in?phone", &[])?;
+            saw(lab, "/saw?store=none", &["sid=secret1"])?;
+            lab.idle(1000);
+            lab.click(&format!("$('a-user').value='{user}'; $('a-pass').value='{password}'; $('a-login-go').click()"))?;
+            lab.within(Duration::from_secs(60), "the profiles", |app, _| (app.names() == ["far", "from-phone", "work"] && app.account.idle()).then_some(()))?;
+            lab.shows("A.gate", "")?;
+            for (name, path) in [("work", "/in?moved"), ("from-phone", "/in?phone"), ("far", "/in?far")] {
+                let (from, before) = (lab.site.seen().len(), mock.asked().len());
+                lab.say(&format!("open:{name}"))?;
+                lab.asked(path, &["sid=secret1", "seen=1"], from).map_err(|e| format!("{name}: {e}"))?;
+                lab.asked("/saw?store=kept", &["sid=secret1"], from).map_err(|e| format!("{name}: {e}"))?;
+                lab.settled(name)?;
+                ensure(mock.asked()[before..].iter().any(|a| a.contains(FAR)) == (name == "far"), &format!("{name} took the wrong way"))?;
+            }
+            Ok(())
+        })
     }
 
     fn two_devices(&mut self, second: &std::path::Path, api: &str) -> Check {
