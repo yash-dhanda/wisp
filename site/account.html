@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>wisp accounts: what they keep, and what the server sees</title>
+<meta name="description" content="What a wisp account is, why you should not share it, what the server can and cannot see, and what the recovery code is for.">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#e9efe9" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0a1c1e" media="(prefers-color-scheme: dark)">
+<link rel="icon" href="/static/flame.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/site.css">
+</head>
+<body class="read">
+<a class="skip" href="#main">Skip to the text</a>
+<header class="bar">
+  <a class="brand" href="/"><svg viewBox="0 0 18 26" aria-hidden="true"><path d="M9 0c1 6 8 9 8 16.500A8 8.500 0 0 1 9 26a8 8.500 0 0 1-8-9.500C1 9 8 6 9 0Z" fill="#ffb347"/><path d="M9 12c.5 3 4 4.500 4 8a4 4.400 0 0 1-8 0c0-3.500 3.500-5 4-8Z" fill="#fff6e2"/></svg>wisp</a>
+  <nav aria-label="Page"><a class="go" href="/#download">Download</a></nav>
+</header>
+
+<main class="wrap" id="main">
+  <h1>Your wisp account</h1>
+  <p class="lead">A username and a password that keep your profiles, so you can move them between your computer and your phone. No email, no phone number.</p>
+  <p class="note"><b>Accounts are not out yet.</b> The wisp you can download today works without an account and has no sync. This page is about the next version, which asks you to make an account or log in before it opens a profile.</p>
+
+  <section aria-labelledby="h-what">
+    <h2 id="h-what">What an account is</h2>
+    <p>All your profiles belong to it. Log in on another computer or phone and they are there, signed in to your sites. A profile that has a proxy keeps it: on the new device it loads nothing until the proxy is in place. If you already use wisp, your profiles go into the account you make.</p>
+    <p>A profile takes with it its name, its cookies and sign-ins, what sites keep in localStorage, the page it is on, its proxy with the proxy's password, its device look and its settings. Your bookmarks go too.</p>
+    <p>Some things stay behind: downloads, userscripts, and settings of the device itself, such as memory limits and DNS. Sites that keep their login in IndexedDB, like WhatsApp Web, ask you to sign in again, and others may when they see another kind of device. A profile over 6 MB is not sent, and wisp names it. One account holds 300 MB and about 2,000 profiles at most.</p>
+    <p>You need a connection to make an account or to log in. After that wisp also works offline, and syncs later.</p>
+  </section>
+
+  <section aria-labelledby="h-share">
+    <h2 id="h-share">Do not share it</h2>
+    <p class="note"><b>Anyone who logs in to your account gets all your profiles, already signed in to your sites.</b> They do not need your device, or anything but the username and the password.</p>
+    <p>With those two, somebody else can:</p>
+    <ul>
+      <li>get every profile on their own device, proxy passwords included;</li>
+      <li>log you out, so that your device removes its profiles;</li>
+      <li>change the password, so that only your recovery code lets you back in;</li>
+      <li>delete the account, with every profile the server holds.</li>
+    </ul>
+    <p>To hand over one profile, use Share. And wisp stays logged in on your device, so whoever can use it unlocked can use your profiles.</p>
+    <h3>If someone may know your password</h3>
+    <p>Log in yourself, which logs them out, and wait for your profiles to arrive. Changing the password then stops them logging in again, but the key to your profiles and your recovery code stay the same. The clean way is to delete the account and make a new one. What they have already copied stays copied, so also use "sign out of all devices" on the sites themselves.</p>
+    <p>A device that has been logged out can read nothing more from the account. It can still add new profiles to it, even after you change the password. If a profile you do not know turns up, do not type anything into it.</p>
+  </section>
+
+  <section aria-labelledby="h-server">
+    <h2 id="h-server">What the server can see</h2>
+    <p>Your profiles are locked on your device before they are sent (AES-256-GCM), with a key made on your device. The server holds that key only in locked form: one copy that your password opens, and one that your recovery code opens.</p>
+    <div class="pair">
+      <div>
+        <h3>It cannot read</h3>
+        <ul>
+          <li>your password or your recovery code;</li>
+          <li>what your profiles are called;</li>
+          <li>their cookies, sign-ins and site data;</li>
+          <li>the addresses of their pages;</li>
+          <li>their proxies, or the proxy passwords;</li>
+          <li>your bookmarks.</li>
+        </ul>
+      </div>
+      <div>
+        <h3>It does see</h3>
+        <ul>
+          <li>your username, and anyone can find out whether a name is taken;</li>
+          <li>the names of your devices, which often have your own name in them, and when each logged in and was last heard from;</li>
+          <li>how many profiles you have, how big each one is, when it last changed, how often it was saved, and which you deleted;</li>
+          <li>your internet address, each time wisp talks to it;</li>
+          <li>when you have wisp open: it checks in about every 30 seconds.</li>
+        </ul>
+      </div>
+    </div>
+    <p>Account traffic goes straight from your device, <b>not through any profile's proxy</b>. So the server sees your own internet address even if every profile has a proxy. wisp's server code uses the address to slow down guessing and does not store it. The server runs at Cloudflare, which handles the requests under its own rules.</p>
+    <h3>A weak password can be guessed</h3>
+    <p>Whoever runs the server, or steals what is on it, could try passwords against your locked key on their own computers. wisp makes each try slow (600,000 rounds of PBKDF2) and asks for 10 characters or more, but a common password can still be found, and then they can read everything. Use a long one that you use nowhere else.</p>
+    <p>Ten wrong passwords or codes lock logging in for 15 minutes. Someone who knows your username can do that to you on purpose. Devices that are already logged in keep syncing.</p>
+    <h3>An account is not a backup</h3>
+    <p>The server keeps only the newest copy of each profile. It cannot make up a profile or change what is in one, because your device would not open it. But whoever controls it could delete your account, hold changes back, or tell your devices that a profile was deleted or that another device took over, and they would remove profiles.</p>
+  </section>
+
+  <section aria-labelledby="h-code">
+    <h2 id="h-code">The recovery code</h2>
+    <p>When you make the account, wisp shows you 32 letters and digits. Copy them somewhere safe, not only on that device. Once you say you have saved them, wisp does not show them again. The code itself is never sent to the server.</p>
+    <p>It is for a forgotten password. Give your username, the code and a new password: your profiles are still there, and the device that was logged in is logged out.</p>
+    <p><b>It is as strong as the password.</b> Whoever has your username and the code can take the account. It cannot be changed, and a new password does not make a new one. If someone may have seen it, delete the account and make a new one.</p>
+    <h3>If you lose both the password and the code</h3>
+    <p class="note"><b>Nobody can open the account. Not you, and not the maker of wisp.</b> There is no reset by email and nobody to ask.</p>
+    <p>A device that is still logged in keeps its profiles, and they keep working. <b>Do not log out there:</b> that removes them, and you could not get back in. That device cannot change the password or delete the account either, as both ask for the old password. You can still copy profiles out one at a time with Share, to wisp on another device with a new account.</p>
+    <p>If no device is logged in, the profiles are gone. Your accounts on the sites are not: sign in to them again.</p>
+  </section>
+
+  <section aria-labelledby="h-one">
+    <h2 id="h-one">One device at a time</h2>
+    <p>Logging in on a second device logs out the first. If the first is running and online, it gets up to 40 seconds to send its last changes, and you can choose not to wait. It then removes the profiles that are saved in the account.</p>
+    <p>If the first is asleep, closed or offline, the second gets what was last sent. <b>Changes that had not been sent are not in your account, and can be lost.</b> Press Sync now before you move.</p>
+    <p>The first device only finds out when it next reaches the server. Until then it still has its profiles, so logging in somewhere else does not wipe a lost or stolen device. For one of those, sign out of all devices on the sites too.</p>
+    <p>wisp syncs when you log in or out, when you leave or quit it (as far as the system allows), every few minutes while something changes, and when you press Sync now. A profile you delete is deleted from the account too.</p>
+  </section>
+
+  <section aria-labelledby="h-leave">
+    <h2 id="h-leave">Logging out and deleting</h2>
+    <p><b>Log out</b> syncs, then removes your profiles from that device. If something could not be saved, wisp names it and asks before removing it.</p>
+    <p><b>Delete account</b> asks for your password and erases what wisp's server kept for the account. The profiles stay on the device you do it on. Cloudflare, where the server's storage is, says it can restore this kind of storage to any point in the past 30 days. wisp has nothing that does so.</p>
+  </section>
+</main>
+
+<footer><div class="wrap"><p>This page sets no cookies and loads nothing from other companies. It is served by Cloudflare.</p><p><a href="/">Back to wisp</a></p></div></footer>
+</body>
+</html>

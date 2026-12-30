@@ -5,7 +5,7 @@
 
 Needs the GitHub CLI (`gh`, logged in, since the repo is private). The page is page.html, its list of
 functions functions.txt, the page a share link opens p.html, the film's frames film/ (made by
-render/marsh.py and render/pack.py). Nothing in site/public is committed; deploy it with
+render/marsh.py and render/pack.py), the page about accounts account.html. Nothing in site/public is committed; deploy it with
 `wrangler deploy`.
 """
 import concurrent.futures
@@ -244,6 +244,8 @@ def main():
     (OUT / "index.html").write_text(page)
     (OUT / "p").mkdir()
     shutil.copy(SITE / "p.html", OUT / "p" / "index.html")
+    (OUT / "account").mkdir()
+    shutil.copy(SITE / "account.html", OUT / "account" / "index.html")
     (OUT / "releases.json").write_text(json.dumps(releases, indent=2) + "\n")
     shutil.copy(SITE / "_headers", OUT / "_headers")
     shutil.copytree(SITE / "static", OUT / "static")
