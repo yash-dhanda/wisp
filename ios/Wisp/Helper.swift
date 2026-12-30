@@ -245,10 +245,12 @@ final class Helper: @unchecked Sendable {
         case .straight(let lookup):
             var hosts = [addressOnly(host) ?? NWEndpoint.Host(host)]
             if let lookup, addressOnly(host) == nil {
-                let name = host.lowercased()
-                hosts = Array(try await lookup.addresses(of: name).filter { answer in
+                var name = host.lowercased()[...]
+                while name.hasSuffix(".") { name = name.dropLast() }
+                let asked = String(name)
+                hosts = Array(try await lookup.addresses(of: asked).filter { answer in
                     // A name for an answer goes to the phone's own DNS: only for one that only this network knows.
-                    if case .name(let same, _) = answer { same == name && isLocalName(name) } else { true }
+                    if case .name(let same, _) = answer { same == asked && isLocalName(asked) } else { true }
                 }.prefix(4))
             }
             // Each address gets a try: on many networks one kind of them (IPv4 or IPv6) leads nowhere.

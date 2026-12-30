@@ -221,10 +221,12 @@ final class HelperTests: XCTestCase {
     /// Names that only this network knows come back as they are: the system looks those up.
     func testALocalNameTheLookupGivesBackIsLeftToTheSystem() async throws {
         let site = try echo()
-        let lookup = FakeLookup { [.name($0, nil)] }
+        let lookup = FakeLookup { [.name($0.hasSuffix(".") ? String($0.dropLast()) : $0, nil)] }
         route.change { $0 = .straight(lookup) }
-        let (_, local) = try await ask("localhost", site.port)
-        XCTAssertEqual(local, 200)
+        for host in ["localhost", "LOCALHOST", "localhost."] {
+            let (_, local) = try await ask(host, site.port)
+            XCTAssertEqual(local, 200, host)
+        }
         let (_, other) = try await ask("example.com", site.port)
         XCTAssertEqual(other, 502, "any other name would go to the phone's DNS")
         XCTAssertEqual(told.value, ["example.com: Could not look up the site."])
