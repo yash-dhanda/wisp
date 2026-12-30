@@ -96,7 +96,7 @@ struct PagesView: View {
             .listStyle(.plain)
             .overlay {
                 if shown.isEmpty {
-                    Text(!query.isEmpty ? "Nothing matches." : past ? "No pages yet." : "No bookmarks yet. Open a page and choose Add Bookmark in the menu.")
+                    Text(!query.isEmpty ? "Nothing matches." : past ? "No pages yet." : "No bookmarks yet. Open a page and choose Bookmark in the menu.")
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
                         .padding()

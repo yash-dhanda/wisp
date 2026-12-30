@@ -74,4 +74,33 @@ final class HubDnsTests: XCTestCase {
         XCTAssertTrue(h.setDns(dnsServices[0].url)?.hasPrefix("Could not save") == true)
         XCTAssertTrue(h.lookup === before)
     }
+
+    /// The whole way on the real internet: the service finds the site, the helper fetches the page; and with a service that does not
+    /// answer, nothing loads.
+    func testARealPageThroughARealService() async throws {
+        try XCTSkipIf(ProcessInfo.processInfo.environment["WISP_LIVE_DNS"] == nil, "asks the internet: set WISP_LIVE_DNS")
+        let h = hub()
+        defer { h.delete("live") }
+        for service in dnsServices {
+            XCTAssertNil(h.setDns(service.url))
+            h.setCounting(true)
+            let before = h.data.traffic.session("live")
+            h.open("live")
+            h.go("https://example.com/?\(service.name)")
+            try await wait("a page through \(service.name)") {
+                !h.state.loading.contains("live") && h.state.sites["live"]?.hasSuffix(service.name) == true && h.state.history.first?.title == "Example Domain"
+            }
+            XCTAssertGreaterThan(h.data.traffic.session("live"), before + 500, "not through the helper")
+        }
+        XCTAssertNil(h.setDns("https://127.0.0.1:9/dns-query"))
+        try await wait("the page to open again") { h.state.active == "live" }
+        h.go("https://example.org/")
+        try await wait("a reason") { h.state.message?.contains("did not answer") == true }
+        XCTAssertFalse(h.state.history.contains { $0.url.contains("example.org") })
+    }
+
+    private func wait(_ what: String, _ done: () -> Bool) async throws {
+        for _ in 0..<200 where !done() { try await Task.sleep(for: .milliseconds(100)) }
+        XCTAssertTrue(done(), "no \(what)")
+    }
 }

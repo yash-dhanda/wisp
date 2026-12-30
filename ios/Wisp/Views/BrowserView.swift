@@ -87,24 +87,31 @@ struct BrowserView: View {
                 }
                 .accessibilityLabel("\(s.live.count) profiles awake. Show profiles")
                 Menu {
-                    Button { hub.reload() } label: { Label("Reload", systemImage: "arrow.clockwise") }
-                    Button { hub.find() } label: { Label("Find in Page", systemImage: "magnifyingglass") }
+                    // Short enough to show every line at once on an iPhone 15: what is scrolled away is not found.
+                    ControlGroup {
+                        Button { hub.reload() } label: { Label("Reload", systemImage: "arrow.clockwise") }
+                        Button { hub.find() } label: { Label("Find in Page", systemImage: "magnifyingglass") }
+                        if let active {
+                            let marked = s.bookmarks.contains { $0.url == s.sites[active] }
+                            Button { hub.toggleBookmark() } label: {
+                                Label(marked ? "Bookmarked" : "Bookmark", systemImage: marked ? "star.fill" : "star")
+                            }
+                        }
+                    }
                     if let active {
-                        let marked = s.bookmarks.contains { $0.url == s.sites[active] }
-                        Button { hub.toggleBookmark() } label: {
-                            Label(marked ? "Remove Bookmark" : "Add Bookmark", systemImage: marked ? "star.slash" : "star")
-                        }
                         Button(action: openPages) { Label("Bookmarks and History", systemImage: "book") }
-                        Button { hub.setPinned(active, !s.pinned.contains(active)) } label: {
-                            Label(s.pinned.contains(active) ? "Unpin" : "Pin (never sleeps on its own)", systemImage: "pin")
+                        Toggle(isOn: Binding(get: { s.pinned.contains(active) }, set: { hub.setPinned(active, $0) })) {
+                            Label("Pin", systemImage: "pin")
                         }
-                        Button { hub.setLite(active, !s.lite.contains(active)) } label: {
-                            Label(s.lite.contains(active) ? "Lite mode: off" : "Lite mode: on (no images, video, fonts)", systemImage: "leaf")
+                        Toggle(isOn: Binding(get: { s.lite.contains(active) }, set: { hub.setLite(active, $0) })) {
+                            Label("Lite Mode", systemImage: "leaf")
                         }
                         AdsToggle(profile: active)
-                        Button { editProxy(active) } label: { Label("Proxy for this profile…", systemImage: "network") }
-                        Button { importCookies(active) } label: { Label("Import Cookies…", systemImage: "key") }
-                        Button { shareProfile(active) } label: { Label("Share Profile…", systemImage: "square.and.arrow.up") }
+                        ControlGroup {
+                            Button { editProxy(active) } label: { Label("Proxy…", systemImage: "network") }
+                            Button { importCookies(active) } label: { Label("Cookies…", systemImage: "key") }
+                            Button { shareProfile(active) } label: { Label("Share…", systemImage: "square.and.arrow.up") }
+                        }
                         Button { openData(active) } label: {
                             Label(s.counting ? "Data Used: \(formatBytes(s.dataSession[active] ?? 0))…" : "Data Used…", systemImage: "chart.bar")
                         }
