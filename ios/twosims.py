@@ -43,7 +43,8 @@ class Site(socketserver.BaseRequestHandler):
             requests.append((path, signed, self.client_address[1], time.time()))
         more = ""
         if path.startswith("/login"):
-            signed, more = True, "Set-Cookie: sid=signed-in; Max-Age=86400; Path=/\r\n"
+            # No end date: WebKit keeps such a cookie in memory alone, so this is the login that is easy to lose.
+            signed, more = True, "Set-Cookie: sid=signed-in; Path=/\r\n"
         keep = "localStorage.setItem('token', 'kept');" if path.startswith("/login") else ""
         page = ("<!doctype html><meta name=viewport content='width=device-width'><title>test</title><h1>%s</h1><p id=t></p>"
                 "<script>%sdocument.getElementById('t').textContent = 'token ' + localStorage.getItem('token')</script>"

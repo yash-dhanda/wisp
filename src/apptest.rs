@@ -630,10 +630,17 @@ impl Lab {
 
         self.check("an account made here has the profiles that were here", |lab| {
             lab.app.account.free = true;
-            lab.act(|app| app.open("work", Some(&format!("{page}?last"))).map_err(|e| e.to_string()))??;
-            lab.asked("/saw", &["sid=secret1"], 0)?;
+            let base = lab.site.base();
+            lab.act(|app| app.open("work", Some(&format!("{base}/stay?mac"))).map_err(|e| e.to_string()))??;
+            lab.asked("/stay?mac", &[], 0)?;
+            lab.settled("work")?;
+            lab.say(&format!("go:{page}?last"))?;
+            lab.asked("/saw", &["sid=secret1", "mac=1"], 0)?;
             lab.settled("work")?;
             lab.say(&format!("newprofile:far\tsocks5\t127.0.0.1\t{}\talice\ts3cret", mock.port))?;
+            lab.say(&format!("go:http://{FAR}/stay?macfar"))?;
+            lab.asked("/stay?macfar", &[], 0)?;
+            lab.settled("far")?;
             lab.say(&format!("go:http://{FAR}/in?far"))?;
             lab.asked("/in?far", &[], 0)?;
             lab.settled("far")?;
@@ -667,25 +674,31 @@ impl Lab {
             lab.within(Duration::from_secs(90), path, |_, site| site.seen()[from..].iter().any(|(p, c)| p == path && cookies.iter().all(|x| c.contains(x))).then_some(()))
         };
         self.check("there they open signed in, with what the sites saved, and the one with a proxy through it", |lab| {
-            saw(lab, "/in?last", &["sid=secret1", "seen=1"])?;
+            saw(lab, "/in?last", &["sid=secret1", "seen=1", "mac=1"])?;
             saw(lab, "/saw?store=kept", &["sid=secret1"])?;
-            saw(lab, "/in?far", &["sid=secret1"])?;
+            saw(lab, "/in?far", &["sid=secret1", "macfar=1"])?;
             ensure(mock.asked()[before..].iter().any(|a| a.contains(FAR)), "it did not go through its proxy")
         })?;
         self.check("logged in here again, all of it is back, with what changed there and the profile made there", |lab| {
-            saw(lab, "/in?moved", &["sid=secret1"])?;
+            saw(lab, "/in?moved", &["sid=secret1", "mac=1", "phone=1"])?;
             saw(lab, "/in?phone", &[])?;
             saw(lab, "/saw?store=none", &["sid=secret1"])?;
             lab.idle(1000);
             lab.click(&format!("$('a-user').value='{user}'; $('a-pass').value='{password}'; $('a-login-go').click()"))?;
             lab.within(Duration::from_secs(60), "the profiles", |app, _| (app.names() == ["far", "from-phone", "work"] && app.account.idle()).then_some(()))?;
             lab.shows("A.gate", "")?;
-            for (name, path) in [("work", "/in?moved"), ("from-phone", "/in?phone"), ("far", "/in?far")] {
+            // The cookies with no end date: the one made here, and the one the iPhone added, in the profiles that had them.
+            for (name, path, stayed) in [("work", "/in?moved", &["mac", "phone"][..]), ("from-phone", "/in?phone", &[]), ("far", "/in?far", &["macfar", "phonefar"])] {
                 let (from, before) = (lab.site.seen().len(), mock.asked().len());
                 lab.say(&format!("open:{name}"))?;
-                lab.asked(path, &["sid=secret1", "seen=1"], from).map_err(|e| format!("{name}: {e}"))?;
+                let sent: Vec<String> = ["sid=secret1", "seen=1"].into_iter().map(String::from).chain(stayed.iter().map(|c| format!("{c}=1"))).collect();
+                lab.asked(path, &sent.iter().map(String::as_str).collect::<Vec<_>>(), from).map_err(|e| format!("{name}: {e}"))?;
                 lab.asked("/saw?store=kept", &["sid=secret1"], from).map_err(|e| format!("{name}: {e}"))?;
                 lab.settled(name)?;
+                let kept = lab.act(|app| app.live.get(name).and_then(|p| crate::sharing::cookies(&p.view).ok()))?.unwrap_or_default();
+                for c in stayed {
+                    ensure(kept.iter().any(|k| k.name == *c && k.expires == 0), &format!("{name}: {c} is gone, or has an end date now"))?;
+                }
                 ensure(mock.asked()[before..].iter().any(|a| a.contains(FAR)) == (name == "far"), &format!("{name} took the wrong way"))?;
             }
             Ok(())
@@ -1165,6 +1178,11 @@ fn answer(mut s: TcpStream, seen: &Mutex<Vec<(String, String)>>, shares: &Mutex<
         if path.starts_with("/udp?") {
             more = "Content-Type: text/html\r\n".to_string();
             body = UDP_PAGE.as_bytes().to_vec();
+        }
+        // A cookie with no end date: a browser holds one in memory, so it is the login that is easiest to lose.
+        if let Some(who) = path.strip_prefix("/stay?") {
+            more = format!("Content-Type: text/html\r\nSet-Cookie: {who}=1; Path=/; HttpOnly\r\n");
+            body = b"<link rel=icon href='data:,'><p>stay</p>".to_vec();
         }
         if path.starts_with("/in") {
             more = "Content-Type: text/html\r\nSet-Cookie: sid=secret1; Path=/; HttpOnly; Max-Age=3600\r\nSet-Cookie: seen=1; Path=/; Max-Age=3600\r\n".to_string();

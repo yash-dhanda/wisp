@@ -39,7 +39,7 @@ extension Hub {
             p.storage = known?.storage ?? [:]
             return ProfileNow(profile: p, ads: ads)
         }
-        let store = try dataStore(for: name)
+        let store = try await cookieStore(for: name)
         let time = Int64(Date().timeIntervalSince1970)
         p.cookies = Array(await store.httpCookieStore.allCookies().map(webCookie)
             .filter { validCookie($0) && ($0.expires == 0 || $0.expires > time) }.prefix(cookiesMax))
@@ -171,9 +171,10 @@ extension Hub {
                 throw AccountTrouble("its logins are locked with the key of an account that is not logged in here.")
             }
             // The profile's own way out is on the store before anything touches it, or one that leads nowhere.
-            let store = try dataStore(for: name)
+            let store = try await cookieStore(for: name)
             let locked = proxies.isProxied(name)
             for cookie in got.profile.cookies.compactMap(httpCookie) { await store.httpCookieStore.setCookie(cookie) }
+            await sessionCookies.keep(store) // before it stops counting as waiting
             let sites = got.profile.storage.filter { !$0.value.isEmpty }
             let put = "for (const [k, v] of Object.entries(items)) { try { localStorage.setItem(k, v) } catch (e) {} } return 1"
             let done = try await severalAtOnce(sites.keys.sorted()) { origin in
