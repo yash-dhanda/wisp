@@ -11,7 +11,7 @@ the account hands over every profile. The server keeps the profiles; pages still
 
 **First start after the update, profiles already here.** "Make an account to keep using wisp. Your N profiles move into it, and
 you can log in with the same username and password on your other devices." Also "Log in" for someone who already made one
-elsewhere: the profiles here join that account; a name that is taken gets "-2". Nothing is deleted or changed on this device
+elsewhere: the profiles here join that account; one whose name is taken there is renamed here to "-2" first, then sent. Nothing is deleted or changed on this device
 until the server has it.
 
 **Make an account.** Username (3 to 32 of a-z, 0-9, . _ -, starting with a letter or digit; capitals are made small), password
@@ -24,6 +24,8 @@ signed in to your sites. Do not share it." To hand over one profile, use Share.
 
 **Log out:** syncs, then removes the profiles from this device. If the sync fails: "These profiles have changes that are not
 saved: ..." with Try again, Log out anyway, Cancel.
+
+**Delete account** erases it from the server and leaves the profiles on this device, which then asks to make an account again.
 
 **Logging in elsewhere** logs this device out. The new one says "Getting the latest from <device>…" for up to 40 seconds, with
 "Don't wait". The old one says "You logged in on <device>, so your profiles moved there." with Log in.
@@ -76,10 +78,14 @@ history, proxy with password, device look, flags, plus these when set (strings, 
 `home` and other per-profile settings a platform has.
 
 **Unknown keys are kept.** A platform that reads a record must store the top-level keys it does not know and write them back
-unchanged, or a day on the iPhone would erase what Android knows about a profile.
+unchanged, or a day on the iPhone would erase what Android knows about a profile. The same goes for words in `flags` it does not know, for
+a setting it cannot use, and for a proxy it cannot read (the profile then stays locked).
+
+**Site storage has to be asked for origin by origin** on every platform. Ask the sites in the history, the domains of the cookies, the
+origins the record already has, and what the web view lists. An origin that could not be read keeps what the record had.
 
 The record with id `00000000000000000000000000000001` holds what is not of one profile, as JSON: `{"wisp":"1","bookmarks":[[url,title],...],
-"home":"...","search":"..."}`, with the same rule for unknown keys. Things about the device itself (memory limits, DNS, data
+"home":"...","search":"..."}`, with the same rule for unknown keys. `search` is "google" or "duckduckgo"; `home` is there only when set. Things about the device itself (memory limits, DNS, data
 counts, update checks) are not synced.
 
 Limits: 6 MB a record, 2,000 records, 300 MB an account.
