@@ -70,6 +70,9 @@ mod sharing;
 mod http;
 mod share;
 mod account;
+mod vault;
+mod record;
+mod sync;
 #[cfg(any(windows, test))]
 mod relay;
 mod fingerprint;

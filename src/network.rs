@@ -172,7 +172,7 @@ pub fn forget(dir: &Path) {
 
 /// Write `data` to `path` so a reader sees the old file or the new one, never half of it: write a
 /// sibling `.tmp`, then rename it over. `private` makes it readable by the owner only (unix).
-fn write_atomic(path: &Path, data: &[u8], private: bool) -> io::Result<()> {
+pub fn write_atomic(path: &Path, data: &[u8], private: bool) -> io::Result<()> {
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".tmp");
     let tmp = std::path::PathBuf::from(tmp);
@@ -261,7 +261,7 @@ pub fn parse_proxy(fields: &str) -> Result<Proxy, String> {
 /// lowercase hex (see `crate::store_id`), so renaming the profile keeps it. Plain FFI to
 /// CoreFoundation and Security, which wisp already links.
 #[cfg(target_os = "macos")]
-mod secret {
+pub mod secret {
     use std::{ffi::c_void, fs, io, path::Path, ptr, slice};
 
     type Ref = *const c_void;
@@ -270,7 +270,10 @@ mod secret {
     #[repr(C)]
     struct Callbacks([u8; 0]);
 
-    const SERVICE: &str = "wisp";
+    /// The Keychain service: the app's own for its profiles, another one for every test and trial run.
+    pub fn service(dir: &Path) -> &'static str {
+        if dir.starts_with(crate::data_root()) { "wisp" } else { "wisp-test" }
+    }
     const LABEL: &str = "Wisp proxy password";
     const UTF8: u32 = 0x0800_0100; // kCFStringEncodingUTF8
     const NOT_FOUND: i32 = -25300; // errSecItemNotFound
@@ -372,8 +375,8 @@ mod secret {
     }
 
     /// A dictionary naming the item (class, service, account) plus `extra`.
-    fn item(account: &str, extra: &[(Ref, Ref)]) -> io::Result<Owned> {
-        let (service, account) = (string(SERVICE)?, string(account)?);
+    fn item(service: &str, account: &str, extra: &[(Ref, Ref)]) -> io::Result<Owned> {
+        let (service, account) = (string(service)?, string(account)?);
         // SAFETY: reads the constants Security defines.
         let mut pairs = unsafe {
             vec![(kSecClass, kSecClassGenericPassword), (kSecAttrService, service.0), (kSecAttrAccount, account.0)]
@@ -383,22 +386,31 @@ mod secret {
     }
 
     pub fn get(dir: &Path) -> Option<String> {
-        let account = account(dir, false)?;
+        match read(service(dir), &account(dir, false)?) {
+            Ok(bytes) => String::from_utf8(bytes?).ok(),
+            Err(e) => {
+                eprintln!("wisp: could not read a proxy password from the Keychain: {e}");
+                None
+            }
+        }
+    }
+
+    /// The item of `account` in `service`; None when there is none.
+    pub fn read(service: &str, account: &str) -> io::Result<Option<Vec<u8>>> {
         // SAFETY: reads constants Security and CoreFoundation define.
-        let query = item(&account, &unsafe { [(kSecReturnData, kCFBooleanTrue), (kSecMatchLimit, kSecMatchLimitOne)] }).ok()?;
+        let query = item(service, account, &unsafe { [(kSecReturnData, kCFBooleanTrue), (kSecMatchLimit, kSecMatchLimitOne)] })?;
         let mut found: Ref = ptr::null();
         // SAFETY: the query is a valid dictionary; `found` receives a +1 CFData on success.
         let status = unsafe { SecItemCopyMatching(query.0, &mut found) };
         let found = Owned(found);
-        if status != 0 {
-            if status != NOT_FOUND {
-                eprintln!("wisp: could not read a proxy password from the Keychain (error {status})");
-            }
-            return None;
+        match status {
+            0 => {}
+            NOT_FOUND => return Ok(None),
+            status => return Err(failed("It could not be read", status)),
         }
         // SAFETY: `found` is a CFData, so its pointer is valid for its length while it is held.
         let bytes = unsafe { slice::from_raw_parts(CFDataGetBytePtr(found.0), CFDataGetLength(found.0) as usize) };
-        String::from_utf8(bytes.to_vec()).ok()
+        Ok(Some(bytes.to_vec()))
     }
 
     /// Whether there is a stored password. Asks for attributes only, which the Keychain gives
@@ -406,7 +418,7 @@ mod secret {
     pub fn has(dir: &Path) -> bool {
         let Some(account) = account(dir, false) else { return false };
         // SAFETY: reads constants Security and CoreFoundation define.
-        let Ok(query) = item(&account, &unsafe { [(kSecReturnAttributes, kCFBooleanTrue), (kSecMatchLimit, kSecMatchLimitOne)] }) else {
+        let Ok(query) = item(service(dir), &account, &unsafe { [(kSecReturnAttributes, kCFBooleanTrue), (kSecMatchLimit, kSecMatchLimitOne)] }) else {
             return false;
         };
         let mut found: Ref = ptr::null();
@@ -423,33 +435,43 @@ mod secret {
             return Ok(());
         }
         let account = account(dir, true).ok_or_else(|| io::Error::other("The profile has no store id."))?;
-        let (value, label) = (data(pass.as_bytes())?, string(LABEL)?);
+        write(service(dir), &account, LABEL, pass.as_bytes())
+    }
+
+    /// Add the item, or change it when there is one already.
+    pub fn write(service: &str, account: &str, label: &str, bytes: &[u8]) -> io::Result<()> {
+        let (value, label) = (data(bytes)?, string(label)?);
         // SAFETY: reads constants Security defines.
-        let add = item(&account, &unsafe { [(kSecValueData, value.0), (kSecAttrLabel, label.0)] })?;
+        let add = item(service, account, &unsafe { [(kSecValueData, value.0), (kSecAttrLabel, label.0)] })?;
         // SAFETY: a valid dictionary; no result is asked for.
         match unsafe { SecItemAdd(add.0, ptr::null_mut()) } {
             0 => Ok(()),
             DUPLICATE => {
-                let find = item(&account, &[])?;
+                let find = item(service, account, &[])?;
                 // SAFETY: reads a constant Security defines.
                 let change = dictionary(&unsafe { [(kSecValueData, value.0)] })?;
                 // SAFETY: both are valid dictionaries.
                 match unsafe { SecItemUpdate(find.0, change.0) } {
                     0 => Ok(()),
-                    status => Err(failed("Could not update the proxy password in the Keychain", status)),
+                    status => Err(failed("Could not update what wisp keeps in the Keychain", status)),
                 }
             }
-            status => Err(failed("Could not save the proxy password in the Keychain", status)),
+            status => Err(failed("Could not save to the Keychain", status)),
         }
     }
 
     pub fn delete(dir: &Path) {
-        let Some(account) = account(dir, false) else { return };
-        let Ok(find) = item(&account, &[]) else { return };
+        if let Some(account) = account(dir, false) {
+            remove(service(dir), &account);
+        }
+    }
+
+    pub fn remove(service: &str, account: &str) {
+        let Ok(find) = item(service, account, &[]) else { return };
         // SAFETY: a valid dictionary.
         let status = unsafe { SecItemDelete(find.0) };
         if status != 0 && status != NOT_FOUND {
-            eprintln!("wisp: could not remove a proxy password from the Keychain (error {status})");
+            eprintln!("wisp: could not remove an item from the Keychain (error {status})");
         }
     }
 }

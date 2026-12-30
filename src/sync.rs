@@ -1,0 +1,1556 @@
+//! Keeping the account's profiles the same here and on the server: what is on disk about each
+//! profile, what a sync decides, and the sync itself, on a thread of its own (the app's side is
+//! `syncing.rs`; docs/superpowers/specs/2026-12-30-accounts-design.md).
+//!
+//! In a profile's folder:
+//! - `account_id`: the name of its record, kept through a rename.
+//! - `account_record`: the record this device and the server agreed on last, sealed as the server has
+//!   it, after a line with its version, its mark (`record::mark`) and whether it `waits` to be put
+//!   into the web view. Version 0: never sent.
+//! - `account_changed`: letters. `s` a setting changed, `l` logins may have, `a` awake since the last
+//!   sync, `b` too big to send.
+//! - `account_sending`: version and mark of what is on its way, so that an answer that got lost is
+//!   recognised.
+//!
+//! Every write replaces a whole file, and they are in such an order that wisp can be killed between
+//! any two. **A profile is removed only by `remove`, and only for what the server said in full.**
+
+use crate::{
+    account::{self, COMMON, Fault, Key, Other, Remote, Session, State},
+    json::{self, Json},
+    network,
+    record::{self, Local, Logins},
+    share::{self, Shared},
+    userscripts::js_string,
+};
+use std::{
+    collections::BTreeMap,
+    fs, io,
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+/// The account's folder, next to the profiles. No profile can have this name.
+pub const DIR: &str = ".account";
+const ID: &str = "account_id";
+const RECORD: &str = "account_record";
+const CHANGED: &str = "account_changed";
+const SENDING: &str = "account_sending";
+/// Records fetched at the same time.
+const AT_ONCE: usize = 6;
+/// After a round that took this long, another device may have come meanwhile.
+const LONG: Duration = Duration::from_secs(10);
+
+/// What the account is to this device.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Place {
+    /// Nobody is logged in.
+    #[default]
+    Out,
+    /// This is the device the account is on.
+    Here,
+    /// Logged in; the device before is still sending.
+    Waiting,
+    /// Another device took over. The profiles that are safe on the server still have to go from here.
+    Moved,
+    /// The user logged out and everything is sent, or said it may go. The same.
+    Leaving,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct About {
+    pub user: String,
+    pub device: String,
+    pub place: Place,
+    pub other: Option<Other>,
+    /// The last sync that got through, in ms since 1970.
+    pub synced: u64,
+    /// Logged in, and what the account has is not here yet.
+    pub first: bool,
+}
+
+/// A record as it is kept here.
+#[derive(Clone, PartialEq)]
+pub struct Held {
+    pub version: u64,
+    pub mark: String,
+    pub waits: bool,
+    /// While it waits: the web view holds something of before, which must not mix with it.
+    pub used: bool,
+    pub sealed: Vec<u8>,
+}
+
+/// One thing the account keeps: a profile, or (no name) the record of what belongs to none.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Item {
+    pub name: Option<String>,
+    /// Empty: it has none yet.
+    pub id: String,
+    pub version: u64,
+    pub mark: String,
+    pub waits: bool,
+    pub used: bool,
+    pub settings: bool,
+    pub logins: bool,
+    pub awake: bool,
+    pub big: bool,
+    pub sending: Option<(u64, String)>,
+}
+
+impl Item {
+    pub fn changed(&self) -> bool {
+        self.version == 0 || self.settings || self.logins
+    }
+}
+
+/// The account's files under the profiles' folder.
+#[derive(Clone)]
+pub struct Files {
+    pub root: PathBuf,
+    /// How many more steps until the test's "kill".
+    #[cfg(test)]
+    pub fuse: std::sync::Arc<std::sync::atomic::AtomicI64>,
+}
+
+impl Files {
+    pub fn new(root: &Path) -> Files {
+        Files {
+            root: root.to_path_buf(),
+            #[cfg(test)]
+            fuse: std::sync::Arc::new(i64::MAX.into()),
+        }
+    }
+
+    /// Every change to the disk asks here first.
+    fn step(&self) -> io::Result<()> {
+        #[cfg(test)]
+        if self.fuse.fetch_sub(1, std::sync::atomic::Ordering::SeqCst) <= 0 {
+            return Err(io::Error::other("killed"));
+        }
+        Ok(())
+    }
+
+    fn write(&self, path: &Path, data: &[u8]) -> io::Result<()> {
+        self.step()?;
+        network::write_atomic(path, data, true)
+    }
+
+    /// For what may be lost when the power goes: waiting for the disk each time would be felt with
+    /// hundreds of profiles.
+    fn jot(&self, path: &Path, data: &[u8]) -> io::Result<()> {
+        self.step()?;
+        fs::write(path, data)
+    }
+
+    fn unlink(&self, path: &Path) -> io::Result<()> {
+        self.step()?;
+        match fs::remove_file(path) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    }
+
+    pub fn rename(&self, old: &str, new: &str) -> io::Result<()> {
+        self.step()?;
+        fs::rename(self.root.join(old), self.root.join(new))
+    }
+
+    fn home(&self) -> PathBuf {
+        self.root.join(DIR)
+    }
+
+    /// The folder of a profile, or (no name) of the record of what belongs to none.
+    fn dir(&self, name: Option<&str>) -> PathBuf {
+        name.map_or_else(|| self.home().join("common"), |name| self.root.join(name))
+    }
+
+    pub fn about(&self) -> About {
+        let text = fs::read_to_string(self.home().join("about")).unwrap_or_default();
+        let Some(all) = json::parse(&text) else { return About::default() };
+        let word = |key: &str| all.get(key).and_then(Json::str).unwrap_or_default().to_string();
+        let number = |of: &Json, key: &str| of.get(key).and_then(Json::num).unwrap_or(0.0) as u64;
+        About {
+            user: word("user"),
+            device: word("device"),
+            place: match word("place").as_str() {
+                "here" => Place::Here,
+                "waiting" => Place::Waiting,
+                "moved" => Place::Moved,
+                "leaving" => Place::Leaving,
+                _ => Place::Out,
+            },
+            other: all.get("other").and_then(|o| Some(Other { device: o.get("device")?.str()?.to_string(), at: number(o, "at") })),
+            synced: number(&all, "synced"),
+            first: all.get("first").and_then(Json::bool).unwrap_or(false),
+        }
+    }
+
+    pub fn set_about(&self, about: &About) -> io::Result<()> {
+        fs::create_dir_all(self.home())?;
+        let place = match about.place {
+            Place::Out => "out",
+            Place::Here => "here",
+            Place::Waiting => "waiting",
+            Place::Moved => "moved",
+            Place::Leaving => "leaving",
+        };
+        let other = about.other.as_ref().map_or("null".to_string(), |o| format!("{{\"device\":{},\"at\":{}}}", js_string(&o.device), o.at));
+        let text = format!("{{\"user\":{},\"device\":{},\"place\":\"{place}\",\"other\":{other},\"synced\":{},\"first\":{}}}", js_string(&about.user), js_string(&about.device), about.synced, about.first);
+        self.write(&self.home().join("about"), text.as_bytes())
+    }
+
+    /// Every profile's name.
+    pub fn names(&self) -> Vec<String> {
+        let names = fs::read_dir(&self.root).into_iter().flatten().flatten().filter(|e| e.path().is_dir());
+        let mut names: Vec<String> = names.filter_map(|e| e.file_name().into_string().ok()).filter(|n| crate::valid_name(n)).collect();
+        names.sort();
+        names
+    }
+
+    pub fn items(&self) -> Vec<Item> {
+        let mut all: Vec<Item> = self.names().into_iter().map(|name| self.item(Some(name))).collect();
+        if self.dir(None).join(RECORD).exists() {
+            all.push(self.item(None));
+        }
+        all
+    }
+
+    pub fn item(&self, name: Option<String>) -> Item {
+        let dir = self.dir(name.as_deref());
+        let id = if name.is_none() { COMMON.to_string() } else { fs::read_to_string(dir.join(ID)).ok().filter(|id| account::valid_id(id)).unwrap_or_default() };
+        let (version, mark, waits, used) = head(&dir).map_or_else(Default::default, |h| (h.version, h.mark, h.waits, h.used));
+        let letters = fs::read_to_string(dir.join(CHANGED)).unwrap_or_default();
+        let sending = fs::read_to_string(dir.join(SENDING)).ok().and_then(|t| t.split_once(' ').and_then(|(v, m)| Some((v.parse().ok()?, m.to_string()))));
+        let on = |letter| letters.contains(letter);
+        Item { name, id, version, mark, waits, used, settings: on('s'), logins: on('l'), awake: on('a'), big: on('b'), sending }
+    }
+
+    /// The name of the profile whose record is `id`.
+    pub fn find(&self, id: &str) -> Option<String> {
+        self.names().into_iter().find(|name| fs::read_to_string(self.root.join(name).join(ID)).is_ok_and(|have| have == id))
+    }
+
+    /// The folder of record `id`. None: it was deleted meanwhile, or never here.
+    fn dir_of(&self, id: &str) -> Option<PathBuf> {
+        if id == COMMON { Some(self.dir(None)) } else { self.find(id).map(|name| self.root.join(name)) }
+    }
+
+    /// The profile's record gets its id before anything of it is sent.
+    pub fn id(&self, name: Option<&str>) -> io::Result<String> {
+        let dir = self.dir(name);
+        if name.is_none() {
+            return Ok(COMMON.to_string());
+        }
+        if let Some(id) = fs::read_to_string(dir.join(ID)).ok().filter(|id| account::valid_id(id)) {
+            return Ok(id);
+        }
+        let id: String = account::random::<16>().iter().map(|b| format!("{b:02x}")).collect();
+        self.write(&dir.join(ID), id.as_bytes())?;
+        Ok(id)
+    }
+
+    /// Remember something about a profile: letters of `account_changed`.
+    pub fn note(&self, name: Option<&str>, letters: &str) -> io::Result<()> {
+        let file = self.dir(name).join(CHANGED);
+        let mut now = fs::read_to_string(&file).unwrap_or_default();
+        let new: String = letters.chars().filter(|l| !now.contains(*l)).collect();
+        if new.is_empty() {
+            return Ok(());
+        }
+        now.push_str(&new);
+        self.jot(&file, now.as_bytes())
+    }
+
+    /// The server has all of record `id`. A profile that is `awake` may change again any moment.
+    pub fn clean(&self, id: &str, awake: bool) -> io::Result<()> {
+        let Some(dir) = self.dir_of(id) else { return Ok(()) };
+        if awake { self.jot(&dir.join(CHANGED), b"a") } else { self.unlink(&dir.join(CHANGED)) }
+    }
+
+    /// wisp starts: what was awake when it ended, or was ended, may have changed since the last sync.
+    pub fn wake(&self) {
+        for item in self.items().into_iter().filter(|i| i.awake) {
+            let _ = self.note(item.name.as_deref(), "l");
+        }
+    }
+
+    pub fn held(&self, name: Option<&str>) -> Option<Held> {
+        let bytes = fs::read(self.dir(name).join(RECORD)).ok()?;
+        let end = bytes.iter().position(|b| *b == b'\n')?;
+        let mut held = parse_head(std::str::from_utf8(&bytes[..end]).ok()?)?;
+        held.sealed = bytes[end + 1..].to_vec();
+        Some(held)
+    }
+
+    fn hold(&self, dir: &Path, held: &Held) -> io::Result<()> {
+        let head = format!("WSR1 {} {} {}\n", held.version, held.mark, match (held.waits, held.used) {
+            (true, true) => "waits-used",
+            (true, false) => "waits",
+            _ => "placed",
+        });
+        self.write(&dir.join(RECORD), &[head.as_bytes(), &held.sealed].concat())
+    }
+
+    /// The server and this device agree on `held` now.
+    pub fn took(&self, id: &str, held: &Held) -> io::Result<()> {
+        let Some(dir) = self.dir_of(id) else { return Ok(()) };
+        if id == COMMON {
+            fs::create_dir_all(&dir)?;
+        }
+        self.hold(&dir, held)?;
+        self.unlink(&dir.join(SENDING))
+    }
+
+    /// Before a record goes out.
+    pub fn sending(&self, id: &str, version: u64, mark: &str) -> io::Result<()> {
+        let dir = self.dir_of(id).ok_or_else(|| io::Error::other("The profile is gone."))?;
+        self.jot(&dir.join(SENDING), format!("{version} {mark}").as_bytes())
+    }
+
+    /// The record of a profile is about to go into its web view: from here on that holds something.
+    pub fn placing(&self, name: &str) -> io::Result<()> {
+        match self.held(Some(name)) {
+            Some(held) if held.waits && !held.used => self.hold(&self.root.join(name), &Held { used: true, ..held }),
+            _ => Ok(()),
+        }
+    }
+
+    /// The web view has what waited in the record. That stays, for what this wisp does not know is there.
+    pub fn placed(&self, name: &str) -> io::Result<()> {
+        match self.held(Some(name)) {
+            Some(held) if held.waits => self.hold(&self.root.join(name), &Held { waits: false, ..held }),
+            _ => Ok(()),
+        }
+    }
+
+    /// What the folder of a profile says about it.
+    pub fn local(&self, name: &str) -> Local {
+        let dir = self.root.join(name);
+        let text = |file: &str| fs::read_to_string(dir.join(file)).ok().map(|t| t.trim().to_string());
+        let locked = dir.join(network::LOCK).exists();
+        let proxy = network::load(&dir);
+        // A login without its password: the Keychain does not give it now. That is no reason to tell the
+        // account that there is none.
+        let unread = !proxy.user.is_empty() && proxy.pass.is_empty() && network::has_secret(&dir);
+        Local {
+            name: name.to_string(),
+            pinned: dir.join(super::App::PINNED).exists(),
+            lite: dir.join(super::App::LITE).exists(),
+            locked,
+            proxy: if unread || (locked && !proxy.is_on()) { None } else { Some(proxy) },
+            seed: crate::fingerprint::seed(&dir),
+            last_url: text("last_url").filter(|u| u.starts_with("http")),
+            zoom: text("zoom").and_then(|z| z.parse::<f64>().ok()).map(|z| format!("{:.0}", z * 100.0)),
+            ads_on: text("ads_on").map(|t| t.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n")),
+        }
+    }
+
+    /// A free name like `name`, itself if it is free.
+    pub fn free(&self, name: &str) -> io::Result<String> {
+        (1..5000)
+            .map(|n| if n == 1 { name.to_string() } else { format!("{}-{n}", name.chars().take(59).collect::<String>()) })
+            .find(|n| !self.root.join(n).exists())
+            .ok_or_else(|| io::Error::other("There are too many profiles with that name."))
+    }
+
+    /// A record from the server: a new profile here, or the newer version of one. Its logins wait in
+    /// the record until it is opened. `rename` gives a profile another name, with all that goes with
+    /// it. Returns the name it has here.
+    pub fn receive(&self, id: &str, held: &Held, text: &str, rename: &mut dyn FnMut(&str, &str) -> io::Result<()>) -> io::Result<String> {
+        let got = Shared::from_json(text).ok_or_else(|| io::Error::other("not a profile"))?;
+        let mine = self.find(id);
+        let used = mine.is_some() && self.held(mine.as_deref()).is_none_or(|h| !h.waits || h.used);
+        let mut name = got.name.clone();
+        if mine.as_ref() != Some(&name) && self.root.join(&name).exists() {
+            let free = self.free(&name)?;
+            // The one that is on the server keeps its name; one that only this device knows gives way.
+            if self.item(Some(name.clone())).version == 0 {
+                rename(&name, &free)?;
+                self.note(Some(&free), "s")?;
+            } else {
+                name = free;
+            }
+        }
+        if let Some(mine) = mine.as_ref().filter(|mine| **mine != name) {
+            rename(mine, &name)?;
+        }
+        // A new one is made out of sight, and there is a profile once all of it is there.
+        let dir = if mine.is_some() { self.root.join(&name) } else { self.root.join(format!(".incoming-{id}")) };
+        if mine.is_none() {
+            self.step()?;
+            trash(&dir);
+            fs::create_dir_all(&dir)?;
+        }
+        self.fill(&dir, &got, json::parse(text).and_then(|t| t.get("ads_on")?.str().map(str::to_string)))?;
+        self.write(&dir.join(ID), id.as_bytes())?;
+        if name == got.name { self.unlink(&dir.join(CHANGED))? } else { self.jot(&dir.join(CHANGED), b"s")? }
+        self.unlink(&dir.join(SENDING))?;
+        self.hold(&dir, &Held { used, ..held.clone() })?; // last: until now the server's version still counts as not here
+        if mine.is_none() {
+            self.rename(&format!(".incoming-{id}"), &name)?;
+        }
+        Ok(name)
+    }
+
+    /// The settings of `got`, in place of whatever `dir` had. The lock comes first: from there on the
+    /// profile cannot open without its proxy.
+    fn fill(&self, dir: &Path, got: &Shared, ads_on: Option<String>) -> io::Result<()> {
+        self.step()?;
+        if got.locked {
+            network::write_atomic(&dir.join(network::LOCK), b"", false)?;
+        }
+        self.step()?;
+        if got.proxy.is_on() || !got.locked {
+            network::save(dir, &got.proxy)?;
+        } else {
+            network::forget(dir); // its proxy did not come along, so it stays locked
+        }
+        let put = |file: &str, value: Option<String>| value.map_or_else(|| self.unlink(&dir.join(file)), |v| self.jot(&dir.join(file), v.as_bytes()));
+        if let Some(seed) = got.seed {
+            self.jot(&dir.join("fp_seed"), &seed)?;
+        }
+        put("last_url", got.texts.get("last_url").filter(|u| share::origin_of(u).is_some()).cloned())?;
+        put("zoom", got.texts.get("zoom").and_then(|z| zoom(z)))?;
+        put("ads_on", ads_on)?;
+        put(super::App::PINNED, got.pinned.then(String::new))?;
+        put(super::App::LITE, got.lite.then(String::new))
+    }
+
+    /// Take a profile's folder out of sight at once, so that half of one is never taken for a profile.
+    /// `empty_trash` does the rest.
+    pub fn discard(&self, name: Option<&str>) -> io::Result<()> {
+        match name {
+            Some(name) => self.rename(name, &format!(".gone-{}", account::random::<8>().iter().map(|b| format!("{b:02x}")).collect::<String>())),
+            None => self.unlink(&self.dir(None).join(RECORD)),
+        }
+    }
+
+    /// Also at every start: what a killed wisp left of profiles that came or went.
+    pub fn empty_trash(&self) {
+        for entry in fs::read_dir(&self.root).into_iter().flatten().flatten() {
+            if entry.file_name().to_str().is_some_and(|n| n.starts_with(".gone-") || n.starts_with(".incoming-")) {
+                trash(&entry.path());
+            }
+        }
+    }
+
+    // ---- profiles the user deleted, until the server knows ----
+
+    pub fn removed(&self) -> BTreeMap<String, u64> {
+        let text = fs::read_to_string(self.home().join("removed")).unwrap_or_default();
+        text.lines().filter_map(|l| l.split_once(' ').and_then(|(id, v)| Some((id.to_string(), v.parse().ok()?)))).collect()
+    }
+
+    fn set_removed(&self, all: &BTreeMap<String, u64>) -> io::Result<()> {
+        let file = self.home().join("removed");
+        if all.is_empty() {
+            return self.unlink(&file);
+        }
+        self.write(&file, all.iter().map(|(id, v)| format!("{id} {v}\n")).collect::<String>().as_bytes())
+    }
+
+    /// The user is deleting `name` here. Call it before the folder goes.
+    pub fn deleting(&self, name: &str) -> io::Result<()> {
+        let item = self.item(Some(name.to_string()));
+        // One on its way may have arrived.
+        let version = item.version.max(item.sending.map_or(0, |(v, _)| v));
+        if version == 0 {
+            return Ok(());
+        }
+        let mut all = self.removed();
+        all.insert(item.id, version);
+        self.set_removed(&all)
+    }
+
+    pub fn forgot(&self, id: &str) -> io::Result<()> {
+        let mut all = self.removed();
+        if all.remove(id).is_some() { self.set_removed(&all) } else { Ok(()) }
+    }
+
+    /// The account has another data key now (another account, or one made again): what is here was never
+    /// sent to it. Records are locked with the new key, for what waits in them is nowhere else. Safe to
+    /// run again after it was cut short.
+    pub fn move_over(&self, old: &Key, new: &Key) -> io::Result<()> {
+        for item in self.items() {
+            let name = item.name.as_deref();
+            let Some(held) = self.held(name) else { continue };
+            if held.version == 0 && account::open_record(new, &item.id, 0, &held.sealed).is_some() {
+                continue;
+            }
+            match account::open_record(old, &item.id, held.version, &held.sealed) {
+                Some(text) => self.took(&item.id, &Held { version: 0, sealed: account::seal_record(new, &item.id, 0, &text), ..held })?,
+                // It is damaged. The web view has the logins, so only what no wisp here understands is lost.
+                None if !held.waits => self.unlink(&self.dir(name).join(RECORD))?,
+                None => {}
+            }
+        }
+        self.set_removed(&BTreeMap::new())
+    }
+
+    /// The profiles that may go from here once another device took over or the user logged out: the
+    /// server has them.
+    pub fn safe(&self) -> Vec<String> {
+        self.items().into_iter().filter(|i| i.version > 0 && !i.big).filter_map(|i| i.name).collect()
+    }
+
+    /// Those with something the server does not have, or may not have.
+    pub fn unsaved(&self) -> Vec<String> {
+        self.items().into_iter().filter(|i| i.changed() || i.awake || i.big).filter_map(|i| i.name).collect()
+    }
+
+    /// The device is not logged in any more. What it knows of the account goes with the last profile.
+    pub fn clear(&self) -> io::Result<()> {
+        self.discard(None)?;
+        self.set_removed(&BTreeMap::new())
+    }
+}
+
+/// A zoom in percent as this wisp keeps it, if it can show it.
+fn zoom(percent: &str) -> Option<String> {
+    percent.parse::<f64>().ok().map(|z| z / 100.0).filter(|z| (super::App::ZOOM_MIN..=super::App::ZOOM_MAX).contains(z)).map(|z| z.to_string())
+}
+
+fn trash(dir: &Path) {
+    if dir.exists() {
+        network::forget(dir); // the stored password too: it may live outside the folder
+        let _ = fs::remove_dir_all(dir);
+    }
+}
+
+fn parse_head(line: &str) -> Option<Held> {
+    let ["WSR1", version, mark, stage] = line.split(' ').collect::<Vec<_>>()[..] else { return None };
+    Some(Held { version: version.parse().ok()?, mark: mark.to_string(), waits: stage.starts_with("waits"), used: stage == "waits-used", sealed: Vec::new() })
+}
+
+/// The first line of a record only: there may be hundreds, of megabytes each.
+fn head(dir: &Path) -> Option<Held> {
+    use io::Read;
+    let mut start = Vec::new();
+    fs::File::open(dir.join(RECORD)).ok()?.take(160).read_to_end(&mut start).ok()?;
+    let end = start.iter().position(|b| *b == b'\n')?;
+    parse_head(std::str::from_utf8(&start[..end]).ok()?)
+}
+
+// ---- what to do ---------------------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Pull {
+    Nothing,
+    Fetch,
+    /// It was deleted on another device.
+    Remove,
+    /// The server has an older one than this device: nothing of it is taken.
+    Older,
+}
+
+/// `removed`: the version of it that was deleted here.
+pub fn pull(item: Option<&Item>, removed: Option<u64>, remote: &Remote) -> Pull {
+    let have = match (item, removed) {
+        (Some(item), _) => item.version,
+        (None, Some(version)) => version,
+        (None, None) => 0,
+    };
+    match remote.version.cmp(&have) {
+        std::cmp::Ordering::Equal => Pull::Nothing, // of one deleted here the server will hear
+        std::cmp::Ordering::Less => if item.is_some() { Pull::Older } else { Pull::Nothing },
+        std::cmp::Ordering::Greater => match (remote.gone, item) {
+            (false, _) => Pull::Fetch,
+            (true, Some(_)) => Pull::Remove,
+            (true, None) => Pull::Nothing,
+        },
+    }
+}
+
+/// The version to send `item` as, if it is this device's turn.
+pub fn push(item: &Item, remote: Option<&Remote>) -> Option<u64> {
+    match remote {
+        None => Some(1), // never sent, or the server lost it
+        Some(r) => (r.version == item.version && !r.gone).then_some(item.version + 1),
+    }
+}
+
+// ---- the sync -----------------------------------------------------------------------------------------
+
+/// What a profile is now.
+pub struct Now {
+    pub local: Local,
+    /// None: its web view has nothing that the record does not have.
+    pub logins: Option<Logins>,
+    pub held: Option<Held>,
+}
+
+/// The device a sync works on. The app answers from its own thread; the tests have folders only.
+pub trait Desk {
+    /// Do something with the account's files.
+    fn files<T: Send + 'static>(&mut self, work: impl FnOnce(&Files) -> io::Result<T> + Send + 'static) -> Result<T, Fault>;
+    /// Read a profile. `logins`: from its web view too. None: that cannot be done now.
+    fn read(&mut self, name: &str, logins: bool) -> Result<Option<Now>, Fault>;
+    /// Put a record from the server in place of what is here (`Files::receive`).
+    fn receive(&mut self, id: String, held: Held, text: String) -> Result<(), Fault>;
+    fn remove(&mut self, name: String) -> Result<(), Fault>;
+    /// The server has all of it as it was read.
+    fn clean(&mut self, id: String) -> Result<(), Fault>;
+    fn progress(&mut self, what: &'static str, done: usize, all: usize);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Goal {
+    /// Only whether another device wants to take over.
+    Look,
+    /// What was used since the last time.
+    Quiet,
+    /// Everything, awake profiles too.
+    Full,
+}
+
+/// A profile that could not be synced, and why.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Trouble {
+    pub name: String,
+    pub why: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum End {
+    /// Nothing was asked but the state, and this is the active device.
+    Looked,
+    Synced(Vec<Trouble>),
+    Waiting(Option<Other>),
+    /// The server said so, and has every profile it never had before, but for these.
+    Replaced(Option<Other>, Vec<Trouble>),
+}
+
+pub struct Sync<'a, D: Desk> {
+    pub session: Session<'a>,
+    pub data: Key,
+    pub desk: &'a mut D,
+}
+
+impl<D: Desk> Sync<'_, D> {
+    pub fn run(&mut self, goal: Goal) -> Result<End, Fault> {
+        // Again when something moved under it: a version, or the state itself.
+        for _ in 0..5 {
+            let (state, other) = self.session.state()?;
+            let start = Instant::now();
+            match state {
+                State::Waiting => return Ok(End::Waiting(other)),
+                State::Replaced => return self.last_words().map(|left| End::Replaced(other, left)),
+                State::Active if goal == Goal::Look => return Ok(End::Looked),
+                State::Active | State::Handover => {}
+            }
+            match self.round(goal, state == State::Handover) {
+                Err(Fault::NotActive | Fault::Version(_)) => {}
+                Err(why) => return Err(why),
+                // The other device waits for this. Then the state is "replaced", and the server says so itself.
+                Ok(_) if state == State::Handover => self.session.release()?,
+                Ok(left) => {
+                    if start.elapsed() < LONG || self.session.state()?.0 == State::Active {
+                        return Ok(End::Synced(left));
+                    }
+                }
+            }
+        }
+        Err(Fault::Other("The account keeps changing. wisp tries again soon.".to_string()))
+    }
+
+    fn round(&mut self, goal: Goal, handover: bool) -> Result<Vec<Trouble>, Fault> {
+        let list = self.session.records()?;
+        let list: BTreeMap<&str, &Remote> = list.iter().map(|r| (r.id.as_str(), r)).collect();
+        let mut left = Vec::new();
+        let mut trouble = |item: Option<&Item>, why: &str| left.push(Trouble { name: item.and_then(|i| i.name.clone()).unwrap_or_default(), why: why.to_string() });
+
+        // What the server has that is newer.
+        let (items, removed) = self.desk.files(|f| Ok((f.items(), f.removed())))?;
+        let mine = |id: &str| items.iter().find(|i| i.id == id);
+        let mut fetch = Vec::new();
+        for (id, r) in &list {
+            match pull(mine(id), removed.get(*id).copied(), r) {
+                Pull::Nothing => {}
+                Pull::Fetch => fetch.push(*r),
+                Pull::Remove => match mine(id).and_then(|i| i.name.clone()) {
+                    Some(name) => self.desk.remove(name)?,
+                    None => self.desk.files(|f| f.discard(None))?,
+                },
+                Pull::Older => trouble(mine(id), "The server has an older copy than this device, so nothing was taken from it."),
+            }
+        }
+        let mut done = 0;
+        for group in fetch.chunks(AT_ONCE) {
+            let session = &self.session;
+            let got: Vec<Result<Vec<u8>, Fault>> = std::thread::scope(|threads| {
+                let all: Vec<_> = group.iter().map(|r| threads.spawn(|| session.get(&r.id))).collect();
+                all.into_iter().map(|t| t.join().unwrap_or_else(|_| Err(Fault::Other("wisp could not read a profile.".to_string())))).collect()
+            });
+            for (r, bytes) in group.iter().zip(got) {
+                done += 1;
+                self.desk.progress("Getting", done, fetch.len());
+                if let Some(why) = self.arrived(r, bytes?, mine(&r.id))? {
+                    trouble(mine(&r.id), why);
+                }
+            }
+        }
+
+        // What was deleted here.
+        for (id, version) in removed {
+            match list.get(id.as_str()) {
+                Some(r) if !r.gone && r.version > version => {} // it is back, see above
+                Some(r) if !r.gone => match self.session.delete(&id, r.version + 1) {
+                    Ok(()) | Err(Fault::NotFound) => self.desk.files(move |f| f.forgot(&id))?,
+                    Err(why) => return Err(why),
+                },
+                _ => self.desk.files(move |f| f.forgot(&id))?,
+            }
+        }
+
+        // What changed here.
+        let mut send: Vec<(Item, u64, bool)> = Vec::new();
+        for item in self.desk.files(|f| Ok(f.items()))? {
+            let there = list.get(item.id.as_str()).copied();
+            let lost = there.is_none();
+            let look = item.changed() || lost || if handover { item.awake } else { goal == Goal::Full };
+            if let Some(version) = push(&item, there).filter(|_| look) {
+                send.push((item, version, lost));
+            }
+        }
+        for (n, (item, version, lost)) in send.iter().enumerate() {
+            self.desk.progress("Sending", n + 1, send.len());
+            if let Some(why) = self.send(item, *version, *lost, handover || goal == Goal::Full)? {
+                trouble(Some(item), &why);
+            }
+        }
+        Ok(left)
+    }
+
+    /// A record as it should be now, and its mark. Err: why there is none, in words.
+    fn now(&mut self, item: &Item, awake_too: bool) -> Result<Result<(String, String), &'static str>, Fault> {
+        const DAMAGED: &str = "Its copy on this device is damaged.";
+        let open = |held: Option<&Held>| held.map(|h| account::open_record(&self.data, &item.id, h.version, &h.sealed));
+        let text = match &item.name {
+            None => open(self.desk.files(|f| Ok(f.held(None)))?.as_ref()).flatten(),
+            Some(name) => {
+                let fresh = item.logins || item.version == 0 || (awake_too && item.awake);
+                let Some(now) = self.desk.read(name, fresh && !item.waits)? else { return Ok(Err("Its logins could not be read.")) };
+                match open(now.held.as_ref()) {
+                    Some(None) => None,
+                    base => record::merge(base.flatten().as_deref(), &now.local, now.logins.as_ref()),
+                }
+            }
+        };
+        Ok(text.and_then(|text| Some((record::mark(&text)?, text))).map(|(mark, text)| (text, mark)).ok_or(DAMAGED))
+    }
+
+    /// Send `item` as `version`, unless the server has it like this already. Returns why not.
+    fn send(&mut self, item: &Item, version: u64, lost: bool, awake_too: bool) -> Result<Option<String>, Fault> {
+        let mut item = item.clone();
+        if item.id.is_empty() {
+            let name = item.name.clone();
+            item.id = self.desk.files(move |f| f.id(name.as_deref()))?;
+        }
+        let (text, mark) = match self.now(&item, awake_too)? {
+            Ok(now) => now,
+            Err(why) => return Ok(Some(why.to_string())),
+        };
+        if item.version > 0 && mark == item.mark && !lost {
+            self.desk.clean(item.id)?;
+            return Ok(None);
+        }
+        let name = item.name.clone();
+        let sealed = account::seal_record(&self.data, &item.id, version, &text);
+        let too_big = |why: String| move |f: &Files| f.note(name.as_deref(), "b").map(|()| Some(why));
+        if sealed.len() > account::RECORD_MAX {
+            return self.desk.files(too_big("It is over 6 MB, the most the server takes. Clear some sites in it.".to_string()));
+        }
+        let (id, told) = (item.id.clone(), mark.clone());
+        self.desk.files(move |f| f.sending(&id, version, &told))?;
+        match self.session.put(&item.id, version, &sealed) {
+            Ok(()) => {}
+            Err(Fault::TooBig(why)) => return self.desk.files(too_big(why)),
+            Err(why) => return Err(why),
+        }
+        let (id, held) = (item.id.clone(), Held { version, mark, waits: item.waits, used: item.used, sealed });
+        self.desk.files(move |f| f.took(&id, &held))?;
+        self.desk.clean(item.id)?;
+        Ok(None)
+    }
+
+    /// A newer version from the server. Returns why it was not taken, in words.
+    fn arrived(&mut self, r: &Remote, sealed: Vec<u8>, mine: Option<&Item>) -> Result<Option<&'static str>, Fault> {
+        let Some(text) = account::open_record(&self.data, &r.id, r.version, &sealed) else { return Ok(Some("The server's copy could not be opened, so nothing was taken from it.")) };
+        let Some(mark) = record::mark(&text) else { return Ok(Some("The server's copy could not be read, so nothing was taken from it.")) };
+        let id = r.id.clone();
+        let held = Held { version: r.version, mark, waits: mine.is_some_and(|i| i.waits), used: mine.is_some_and(|i| i.used), sealed };
+        if id == COMMON {
+            self.desk.files(move |f| f.took(&id, &held))?;
+            return Ok(None);
+        }
+        if Shared::from_json(&text).is_none() {
+            return Ok(Some("A newer wisp made this. Update wisp."));
+        }
+        if let Some(item) = mine {
+            // This device's own, whose answer got lost. What the user did since is still to be sent.
+            if item.sending.as_ref() == Some(&(held.version, held.mark.clone())) {
+                self.desk.files(move |f| f.took(&id, &held))?;
+                return Ok(None);
+            }
+            if item.changed() && self.now(item, true)?.is_ok_and(|(_, now)| now == held.mark) {
+                let taken = id.clone();
+                self.desk.files(move |f| f.took(&taken, &held))?;
+                self.desk.clean(id)?;
+                return Ok(None);
+            }
+        }
+        self.desk.receive(id.clone(), Held { waits: true, ..held }, text)?;
+        self.desk.files(move |f| f.forgot(&id))?;
+        Ok(None)
+    }
+
+    /// Another device took over. The server still takes profiles it never had.
+    fn last_words(&mut self) -> Result<Vec<Trouble>, Fault> {
+        let mut left = Vec::new();
+        for item in self.desk.files(|f| Ok(f.items()))? {
+            if item.version > 0 {
+                if item.big {
+                    left.push(Trouble { name: item.name.unwrap_or_default(), why: "It was too big to sync.".to_string() });
+                }
+                continue;
+            }
+            let why = match self.send(&item, 1, false, true) {
+                Err(Fault::NotActive) => {
+                    // The server has it: only the answer of the first time was lost.
+                    let name = item.name.clone();
+                    self.desk.files(move |f| {
+                        let id = f.id(name.as_deref())?;
+                        let held = f.held(name.as_deref()).unwrap_or(Held { version: 0, mark: String::new(), waits: false, used: false, sealed: Vec::new() });
+                        f.took(&id, &Held { version: 1, ..held })
+                    })?;
+                    None
+                }
+                sent => sent?,
+            };
+            left.extend(why.map(|why| Trouble { name: item.name.clone().unwrap_or_default(), why }));
+        }
+        Ok(left)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        account::Wire,
+        network::{Kind, Proxy},
+        share::Cookie,
+    };
+    use std::sync::{Arc, Mutex, atomic::{AtomicI64, AtomicU32, Ordering::SeqCst}};
+
+    // ---- a server that keeps to the rules of site/worker/account.js, and can be made to fail ----
+
+    #[derive(Default)]
+    struct Kept {
+        /// Session and state, newest last.
+        sessions: Vec<(String, &'static str)>,
+        records: BTreeMap<String, (u64, Vec<u8>, bool)>,
+        puts: usize,
+    }
+
+    type Say = Result<(u16, Vec<u8>), String>;
+    /// What to answer instead, for a method and path. None: the truth.
+    type Lie = Box<dyn Fn(&str, &str) -> Option<Say> + Send + std::marker::Sync>;
+
+    #[derive(Default)]
+    struct Fake {
+        kept: Mutex<Kept>,
+        lie: Mutex<Option<Lie>>,
+        fuse: Mutex<Option<Arc<AtomicI64>>>,
+    }
+
+    impl Fake {
+        fn login(&self, token: &str, state: &'static str) {
+            self.kept.lock().unwrap().sessions.push((token.to_string(), state));
+        }
+        fn set(&self, token: &str, state: &'static str) {
+            self.kept.lock().unwrap().sessions.iter_mut().find(|(t, _)| t == token).unwrap().1 = state;
+        }
+        fn lie(&self, lie: impl Fn(&str, &str) -> Option<Say> + Send + std::marker::Sync + 'static) {
+            *self.lie.lock().unwrap() = Some(Box::new(lie));
+        }
+        fn honest(&self) {
+            *self.lie.lock().unwrap() = None;
+        }
+        fn alive(&self) -> Vec<String> {
+            self.kept.lock().unwrap().records.iter().filter(|(_, r)| !r.2).map(|(id, _)| id.clone()).collect()
+        }
+        fn killed(&self) -> bool {
+            self.fuse.lock().unwrap().as_ref().is_some_and(|f| f.fetch_sub(1, SeqCst) <= 0)
+        }
+        fn answer(&self, method: &str, path: &str, headers: &[(&str, &str)], body: &[u8]) -> (u16, String, Vec<u8>) {
+            let head = |name: &str| headers.iter().find(|(n, _)| *n == name).map_or("", |(_, v)| *v);
+            let mut kept = self.kept.lock().unwrap();
+            let token = head("Authorization").trim_start_matches("Bearer ").to_string();
+            let said = |status, text: &str| (status, text.to_string(), Vec::new());
+            let Some(state) = kept.sessions.iter().find(|(t, _)| *t == token).map(|(_, s)| *s) else { return said(401, r#"{"error":"Log in again."}"#) };
+            let works = state == "active" || state == "handover";
+            let version: u64 = head("X-Wisp-Version").parse().unwrap_or(0);
+            match (method, path) {
+                ("GET", "/state") => said(200, &format!(r#"{{"state":"{state}","other":{}}}"#, if state == "active" { "null" } else { r#"{"device":"iPhone","at":5}"# })),
+                ("POST", "/release") => {
+                    kept.sessions.iter_mut().find(|(t, _)| *t == token).unwrap().1 = if state == "handover" { "replaced" } else { "out" };
+                    said(200, "{}")
+                }
+                ("GET", "/records") if works => {
+                    let all: Vec<String> = kept.records.iter().map(|(id, (v, b, gone))| format!(r#"{{"id":"{id}","version":{v},"size":{},"at":1,"gone":{gone}}}"#, b.len())).collect();
+                    said(200, &format!(r#"{{"records":[{}]}}"#, all.join(",")))
+                }
+                _ => {
+                    let id = path.strip_prefix("/records/").unwrap().to_string();
+                    let old = kept.records.get(&id).cloned();
+                    let have = old.as_ref().map_or(0, |o| o.0);
+                    if !works && !(method == "PUT" && state == "replaced" && old.is_none()) {
+                        return said(403, r#"{"error":"You logged in on another device.","state":"replaced"}"#);
+                    }
+                    match method {
+                        "GET" => match old {
+                            Some((_, bytes, false)) => (200, String::new(), bytes),
+                            _ => said(404, r#"{"error":"Not found"}"#),
+                        },
+                        _ if version != have + 1 => said(409, &format!(r#"{{"error":"Another version was saved first.","version":{have}}}"#)),
+                        "PUT" => {
+                            kept.puts += 1;
+                            kept.records.insert(id, (version, body.to_vec(), false));
+                            said(200, &format!(r#"{{"version":{version}}}"#))
+                        }
+                        _ => {
+                            kept.records.insert(id, (version, Vec::new(), true));
+                            said(200, &format!(r#"{{"version":{version}}}"#))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    impl Wire for Fake {
+        fn send(&self, method: &str, path: &str, headers: &[(&str, &str)], body: &[u8], _: usize) -> Say {
+            if self.killed() {
+                return Err("killed".into());
+            }
+            if let Some(said) = self.lie.lock().unwrap().as_ref().and_then(|lie| lie(method, path)) {
+                return said;
+            }
+            let (status, text, bytes) = self.answer(method, path, headers, body);
+            // The request arrived, and wisp was killed before the answer came.
+            if self.killed() {
+                return Err("killed".into());
+            }
+            Ok((status, if bytes.is_empty() { text.into_bytes() } else { bytes }))
+        }
+    }
+
+    // ---- a device of folders ----
+
+    /// The web view of a profile is one file here: the value of its only cookie.
+    const WEB: &str = "web";
+
+    struct Device {
+        files: Files,
+        token: String,
+        data: Key,
+        /// Names that have no answer when they are read.
+        mute: Vec<String>,
+    }
+
+    impl Drop for Device {
+        fn drop(&mut self) {
+            for name in self.files.names() {
+                network::forget(&self.files.root.join(name));
+            }
+            let _ = fs::remove_dir_all(&self.files.root);
+        }
+    }
+
+    fn io_fault(e: io::Error) -> Fault {
+        Fault::Other(e.to_string())
+    }
+
+    impl Desk for Device {
+        fn files<T: Send + 'static>(&mut self, work: impl FnOnce(&Files) -> io::Result<T> + Send + 'static) -> Result<T, Fault> {
+            work(&self.files).map_err(io_fault)
+        }
+        fn read(&mut self, name: &str, logins: bool) -> Result<Option<Now>, Fault> {
+            if self.mute.iter().any(|m| m == name) {
+                return Ok(None);
+            }
+            let web = fs::read_to_string(self.files.root.join(name).join(WEB)).ok();
+            let cookies = web.into_iter().map(|v| Cookie { name: "sid".into(), value: v, domain: "example.com".into(), path: "/".into(), ..Cookie::default() }).collect();
+            Ok(Some(Now { local: self.files.local(name), logins: logins.then(|| Logins { cookies, ..Logins::default() }), held: self.files.held(Some(name)) }))
+        }
+        fn receive(&mut self, id: String, held: Held, text: String) -> Result<(), Fault> {
+            let files = self.files.clone();
+            self.files.receive(&id, &held, &text, &mut |old, new| files.rename(old, new)).map(drop).map_err(io_fault)
+        }
+        fn remove(&mut self, name: String) -> Result<(), Fault> {
+            self.files.discard(Some(&name)).map_err(io_fault)?;
+            self.files.empty_trash();
+            Ok(())
+        }
+        fn clean(&mut self, id: String) -> Result<(), Fault> {
+            self.files.clean(&id, false).map_err(io_fault)
+        }
+        fn progress(&mut self, _: &'static str, _: usize, _: usize) {}
+    }
+
+    impl Device {
+        fn new(token: &str, data: Key) -> Device {
+            static NEXT: AtomicU32 = AtomicU32::new(0);
+            let root = std::env::temp_dir().join(format!("wisp-sync-{}-{}", std::process::id(), NEXT.fetch_add(1, SeqCst)));
+            let _ = fs::remove_dir_all(&root);
+            fs::create_dir_all(root.join(DIR)).unwrap();
+            Device { files: Files::new(&root), token: format!("{token:_<43}"), data, mute: Vec::new() }
+        }
+        fn with(self, wire: &Fake, state: &'static str) -> Device {
+            wire.login(&self.token, state);
+            self
+        }
+        /// The user signs in somewhere in this profile, which is made if it is new.
+        fn sign_in(&self, name: &str, value: &str) {
+            let dir = self.files.root.join(name);
+            fs::create_dir_all(&dir).unwrap();
+            self.open(name);
+            fs::write(dir.join(WEB), value).unwrap();
+            self.files.note(Some(name), "l").unwrap();
+        }
+        /// As the app does at the first opening: what waits goes into the web view.
+        fn open(&self, name: &str) {
+            if let Some(held) = self.files.held(Some(name)).filter(|h| h.waits) {
+                let id = self.files.item(Some(name.into())).id;
+                let p = Shared::from_json(&account::open_record(&self.data, &id, held.version, &held.sealed).unwrap()).unwrap();
+                fs::write(self.files.root.join(name).join(WEB), &p.cookies[0].value).unwrap();
+                self.files.placed(name).unwrap();
+            }
+        }
+        /// Where the profile is signed in, whether it was opened already or not.
+        fn login(&self, name: &str) -> String {
+            let item = self.files.item(Some(name.into()));
+            match self.files.held(Some(name)).filter(|h| h.waits) {
+                Some(held) => Shared::from_json(&account::open_record(&self.data, &item.id, held.version, &held.sealed).unwrap()).unwrap().cookies[0].value.clone(),
+                None => fs::read_to_string(self.files.root.join(name).join(WEB)).unwrap(),
+            }
+        }
+        fn all(&self) -> Vec<(String, String)> {
+            self.files.names().into_iter().map(|n| (n.clone(), self.login(&n))).collect()
+        }
+        fn sync(&mut self, wire: &dyn Wire, goal: Goal) -> Result<End, Fault> {
+            let (token, data) = (self.token.clone(), self.data);
+            Sync { session: Session { wire, user: "someone", token: &token }, data, desk: self }.run(goal)
+        }
+        /// What the app does once the server said "replaced": what is safe there goes from here.
+        fn leave(&mut self) -> Result<(), Fault> {
+            for name in self.files.safe() {
+                self.remove(name)?;
+            }
+            Ok(())
+        }
+    }
+
+    fn pairs(all: &[(&str, &str)]) -> Vec<(String, String)> {
+        all.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()
+    }
+
+    fn proxy() -> Proxy {
+        Proxy { kind: Kind::Socks5, host: "proxy.example".into(), port: 1080, user: "u".into(), pass: "p".into() }
+    }
+
+    fn synced(end: Result<End, Fault>) {
+        assert_eq!(end, Ok(End::Synced(vec![])));
+    }
+
+    // ---- decisions ----
+
+    fn remote(version: u64, gone: bool) -> Remote {
+        Remote { id: "x".into(), version, gone }
+    }
+    fn item(version: u64) -> Item {
+        Item { name: Some("a".into()), id: "x".into(), version, ..Item::default() }
+    }
+
+    #[test]
+    fn what_to_take_from_the_server() {
+        assert_eq!(pull(None, None, &remote(1, false)), Pull::Fetch);
+        assert_eq!(pull(None, None, &remote(4, true)), Pull::Nothing, "deleted before it was ever here");
+        assert_eq!(pull(Some(&item(1)), None, &remote(2, false)), Pull::Fetch);
+        assert_eq!(pull(Some(&item(2)), None, &remote(2, false)), Pull::Nothing);
+        assert_eq!(pull(Some(&item(0)), None, &remote(1, false)), Pull::Fetch, "an answer got lost");
+        assert_eq!(pull(Some(&item(2)), None, &remote(3, true)), Pull::Remove);
+        assert_eq!(pull(Some(&item(3)), None, &remote(3, true)), Pull::Nothing, "only a newer version removes anything");
+        assert_eq!(pull(Some(&item(3)), None, &remote(2, true)), Pull::Older);
+        assert_eq!(pull(Some(&item(3)), None, &remote(2, false)), Pull::Older);
+        assert_eq!(pull(None, Some(3), &remote(3, false)), Pull::Nothing, "deleted here: the server will hear of it");
+        assert_eq!(pull(None, Some(3), &remote(4, false)), Pull::Fetch, "changed elsewhere since: the server's version wins");
+        assert_eq!(pull(None, Some(3), &remote(4, true)), Pull::Nothing);
+    }
+
+    #[test]
+    fn what_to_send_and_as_which_version() {
+        assert_eq!(push(&item(0), None), Some(1));
+        assert_eq!(push(&item(2), Some(&remote(2, false))), Some(3));
+        assert_eq!(push(&item(2), None), Some(1), "the server lost it");
+        for (have, there) in [(0, 1), (1, 2), (3, 2)] {
+            assert_eq!(push(&item(have), Some(&remote(there, false))), None, "{have} {there}");
+        }
+        assert_eq!(push(&item(3), Some(&remote(3, true))), None);
+    }
+
+    // ---- syncs ----
+
+    #[test]
+    fn profiles_go_from_one_device_to_the_next_signed_in() {
+        let (wire, data) = (Fake::default(), account::random());
+        let mut a = Device::new("a", data).with(&wire, "active");
+        a.sign_in("work", "w1");
+        a.sign_in("shop", "s1");
+        network::save(&a.files.root.join("shop"), &proxy()).unwrap();
+        fs::write(a.files.root.join("shop").join("pinned"), "").unwrap();
+        synced(a.sync(&wire, Goal::Quiet));
+        assert_eq!(wire.alive().len(), 2);
+        let puts = wire.kept.lock().unwrap().puts;
+        synced(a.sync(&wire, Goal::Full));
+        assert_eq!(wire.kept.lock().unwrap().puts, puts, "nothing changed, nothing sent");
+
+        wire.set(&a.token, "handover");
+        a.sign_in("work", "w2");
+        let mut b = Device::new("b", data).with(&wire, "waiting");
+        assert!(matches!(b.sync(&wire, Goal::Full), Ok(End::Waiting(Some(o))) if o.device == "iPhone"));
+        assert!(matches!(a.sync(&wire, Goal::Look), Ok(End::Replaced(Some(_), t)) if t.is_empty()));
+        a.leave().unwrap();
+        assert!(a.all().is_empty());
+        wire.set(&b.token, "active");
+        synced(b.sync(&wire, Goal::Full));
+        assert_eq!(b.all(), pairs(&[("shop", "s1"), ("work", "w2")]));
+        let shop = b.files.root.join("shop");
+        assert!(shop.join(network::LOCK).exists() && shop.join("pinned").exists());
+        assert!(network::load_checked(&shop).unwrap() == proxy(), "its proxy, with the password");
+        assert!(b.files.items().iter().all(|i| i.waits && !i.changed()), "the logins wait until each is opened");
+        b.open("work");
+        synced(b.sync(&wire, Goal::Full));
+        assert_eq!(wire.kept.lock().unwrap().puts, puts + 1);
+    }
+
+    #[test]
+    fn rename_settings_delete_and_a_new_profile_are_synced() {
+        let (wire, data) = (Fake::default(), account::random());
+        let mut a = Device::new("a", data).with(&wire, "active");
+        for name in ["one", "two", "three"] {
+            a.sign_in(name, name);
+        }
+        synced(a.sync(&wire, Goal::Quiet));
+        let mut b = Device::new("b", data).with(&wire, "active");
+        synced(b.sync(&wire, Goal::Full));
+        b.files.rename("one", "uno").unwrap();
+        b.files.note(Some("uno"), "s").unwrap();
+        network::save(&b.files.root.join("two"), &proxy()).unwrap();
+        b.files.note(Some("two"), "s").unwrap();
+        b.files.deleting("three").unwrap();
+        b.remove("three".into()).unwrap();
+        b.sign_in("four", "4");
+        synced(b.sync(&wire, Goal::Quiet));
+        assert!(b.files.removed().is_empty());
+        assert_eq!(b.all(), pairs(&[("four", "4"), ("two", "two"), ("uno", "one")]), "never opened here, and still with their logins");
+        synced(a.sync(&wire, Goal::Quiet));
+        assert_eq!(a.all(), pairs(&[("four", "4"), ("two", "two"), ("uno", "one")]));
+        let used = |name: &str| a.files.item(Some(name.into())).used;
+        assert!(used("uno") && !used("four"), "what was open here before must not mix with what came");
+        assert!(network::load_checked(&a.files.root.join("two")).unwrap() == proxy());
+        // And back to no proxy: the user turned it off, so it is off everywhere.
+        network::save(&a.files.root.join("two"), &Proxy::default()).unwrap();
+        a.files.note(Some("two"), "s").unwrap();
+        synced(a.sync(&wire, Goal::Quiet));
+        synced(b.sync(&wire, Goal::Quiet));
+        assert!(!b.files.root.join("two").join(network::LOCK).exists());
+    }
+
+    #[test]
+    fn the_same_name_on_both_sides_keeps_both() {
+        let (wire, data) = (Fake::default(), account::random());
+        let mut a = Device::new("a", data).with(&wire, "active");
+        a.sign_in("work", "from a");
+        a.sign_in("work-2", "second");
+        synced(a.sync(&wire, Goal::Quiet));
+        let mut b = Device::new("b", data).with(&wire, "active");
+        b.sign_in("work", "from b");
+        synced(b.sync(&wire, Goal::Full));
+        let mut logins: Vec<String> = b.all().into_iter().map(|(_, v)| v).collect();
+        logins.sort();
+        assert_eq!(logins, ["from a", "from b", "second"]);
+        assert_eq!(b.login("work"), "from a", "the one on the server keeps its name");
+        assert_eq!(wire.alive().len(), 3);
+        synced(a.sync(&wire, Goal::Full));
+        assert_eq!(a.all(), b.all());
+    }
+
+    #[test]
+    fn hundreds_of_profiles_arrive() {
+        let (wire, data) = (Fake::default(), account::random());
+        let mut a = Device::new("a", data).with(&wire, "active");
+        for n in 0..300 {
+            a.sign_in(&format!("p{n:03}"), &n.to_string());
+        }
+        synced(a.sync(&wire, Goal::Quiet));
+        let mut b = Device::new("b", data).with(&wire, "active");
+        synced(b.sync(&wire, Goal::Full));
+        assert_eq!((b.all().len(), wire.alive().len()), (300, 300));
+        assert_eq!(a.all(), b.all());
+    }
+
+    #[test]
+    fn the_record_of_what_belongs_to_no_profile_is_passed_on_untouched() {
+        let (wire, data) = (Fake::default(), account::random());
+        let text = r#"{"wisp":"1","bookmarks":[["https://a.example","A"]],"home":"https://h.example","new thing":12345678901234567890}"#;
+        wire.kept.lock().unwrap().records.insert(COMMON.into(), (4, account::seal_record(&data, COMMON, 4, text), false));
+        let mut a = Device::new("a", data).with(&wire, "active");
+        synced(a.sync(&wire, Goal::Full));
+        synced(a.sync(&wire, Goal::Full));
+        assert_eq!(wire.kept.lock().unwrap().puts, 0);
+        // Another account takes it over.
+        let (other, new) = (Fake::default(), account::random());
+        other.login(&a.token, "active");
+        a.files.move_over(&data, &new).unwrap();
+        a.data = new;
+        synced(a.sync(&other, Goal::Quiet));
+        let there = other.kept.lock().unwrap().records[COMMON].clone();
+        assert_eq!(account::open_record(&new, COMMON, 1, &there.1).unwrap(), text);
+    }
+
+    // ---- never lose or leak ----
+
+    /// Everything a server, or something in front of it, can say besides the truth.
+    fn bad_answers() -> Vec<Say> {
+        let good = r#"{"state":"replaced","other":{"device":"iPhone","at":5}}"#;
+        let mut all: Vec<Say> = [401, 403, 404, 409, 413, 429, 500, 502, 503].into_iter().flat_map(|status| [Ok((status, br#"{"error":"No."}"#.to_vec())), Ok((status, good.as_bytes().to_vec())), Ok((status, b"<html>".to_vec()))]).collect();
+        all.extend((0..good.len()).map(|n| Ok((200, good.as_bytes()[..n].to_vec()))));
+        all.extend(["<html><body>replaced</body></html>", "{}", "[]", r#"{"records":[]"#, r#"{"state":"gone"}"#].map(|t| Ok((200, t.as_bytes().to_vec()))));
+        all.push(Err("The server did not answer in time.".into()));
+        all
+    }
+
+    #[test]
+    fn no_answer_but_replaced_removes_anything() {
+        let (wire, data) = (Fake::default(), account::random());
+        let mut a = Device::new("a", data).with(&wire, "active");
+        a.sign_in("work", "w");
+        synced(a.sync(&wire, Goal::Quiet));
+        a.sign_in("new", "n");
+        let before = a.all();
+        for said in bad_answers() {
+            // To every request, and to every one but the first question.
+            for spare in ["", "/state"] {
+                let say = said.clone();
+                wire.lie(move |_, path| (path != spare).then(|| say.clone()));
+                for goal in [Goal::Look, Goal::Quiet, Goal::Full] {
+                    let end = a.sync(&wire, goal);
+                    assert!(!matches!(end, Ok(End::Replaced(..))), "{said:?}");
+                    assert!(matches!(end, Err(_) | Ok(End::Looked)), "{said:?} {end:?}");
+                }
+                assert_eq!(a.all(), before, "{said:?}");
+            }
+        }
+        wire.honest();
+        synced(a.sync(&wire, Goal::Quiet));
+        assert_eq!(wire.alive().len(), 2);
+    }
+
+    #[test]
+    fn a_record_missing_from_the_list_removes_nothing_and_goes_up_again() {
+        let (wire, data) = (Fake::default(), account::random());
+        let mut a = Device::new("a", data).with(&wire, "active");
+        a.sign_in("work", "w");
+        synced(a.sync(&wire, Goal::Quiet));
+        wire.kept.lock().unwrap().records.clear();
+        synced(a.sync(&wire, Goal::Quiet));
+        assert_eq!((a.all(), wire.alive().len()), (pairs(&[("work", "w")]), 1));
+    }
+
+    #[test]
+    fn an_older_version_from_the_server_is_refused() {
+        let (wire, data) = (Fake::default(), account::random());
+        let mut a = Device::new("a", data).with(&wire, "active");
+        a.sign_in("work", "old");
+        synced(a.sync(&wire, Goal::Quiet));
+        let old = wire.kept.lock().unwrap().records.clone();
+        a.sign_in("work", "new");
+        synced(a.sync(&wire, Goal::Quiet));
+        wire.kept.lock().unwrap().records = old.clone();
+        assert!(matches!(a.sync(&wire, Goal::Full), Ok(End::Synced(t)) if t.len() == 1 && t[0].name == "work"));
+        assert_eq!(a.login("work"), "new");
+        // Or passed off as a newer one.
+        let (id, (_, bytes, _)) = old.into_iter().next().unwrap();
+        wire.kept.lock().unwrap().records.insert(id, (9, bytes, false));
+        assert!(matches!(a.sync(&wire, Goal::Full), Ok(End::Synced(t)) if t.len() == 1));
+        assert_eq!(a.login("work"), "new");
+    }
+
+    #[test]
+    fn a_replaced_device_first_sends_what_the_server_never_had() {
+        let (wire, data) = (Fake::default(), account::random());
+        let mut a = Device::new("a", data).with(&wire, "active");
+        a.sign_in("work", "w");
+        synced(a.sync(&wire, Goal::Quiet));
+        a.sign_in("only here", "x"); // no valid name: not a profile
+        a.sign_in("only-here", "x");
+        a.sign_in("mute", "m");
+        a.mute.push("mute".into());
+        wire.set(&a.token, "replaced");
+        // Not while it cannot send.
+        wire.lie(|method, _| (method == "PUT").then(|| Err("The connection to the server was lost.".into())));
+        assert!(a.sync(&wire, Goal::Look).is_err());
+        wire.honest();
+        let Ok(End::Replaced(_, left)) = a.sync(&wire, Goal::Look) else { panic!() };
+        assert_eq!(left.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["mute"]);
+        a.leave().unwrap();
+        assert_eq!(a.files.names(), ["mute"], "what could not be sent stays");
+        assert_eq!(wire.alive().len(), 2);
+    }
+
+    #[test]
+    fn nothing_is_handed_over_before_all_of_it_is_sent() {
+        let (wire, data) = (Fake::default(), account::random());
+        let mut a = Device::new("a", data).with(&wire, "active");
+        a.sign_in("work", "1");
+        synced(a.sync(&wire, Goal::Quiet));
+        a.sign_in("work", "2");
+        wire.set(&a.token, "handover");
+        wire.lie(|method, _| (method == "PUT").then(|| Err("The connection to the server was lost.".into())));
+        assert!(a.sync(&wire, Goal::Look).is_err());
+        wire.honest();
+        assert_eq!(wire.kept.lock().unwrap().sessions[0].1, "handover", "it did not release the account");
+        assert!(matches!(a.sync(&wire, Goal::Look), Ok(End::Replaced(..))));
+        assert_eq!(wire.kept.lock().unwrap().records.values().next().unwrap().0, 2);
+    }
+
+    #[test]
+    fn a_profile_over_the_limit_is_named_and_stays() {
+        let (wire, data) = (Fake::default(), account::random());
+        let mut a = Device::new("a", data).with(&wire, "active");
+        a.sign_in("work", "w");
+        synced(a.sync(&wire, Goal::Quiet));
+        a.sign_in("work", &"x".repeat(account::RECORD_MAX));
+        a.sign_in("small", "s");
+        let Ok(End::Synced(left)) = a.sync(&wire, Goal::Quiet) else { panic!() };
+        assert_eq!(left.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["work"]);
+        assert_eq!(a.files.unsaved(), ["work"]);
+        wire.set(&a.token, "replaced");
+        assert!(matches!(a.sync(&wire, Goal::Look), Ok(End::Replaced(..))));
+        a.leave().unwrap();
+        assert_eq!(a.files.names(), ["work"]);
+    }
+
+    #[test]
+    fn a_new_data_key_takes_everything_along_also_when_it_is_cut_short() {
+        let (first, old) = (Fake::default(), account::random());
+        let mut a = Device::new("a", old).with(&first, "active");
+        for name in ["one", "two", "three"] {
+            a.sign_in(name, name);
+        }
+        synced(a.sync(&first, Goal::Quiet));
+        for cut in 0.. {
+            let mut b = Device::new("b", old).with(&first, "active");
+            synced(b.sync(&first, Goal::Full)); // all three only wait in their records
+            b.open("two");
+            let new = account::random();
+            b.files.fuse.store(cut, SeqCst);
+            let whole = b.files.move_over(&old, &new).is_ok();
+            b.files.fuse.store(i64::MAX, SeqCst);
+            b.files.move_over(&old, &new).unwrap();
+            let second = Fake::default();
+            second.login(&b.token, "active");
+            b.data = new;
+            synced(b.sync(&second, Goal::Quiet));
+            assert_eq!(b.all(), pairs(&[("one", "one"), ("three", "three"), ("two", "two")]), "cut {cut}");
+            assert_eq!(second.alive().len(), 3);
+            if whole {
+                assert!(cut > 3);
+                break;
+            }
+        }
+    }
+
+    /// Run `act` with wisp killed at every step there is, one after another, disk and network alike.
+    /// `check` starts wisp again, lets it finish, and looks at the result.
+    fn killed_everywhere(name: &str, build: impl Fn(&Fake) -> Vec<Device>, act: impl Fn(&Fake, &mut [Device]) -> Result<(), Fault>, check: impl Fn(&Fake, &mut [Device], i64)) {
+        for cut in 0.. {
+            let wire = Fake::default();
+            let mut devices = build(&wire);
+            let fuse = Arc::new(AtomicI64::new(cut));
+            for d in &mut devices {
+                d.files.fuse = fuse.clone();
+            }
+            *wire.fuse.lock().unwrap() = Some(fuse.clone());
+            let whole = act(&wire, &mut devices).is_ok() && fuse.load(SeqCst) > 0;
+            fuse.store(i64::MAX, SeqCst);
+            for d in &devices {
+                d.files.empty_trash();
+                d.files.wake();
+            }
+            check(&wire, &mut devices, cut);
+            if whole {
+                assert!(cut > 8, "{name}: only {cut} steps");
+                println!("{name}: killed at {cut} places");
+                return;
+            }
+        }
+    }
+
+    #[test]
+    fn killed_during_the_first_upload_nothing_is_lost_or_doubled() {
+        let build = |wire: &Fake| {
+            let a = Device::new("a", [9; 32]).with(wire, "active");
+            for name in ["one", "two", "three"] {
+                a.sign_in(name, name);
+            }
+            network::save(&a.files.root.join("two"), &proxy()).unwrap();
+            vec![a]
+        };
+        killed_everywhere("first upload", build, |wire, d| d[0].sync(wire, Goal::Full).map(drop), |wire, d, cut| {
+            assert_eq!(d[0].all(), pairs(&[("one", "one"), ("three", "three"), ("two", "two")]), "cut {cut}");
+            synced(d[0].sync(wire, Goal::Full));
+            assert_eq!(wire.alive().len(), 3, "cut {cut}");
+            let mut b = Device::new("b", [9; 32]).with(wire, "active");
+            synced(b.sync(wire, Goal::Full));
+            assert_eq!(b.all(), d[0].all(), "cut {cut}");
+        });
+    }
+
+    #[test]
+    fn killed_during_a_sync_both_ways_nothing_is_lost_or_doubled() {
+        let build = |wire: &Fake| {
+            let mut a = Device::new("a", [9; 32]).with(wire, "active");
+            for name in ["changed", "renamed", "deleted", "same"] {
+                a.sign_in(name, name);
+            }
+            synced(a.sync(wire, Goal::Full));
+            let mut b = Device::new("b", [9; 32]).with(wire, "active");
+            synced(b.sync(wire, Goal::Full));
+            a.sign_in("changed", "changed 2");
+            a.files.rename("renamed", "other").unwrap();
+            a.files.note(Some("other"), "s").unwrap();
+            a.files.deleting("deleted").unwrap();
+            a.remove("deleted".into()).unwrap();
+            a.sign_in("proxied", "p");
+            network::save(&a.files.root.join("proxied"), &proxy()).unwrap();
+            synced(a.sync(wire, Goal::Full));
+            // Taken in by b: one it changed too is the server's; one only b has, with a name that is taken.
+            b.sign_in("proxied", "of b");
+            vec![b, a]
+        };
+        killed_everywhere("a sync", build, |wire, d| d[0].sync(wire, Goal::Full).map(drop), |wire, d, cut| {
+            for name in d[0].files.names() {
+                let dir = d[0].files.root.join(&name);
+                assert!(d[0].login(&name) != "p" || dir.join(network::LOCK).exists(), "cut {cut}: {name} could go around its proxy");
+            }
+            synced(d[0].sync(wire, Goal::Full));
+            let want = pairs(&[("changed", "changed 2"), ("other", "renamed"), ("proxied", "p"), ("proxied-2", "of b"), ("same", "same")]);
+            assert_eq!(d[0].all(), want, "cut {cut}");
+            synced(d[1].sync(wire, Goal::Full));
+            assert_eq!(d[1].all(), want, "cut {cut}");
+        });
+    }
+
+    #[test]
+    fn killed_while_handing_over_nothing_is_lost() {
+        let build = |wire: &Fake| {
+            let mut a = Device::new("a", [9; 32]).with(wire, "active");
+            a.sign_in("old", "1");
+            a.sign_in("same", "s");
+            synced(a.sync(wire, Goal::Full));
+            a.sign_in("old", "2");
+            a.sign_in("new", "n");
+            wire.set(&a.token, "handover");
+            vec![a]
+        };
+        let act = |wire: &Fake, d: &mut [Device]| {
+            match d[0].sync(wire, Goal::Look)? {
+                End::Replaced(_, left) => assert!(left.is_empty()),
+                other => panic!("{other:?}"),
+            }
+            d[0].leave()
+        };
+        killed_everywhere("a handover", build, act, |wire, d, cut| {
+            // It starts again, and is told the same.
+            assert!(matches!(d[0].sync(wire, Goal::Look), Ok(End::Replaced(_, t)) if t.is_empty()), "cut {cut}");
+            d[0].leave().unwrap();
+            assert!(d[0].files.names().is_empty());
+            let mut b = Device::new("b", [9; 32]).with(wire, "active");
+            synced(b.sync(wire, Goal::Full));
+            assert_eq!(b.all(), pairs(&[("new", "n"), ("old", "2"), ("same", "s")]), "cut {cut}");
+        });
+    }
+
+    #[test]
+    fn a_lost_answer_does_not_undo_what_the_user_did_since() {
+        let (wire, data) = (Fake::default(), account::random());
+        let mut a = Device::new("a", data).with(&wire, "active");
+        a.sign_in("work", "1");
+        synced(a.sync(&wire, Goal::Quiet));
+        a.sign_in("work", "2");
+        // The new version arrives, its answer does not.
+        let fuse = Arc::new(AtomicI64::new(5));
+        *wire.fuse.lock().unwrap() = Some(fuse.clone());
+        assert!(a.sync(&wire, Goal::Quiet).is_err());
+        fuse.store(i64::MAX, SeqCst);
+        assert_eq!(wire.kept.lock().unwrap().records.values().next().unwrap().0, 2);
+        a.sign_in("work", "3");
+        synced(a.sync(&wire, Goal::Quiet));
+        assert_eq!(a.login("work"), "3");
+        assert_eq!(wire.kept.lock().unwrap().records.values().next().unwrap().0, 3);
+    }
+
+    #[test]
+    fn what_the_device_is_to_the_account_is_remembered() {
+        let a = Device::new("a", [1; 32]);
+        assert_eq!(a.files.about(), About::default());
+        for place in [Place::Out, Place::Here, Place::Waiting, Place::Moved, Place::Leaving] {
+            let about = About { user: "u.1".into(), device: "Yash's \"Mac\"".into(), place, other: Some(Other { device: "PC\\é".into(), at: 1_700_000_000_123 }), synced: 1_700_000_000_456, first: place == Place::Here };
+            a.files.set_about(&about).unwrap();
+            assert_eq!(a.files.about(), about);
+        }
+    }
+
+    /// Two devices against `site/worker/dev.sh`; without it running this only says so.
+    #[test]
+    fn two_devices_and_the_real_server() {
+        let Some(wire) = account::local_server() else { return };
+        let user = format!("s{}", account::hex_of(&account::random::<6>()));
+        let (root, data) = (account::Root::new(&user, "correct horse"), account::random());
+        let token = account::create(&wire, &account::New { user: &user, root: &root, data: &data, recovery: &account::random(), device: "Mac" }).unwrap();
+        let run = |d: &mut Device, goal| {
+            let token = d.token.clone();
+            Sync { session: Session { wire: &wire, user: &user, token: &token }, data, desk: d }.run(goal)
+        };
+        let mut a = Device::new("", data);
+        a.token = token;
+        for name in ["one", "two", "three"] {
+            a.sign_in(name, name);
+        }
+        network::save(&a.files.root.join("two"), &proxy()).unwrap();
+        synced(run(&mut a, Goal::Full));
+        a.sign_in("one", "one again");
+        a.files.deleting("three").unwrap();
+        a.remove("three".into()).unwrap();
+
+        let login = account::login(&wire, &user, &root, "PC").unwrap();
+        let mut b = Device::new("", data);
+        b.token = login.session;
+        b.sign_in("two", "of b");
+        assert!(matches!(run(&mut b, Goal::Full), Ok(End::Waiting(Some(o))) if o.device == "Mac"));
+        assert!(matches!(run(&mut a, Goal::Look), Ok(End::Replaced(Some(o), t)) if o.device == "PC" && t.is_empty()));
+        a.sign_in("late", "l"); // made offline, before it heard
+        assert!(matches!(run(&mut a, Goal::Look), Ok(End::Replaced(_, t)) if t.is_empty()));
+        a.leave().unwrap();
+        assert!(a.files.names().is_empty());
+        synced(run(&mut b, Goal::Full));
+        assert_eq!(b.all(), pairs(&[("late", "l"), ("one", "one again"), ("two", "two"), ("two-2", "of b")]));
+        assert!(network::load_checked(&b.files.root.join("two")).unwrap() == proxy());
+        Session { wire: &wire, user: &user, token: &b.token }.erase(&root).unwrap();
+        assert_eq!(run(&mut b, Goal::Full), Err(Fault::LoggedOut));
+        assert_eq!(b.all().len(), 4, "the account is gone, what is here is not");
+    }
+}

@@ -34,6 +34,12 @@ pub fn random<const N: usize>() -> [u8; N] {
     bytes
 }
 
+/// SHA-256 in hex.
+pub fn hash(bytes: &[u8]) -> String {
+    use sha2::Digest;
+    sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+}
+
 /// The username as the server knows it, or what is wrong with it.
 pub fn username(typed: &str) -> Result<String, String> {
     let user = typed.trim().to_lowercase();
