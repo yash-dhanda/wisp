@@ -466,6 +466,85 @@ final class HubAccountTests: XCTestCase {
         XCTAssertEqual(p.hub.profiles.lastUrl("work-2"), "https://new.example/", "nothing is lost")
     }
 
+    /// A 200 that is not the server's answer saved nothing: named at log out, and kept when the device is replaced.
+    func testA200ThatIsNotTheAnswerIsNotSaved() async throws {
+        let odd = ["<!doctype html><title>Sign in to the Wi-Fi</title>", "", #"{"version":"#, "{}", "[]", "null", "2", #"{"version":1}"#, #"{"version":3}"#, #"{"version":"2"}"#, #"{"version":true}"#, #"{"version":null}"#]
+        for (n, body) in odd.enumerated() {
+            server.change("yash-1") { $0 = nil }
+            let p = phone(timeout: 2), q = phone("Two")
+            // The first is at version 1 on the server, and the other was never there: for that one, 1 would be the answer.
+            try p.make("work", url: "https://old.example/")
+            await p.signUp("yash-1")
+            await p.keeper.sync(.full)
+            p.hub.profiles.setLastUrl("work", "https://new.example/"); p.keeper.touch("work")
+            if n != 7 { try p.make("new") }
+            server.play { $0.hasPrefix("PUT") ? .answer(200, body) : nil }
+            let end = await p.keeper.logOut()
+            guard case .unsaved(let names, _) = end else { XCTFail("logged out after \(body)"); continue }
+            XCTAssertEqual(names, n != 7 ? ["new", "work"] : ["work"], body)
+            XCTAssertEqual(p.hub.profiles.version("work"), 1, body)
+
+            server.pass(60)
+            await q.logIn("yash-1") // it was away too long: it is replaced at once
+            await q.keeper.sync(.look)
+            await p.keeper.sync(.look)
+            XCTAssertTrue(p.names.contains("work"), body)
+            if n != 7 { XCTAssertTrue(p.names.contains("new"), body) }
+            // Once the Wi-Fi lets it through: the new one goes, the changed one stays and is named.
+            server.play(nil)
+            await p.keeper.sync(.look)
+            XCTAssertEqual(p.keeper.phase, .moved, body)
+            XCTAssertEqual(p.names, ["work"], body)
+            XCTAssertEqual(p.keeper.note.kept.map(\.name), ["work"], body)
+            XCTAssertEqual(p.hub.profiles.lastUrl("work"), "https://new.example/", body)
+            await q.keeper.sync(.quiet)
+            XCTAssertEqual(q.names, n != 7 ? ["new", "work"] : ["work"], body)
+        }
+    }
+
+    /// The other replies: nothing is taken for done that the server did not say in its own words.
+    func testEveryOtherReplyMustBeTheServers() async throws {
+        let html = "<!doctype html><title>Sign in to the Wi-Fi</title>"
+        let p = phone(timeout: 2), q = phone("Two", timeout: 2)
+        for body in [html, "{}", #"{"session":"short","wrapped":"x","state":"active"}"#, #"{"state":"active"}"#] {
+            server.play { $0 == "POST /login" ? .answer(200, body) : $0 == "POST /new" ? .answer(201, body) : nil }
+            let new = await p.keeper.makeAccount("yash-1", "correct horse"), login = await p.keeper.logIn("yash-1", "correct horse")
+            XCTAssertNotNil(new, body); XCTAssertNotNil(login, body)
+            XCTAssertEqual(p.keeper.phase, .start, body)
+            XCTAssertNil(try p.vault.load(), body)
+        }
+        server.play(nil)
+        try p.make("work"); try p.make("gone")
+        await p.signUp("yash-1")
+        await p.keeper.sync(.full)
+        for body in [html, "{}", #"{"version":true}"#] { // DELETE: it is sent again until the server says so
+            server.play { $0.hasPrefix("DELETE /records") ? .answer(200, body) : nil }
+            if p.hub.profiles.exists("gone") { p.hub.delete("gone") }
+            await p.keeper.sync(.quiet)
+            XCTAssertEqual(p.keeper.note.deleted.count, 1, body)
+        }
+        server.play(nil)
+        await p.keeper.sync(.quiet)
+        XCTAssertEqual(live, 1)
+        XCTAssertTrue(p.keeper.note.deleted.isEmpty)
+        // /release: it is not done, and nothing goes, until /state says replaced.
+        await q.logIn("yash-1")
+        server.play { $0 == "POST /release" ? .answer(200, html) : nil }
+        await p.keeper.sync(.look)
+        XCTAssertEqual(p.names, ["work"])
+        XCTAssertNotEqual(p.keeper.phase, .moved)
+        // Erasing the account and a new password: not done.
+        server.play { $0 == "DELETE " || $0 == "POST /password" ? .answer(200, html) : nil }
+        let erased = await p.keeper.deleteAccount("correct horse"), changed = await p.keeper.changePassword("correct horse", "another password")
+        XCTAssertNotNil(erased); XCTAssertNotNil(changed)
+        XCTAssertEqual(p.keeper.phase, .open)
+        XCTAssertNotNil(try p.vault.load()?.session)
+        server.play(nil)
+        await p.keeper.sync(.look)
+        XCTAssertEqual(p.keeper.phase, .moved)
+        XCTAssertEqual(p.names, [])
+    }
+
     func testAConflictIsNamedAtLogOutAndSettledByTheNextSync() async throws {
         let p = phone()
         try p.make("work", url: "https://old.example/")

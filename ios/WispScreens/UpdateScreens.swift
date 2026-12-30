@@ -5,17 +5,21 @@ import XCTest
 final class UpdateScreens: XCTestCase {
     private var app: XCUIApplication!
     private var server: UpdateServer!
+    private var accounts: AccountServer!
 
     override func setUp() async throws {
         continueAfterFailure = true
         server = try UpdateServer(UpdateServer.list(ios: "99.2.0"))
+        accounts = try AccountServer()
     }
 
     private func launch(text: String? = nil) {
         app = XCUIApplication()
         app.launchEnvironment["WISP_UPDATE_SITE"] = server.site.absoluteString
+        app.ownAccount(accounts.url)
         if let text { app.launchArguments = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategory\(text)"] }
         app.launch()
+        app.signUp()
     }
 
     private func picture(_ name: String) {

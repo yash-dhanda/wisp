@@ -324,7 +324,7 @@ final class AccountAPI: NSObject, URLSessionTaskDelegate, Sendable {
     func erase(_ me: Me, keys: LoginKeys) async throws { _ = try await ask("DELETE", "", me, body: ["auth": base64url(keys.auth)]) }
 
     /// JSON's true is a 1 to Foundation, and is no version.
-    private func wholeNumber(_ value: Any?) -> Int? {
+    private static func wholeNumber(_ value: Any?) -> Int? {
         guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() else { return nil }
         return value as? Int
     }
@@ -334,7 +334,7 @@ final class AccountAPI: NSObject, URLSessionTaskDelegate, Sendable {
         let m = try await ask("GET", "/records", me)
         guard let rows = m["records"] as? [[String: Any]] else { throw AccountFault.unreadable }
         return try rows.map { r in
-            guard let id = r["id"] as? String, RecordFile.validID(id), let version = wholeNumber(r["version"]), version > 0, let gone = r["gone"] as? Bool else { throw AccountFault.unreadable }
+            guard let id = r["id"] as? String, RecordFile.validID(id), let version = Self.wholeNumber(r["version"]), version > 0, let gone = r["gone"] as? Bool else { throw AccountFault.unreadable }
             return RemoteRecord(id: id, version: version, gone: gone)
         }
     }
@@ -346,19 +346,20 @@ final class AccountAPI: NSObject, URLSessionTaskDelegate, Sendable {
         return RecordFile(id: id, version: version, sealed: data)
     }
 
+    /// Saved is only what the server says it saved: status 200 and this version. A Wi-Fi's login page is a 200 too.
     func put(_ me: Me, _ file: RecordFile) async throws {
         var r = request("PUT", "/records/" + file.id, me)
         r.setValue(String(file.version), forHTTPHeaderField: "X-Wisp-Version")
         r.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
         r.httpBody = file.sealed
         let m = try await answer(r, expect: 200)
-        guard m["version"] as? Int == file.version else { throw AccountFault.unreadable }
+        guard Self.wholeNumber(m["version"]) == file.version else { throw AccountFault.unreadable }
     }
 
     func delete(_ me: Me, _ id: String, version: Int) async throws {
         var r = request("DELETE", "/records/" + id, me)
         r.setValue(String(version), forHTTPHeaderField: "X-Wisp-Version")
-        guard try await answer(r, expect: 200)["version"] as? Int != nil else { throw AccountFault.unreadable }
+        guard let gone = Self.wholeNumber(try await answer(r, expect: 200)["version"]), gone > 0 else { throw AccountFault.unreadable }
     }
 
     // MARK: one request
@@ -410,7 +411,7 @@ final class AccountAPI: NSObject, URLSessionTaskDelegate, Sendable {
         case 403 where code == "wrong": return .wrong(words)
         case 403 where m?["state"] != nil: return .notActive((m?["state"] as? String).flatMap(DeviceState.init))
         case 409 where code == "taken": return .taken(words)
-        case 409: return (m?["version"] as? Int).map { .conflict($0) } ?? .unreadable
+        case 409: return wholeNumber(m?["version"]).map { .conflict($0) } ?? .unreadable
         case 413: return code == "full" ? .full(words) : .big(words)
         case 429: return .wait(words)
         default: return .refused(words)

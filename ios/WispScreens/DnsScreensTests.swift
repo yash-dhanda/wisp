@@ -6,10 +6,12 @@ import XCTest
 @MainActor
 final class DnsScreensTests: XCTestCase {
     private var app: XCUIApplication!
+    private var accounts: AccountServer!
 
     override func setUp() async throws {
         continueAfterFailure = true
         XCUIDevice.shared.orientation = .portrait
+        accounts = try AccountServer()
     }
 
     private func picture(_ name: String) {
@@ -29,7 +31,9 @@ final class DnsScreensTests: XCTestCase {
     private func openSettings(textSize: String? = nil) {
         app = XCUIApplication()
         if let textSize { app.launchArguments = ["-UIPreferredContentSizeCategoryName", textSize] }
+        app.ownAccount(accounts.url)
         app.launch()
+        app.signUp()
         let find = app.textFields["Find or create profile"]
         if find.waitForExistence(timeout: 5) { find.tap(); find.typeText("dns\n") }
         let menu = app.buttons["Menu"]
@@ -39,6 +43,8 @@ final class DnsScreensTests: XCTestCase {
         // in large text the menu scrolls, and its last items are at the top
         for _ in 0..<4 where !settings.waitForExistence(timeout: 2) { app.collectionViews.firstMatch.swipeDown() }
         settings.tap()
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
+        reach(row("DNS")) // under the account
         XCTAssertTrue(row("DNS").waitForExistence(timeout: 5))
     }
 
