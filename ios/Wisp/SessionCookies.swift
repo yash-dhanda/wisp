@@ -4,13 +4,17 @@ import WebKit
 
 /// Cookies with no end date live only as long as their data store, and wisp lets a store go when its profile sleeps.
 /// So wisp keeps a copy of them, sealed, in the profile's folder, and puts it back into the next store before that is
-/// used. The others WebKit keeps itself.
+/// used. The others WebKit writes to disk itself, but only if the store is not let go too soon (`linger`).
 ///
 /// The copy is what the store holds, written again whenever that changes, so a cookie that is removed or replaced goes
 /// from it too. Nothing is written from a store before the copy is back in it: until then the copy is all there is.
 @MainActor
 final class SessionCookies {
     static let service = "app.wisp.cookies"
+    /// WebKit writes a cookie that has an end date to disk a moment after the page that had it closes, and drops what it
+    /// has not written when the store goes. So a store is held this long after its page closes or its cookies change.
+    /// A tenth of a second was enough in the Simulator. A profile whose proxy changes waits this long to open again.
+    private static let linger = Duration.seconds(1)
 
     /// A store that wisp has in hand, and what is known of its copy.
     private final class Watched: NSObject, WKHTTPCookieStoreObserver {
@@ -63,6 +67,10 @@ final class SessionCookies {
     /// Write down what `store` holds now. The caller's hold on it keeps it until this is done.
     func keep(_ store: WKWebsiteDataStore) async {
         guard let id = store.identifier, let w = watched[id], w.store === store else { return }
+        Task {
+            try? await Task.sleep(for: Self.linger)
+            withExtendedLifetime(store) {}
+        }
         await w.coming?.value
         w.asked += 1
         let turn = w.asked

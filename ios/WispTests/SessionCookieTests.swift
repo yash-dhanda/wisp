@@ -38,6 +38,11 @@ private final class SignInSite: @unchecked Sendable {
     func stop() { server.stop() }
 }
 
+private struct WeakStore {
+    weak var store: WKWebsiteDataStore?
+    init(_ store: WKWebsiteDataStore?) { self.store = store }
+}
+
 /// Cookies with no end date last only as long as their data store does, and a sleeping profile has none. Real WebKit.
 @MainActor
 final class SessionCookieTests: XCTestCase {
@@ -114,6 +119,26 @@ final class SessionCookieTests: XCTestCase {
     private func restart() { hub = Hub(profiles: Profiles(root: root), hostsText: "") }
 
     // MARK: staying signed in
+
+    /// WebKit writes a cookie with an end date to disk a moment after the page that had it closes, and drops what it has
+    /// not written when the data store goes. So a store that had a page is not let go at once.
+    func testACookieWithAnEndDateOutlivesASleepRightAfterItIsSet() async throws {
+        var lost: [String] = []
+        for round in 0..<3 {
+            let names = ["a\(round)", "b\(round)", "c\(round)"]
+            for name in names { try await visit(name, "/keep/\(name)") }
+            let stores = names.map { name in WeakStore(hub.live[name]?.view.configuration.websiteDataStore) }
+            try await Task.sleep(for: .milliseconds(500)) // nobody closes a page the instant it is in
+            hub.closeAll()
+            try await wait("the stores to be let go") { stores.allSatisfy { $0.store == nil } }
+            for name in names {
+                let cookies = try await hub.cookieStore(for: name).httpCookieStore.allCookies()
+                if !cookies.contains(where: { $0.value == name }) { lost.append(name) }
+            }
+        }
+        XCTAssertEqual(lost, [])
+    }
+
 
     func testASleepingProfileStaysSignedIn() async throws {
         try await visit("a", "/in/mine")
