@@ -168,6 +168,69 @@ class AccountTest {
         }
     }
 
+    private fun asked(what: String, call: ((String?) -> Unit) -> Unit): String? {
+        var done: Result<String?>? = null
+        main { call { done = Result.success(it) } }
+        waitFor(what) { done != null }
+        return done!!.getOrNull()
+    }
+
+    private fun loggedIn(how: () -> Unit) {
+        main { how() }
+        waitFor("the login") { hub.account.state.busy == null && (hub.account.state.active || hub.account.state.error != null) }
+    }
+
+    private fun loggedOut() {
+        main { hub.account.logOut() }
+        waitFor("the log out") { !hub.account.state.active && hub.account.state.busy == null }
+        assertTrue(hub.profiles.names().isEmpty())
+    }
+
+    @Test fun theRecoveryCodeAndANewPasswordLetTheUserBackIn() {
+        assumeTrue("no local account server", runCatching { Http.send(Route.Direct, "GET", "$server/state").use { it.status } }.isSuccess)
+        assumeTrue("this device's WebView cannot keep profiles apart", Engine.supported() && ProfileData.canReadCookies())
+        assertTrue("wisp already has profiles here", hub.profiles.names().isEmpty())
+        val user = "r" + SystemClock.elapsedRealtimeNanos().toString(36).takeLast(12)
+        val second = "second password 22"
+        val third = "third password 333"
+        main { hub.account.required = false; hub.account.api = server; hub.profiles.create("work") }
+        signIn("work", "kept")
+        main { hub.account.signUp(user, password) }
+        waitFor("the recovery code") { hub.account.state.recovery != null }
+        val code = hub.account.state.recovery!!
+        main { hub.account.recoverySaved() }
+        waitFor("the first sync") { hub.account.state.synced > 0 }
+
+        // A new password, refused without the old one.
+        assertTrue(asked("a refusal") { done -> hub.account.changePassword("not the password", second, done) } != null)
+        assertNull(asked("the new password") { done -> hub.account.changePassword(password, second, done) })
+        loggedOut()
+        loggedIn { hub.account.logIn(user, password) }
+        assertTrue("the old password is over", !hub.account.state.active)
+        loggedIn { hub.account.logIn(user, second) }
+        assertNull(hub.account.state.error)
+        assertEquals(listOf("work"), hub.profiles.names())
+        loggedOut()
+
+        // Forgotten: the code, typed any way, sets another one and opens the same profiles.
+        loggedIn { hub.account.recover(user, "0000-0000-0000-0000-0000-0000-0000-0000", third) }
+        assertTrue("a wrong code opens nothing", !hub.account.state.active)
+        loggedIn { hub.account.recover(user, code.lowercase().replace("-", " "), third) }
+        assertNull(hub.account.state.error)
+        assertEquals(listOf("work"), hub.profiles.names())
+        main { hub.account.place("work") {} }
+        waitFor("its logins") { !hub.account.pending("work") }
+        assertEquals("sid=kept", main { cookieManager("work").getCookie("$site/") })
+        loggedOut()
+        loggedIn { hub.account.logIn(user, second) }
+        assertTrue("the password from before the code is over", !hub.account.state.active)
+        loggedIn { hub.account.logIn(user, third) }
+        assertNull(hub.account.state.error)
+
+        assertNull(asked("the account to go") { done -> hub.account.deleteAccount(third, done) })
+        main { hub.delete("work") }
+    }
+
     @Test fun profilesFollowTheAccountBetweenTwoDevices() {
         assumeTrue("no local account server", runCatching { Http.send(Route.Direct, "GET", "$server/state").use { it.status } }.isSuccess)
         assumeTrue("this device's WebView cannot keep profiles apart", Engine.supported() && ProfileData.canReadCookies())
