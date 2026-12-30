@@ -159,7 +159,8 @@ If Xcode says the bundle id `app.wisp.ios` is taken, change `PRODUCT_BUNDLE_IDEN
 `ios/project.yml`. Running `xcodegen generate` again resets the signing team you picked in Xcode;
 set `DEVELOPMENT_TEAM` in the settings of `ios/project.yml` to keep it.
 
-The iPhone code has not been compiled yet, so the first build may need small fixes.
+Last built on 2026-12-30 with Xcode 27.3 for the iOS 27.3 Simulator, with no code changes needed. It has not
+been run on a real iPhone yet.
 
 Limits iOS sets: pages in the background run only while one plays audio; everything else pauses
 until you come back. Hidden pages are slowed down by WebKit. When iOS needs memory it closes pages;
