@@ -385,6 +385,38 @@ class AppTest {
         assertEquals("giver keeps its login", true, js("giver", "document.cookie").contains("tmp=2"))
     }
 
+    @Test fun b_severalProfilesAreSharedAndTakenInOneByOne() {
+        fresh("alpha"); fresh("beta")
+        stage.tooMany.set(1) // the server has had enough once: the app waits and tries again
+        main { hub.sharing.startMany(listOf("alpha", "beta")) }
+        waitFor("the warning") { shows("these 2 profiles: alpha, beta") }
+        assertTrue("no link before the yes", stage.shares.isEmpty())
+        shot("17-share-several")
+        tap("I trust the person who gets these links"); tap("Make links")
+        waitFor("both links", 90) { state.shareMany?.let { it.busy == null && it.rows.size == 2 } == true }
+        val rows = state.shareMany!!.rows
+        assertEquals(listOf("alpha", "beta"), rows.map { it.name })
+        assertEquals(listOf<String?>(null, null), rows.map { it.error })
+        assertEquals(2, stage.shares.size)
+        shot("18-links")
+        val all = state.shareMany!!.allLinks()
+        assertEquals(2, all.lines().size)
+        tap("Done")
+
+        main { assertTrue(hub.sharing.offer(all)) }
+        waitFor("the first question") { shows("Open a shared profile? (1 of 2)") }
+        assertEquals("nothing is fetched before the yes", 2, stage.shares.size)
+        tap("Not now")
+        waitFor("the second question") { shows("Open a shared profile? (2 of 2)") }
+        tap("Open")
+        waitFor("what is in it") { state.shareIn?.got != null || state.shareIn?.error != null }
+        assertNull(state.shareIn?.error)
+        assertEquals("beta", state.shareIn?.got?.name)
+        assertEquals("the skipped link was not used up", 1, stage.shares.size)
+        tap("Add profile")
+        waitFor("it to be added", 40) { state.shareIn == null }
+    }
+
     @Test fun c_cookiesAreImportedAwakeAndAsleep() {
         fresh("cook")
         waitFor("cook's page") { stage.saw("/page-cook").isNotEmpty() }

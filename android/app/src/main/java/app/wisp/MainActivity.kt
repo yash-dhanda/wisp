@@ -58,6 +58,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.webkit.ProfileStore
 import app.wisp.ui.BrowserScreen
 import app.wisp.ui.ShareDialog
+import app.wisp.ui.ShareManyDialog
 import app.wisp.ui.SharedDialog
 import app.wisp.ui.SwitcherScreen
 import app.wisp.ui.WispTheme
@@ -138,6 +139,7 @@ class MainActivity : ComponentActivity(), HubHost {
                         )
                     }
                     s.shareOut?.let { ShareDialog(hub, it, onCopy = ::copySecret, onSend = ::share) }
+                    s.shareMany?.let { ShareManyDialog(hub, it, onCopy = ::copySecret) }
                     s.shareIn?.let { SharedDialog(hub, it) }
                     fullscreen?.let { (v, _) -> AndroidView({ v }, Modifier.fillMaxSize().background(Color.Black)) }
                 }

@@ -33,6 +33,7 @@ data class SharedProfile(
         val FILES = listOf("last_url", "zoom", "ua", "lang", "tz", "tz_auto", "rtc", "geo", Profiles.PINNED, Profiles.LITE)
         const val LINK = "https://browser.yashnas.xyz/p/#"
         const val MAX_BYTES = 6 * 1024 * 1024
+        const val LINKS_MAX = 50 // share links taken from one paste
         private const val MAGIC = "WSP1"
         private val LINK_RX = Regex("https://browser\\.yashnas\\.xyz/p/?#([A-Za-z0-9_-]{22})\\.([A-Za-z0-9_-]{43})(?![A-Za-z0-9_-])")
         private val ORIGIN = Regex("https?://[a-z0-9._-]{1,253}(:[0-9]{1,5})?")
@@ -41,11 +42,13 @@ data class SharedProfile(
         fun link(id: String, key: ByteArray) = LINK + id + "." + Base64.getUrlEncoder().withoutPadding().encodeToString(key)
 
         /** The id and key of the first share link in `text`, or null. */
-        fun parseLink(text: String): Pair<String, ByteArray>? {
-            val m = LINK_RX.find(text) ?: return null
-            val key = runCatching { Base64.getUrlDecoder().decode(m.groupValues[2]) }.getOrNull()?.takeIf { it.size == 32 } ?: return null
-            return m.groupValues[1] to key
-        }
+        fun parseLink(text: String): Pair<String, ByteArray>? = parseLinks(text).firstOrNull()
+
+        /** Every share link in `text`, in order, each once. */
+        fun parseLinks(text: String): List<Pair<String, ByteArray>> = LINK_RX.findAll(text).mapNotNull { m ->
+            val key = runCatching { Base64.getUrlDecoder().decode(m.groupValues[2]) }.getOrNull()?.takeIf { it.size == 32 }
+            key?.let { m.groupValues[1] to it }
+        }.distinctBy { it.first }.take(LINKS_MAX).toList()
 
         fun seal(p: SharedProfile, key: ByteArray): ByteArray {
             val iv = ByteArray(12).also { SecureRandom().nextBytes(it) }

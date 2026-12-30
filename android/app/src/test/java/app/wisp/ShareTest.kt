@@ -45,6 +45,15 @@ class ShareTest {
         for (bad in listOf("", link.dropLast(1), link + "A", link.replace("yashnas", "evil"), link.replace("https", "http"))) assertNull(bad, SharedProfile.parseLink(bad))
     }
 
+    @Test fun aPasteCanHoldSeveralLinks() {
+        val key = SharedProfile.newKey()
+        fun link(c: Char) = SharedProfile.link(c.toString().repeat(22), key)
+        val pasted = "work: ${link('A')}\nhome: ${link('B')} again: ${link('A')}\n${link('C').dropLast(1)}"
+        assertEquals(listOf("A".repeat(22), "B".repeat(22)), SharedProfile.parseLinks(pasted).map { it.first })
+        assertEquals("A".repeat(22), SharedProfile.parseLink(pasted)!!.first)
+        assertEquals(emptyList<String>(), SharedProfile.parseLinks("no links here").map { it.first })
+    }
+
     @Test fun aHostileBundleIsTrimmedToWhatFits() {
         val got = SharedProfile.fromJson(
             """{"wisp":"1","name":"../../x","fp_seed":"zz","seed":"12","ua":"windows","evil":"1","flags":"lock pinned ../a","proxy":["socks5","a b","1","",""],

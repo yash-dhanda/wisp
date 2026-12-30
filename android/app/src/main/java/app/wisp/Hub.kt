@@ -137,6 +137,7 @@ data class HubState(
     /** The Share sheet, and a shared profile that someone sent. */
     val shareOut: ShareOut? = null,
     val shareIn: ShareIn? = null,
+    val shareMany: ShareMany? = null,
 )
 
 /**
@@ -1359,6 +1360,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
             updateChecks = updatesOn(),
             shareOut = sharing.out,
             shareIn = sharing.incoming,
+            shareMany = sharing.many,
             zoom = active?.let { lookOf(it).zoom } ?: 100,
             proxies = proxies.mapNotNull { (n, sp) -> proxyLabel(sp)?.let { n to it } }.toMap() + locked.filter { !proxies.containsKey(it) }.associateWith { "settings lost" },
         )

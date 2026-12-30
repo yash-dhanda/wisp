@@ -63,6 +63,8 @@ new Image().src='/tried?'+encodeURIComponent(said);
     val tunnels: MutableList<String> = Collections.synchronizedList(ArrayList())
     val strangers: MutableList<String> = Collections.synchronizedList(ArrayList())
     val shares = ConcurrentHashMap<String, ByteArray>()
+    /** This many requests for a new link are turned away first, as the real server does after 5 a minute. */
+    val tooMany = AtomicInteger()
     /** The app update on offer: what releases.json says of it, and the file. */
     var update: Pair<String, ByteArray>? = null
     private val tokens = ConcurrentHashMap<String, String>()
@@ -139,6 +141,8 @@ new Image().src='/tried?'+encodeURIComponent(said);
             )
             path == "/releases.json" -> json("200 OK", update?.first ?: "{}")
             path == "/downloads/wisp-android.apk" -> reply(out, "200 OK", "application/vnd.android.package-archive", update?.second ?: ByteArray(0))
+            path == "/api/share" && method == "POST" && tooMany.getAndUpdate { maxOf(it - 1, 0) } > 0 ->
+                json("429 Too Many Requests", "{\"error\":\"Too many links at once. Wait a minute.\"}")
             path == "/api/share" && method == "POST" -> {
                 fun id(n: Int) = Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(n).also { SecureRandom().nextBytes(it) })
                 val (key, token) = id(16) to id(16)
