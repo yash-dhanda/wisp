@@ -388,13 +388,34 @@ fn sites(place: Option<&str>, cookies: &[Cookie], data: &str) -> Vec<String> {
     all
 }
 
-/// All cookies of the view's profile.
+/// Add the sites that WebKit says saved something to those that are guessed (`sites`).
+#[cfg(any(target_os = "macos", test))]
+fn add_found(todo: &mut VecDeque<(String, Vec<(String, String)>)>, found: Vec<String>) {
+    // In front of the guesses: what does not fit the list is not asked, and an account would not have it.
+    let mut first: VecDeque<(String, Vec<(String, String)>)> = VecDeque::new();
+    for origin in found.into_iter().filter(|o| share::valid_origin(o)) {
+        if !first.iter().any(|(o, _)| *o == origin) {
+            first.push_back((origin, Vec::new()));
+        }
+    }
+    todo.retain(|(o, _)| !first.iter().any(|(f, _)| f == o));
+    first.append(todo);
+    first.truncate(SITES_MAX);
+    *todo = first;
+}
+
+/// The cookies of the view's profile, as many as a shared profile holds.
 pub fn cookies(view: &WebView) -> Res<Vec<Cookie>> {
+    Ok(all_cookies(view)?.into_iter().take(share::COOKIES_MAX).collect())
+}
+
+/// Every one of them.
+fn all_cookies(view: &WebView) -> Res<Vec<Cookie>> {
     #[cfg(windows)]
     let all = crate::win::cookies(view, COOKIES_LIMIT)?;
     #[cfg(not(windows))]
     let all: Vec<Cookie> = view.cookies()?.iter().filter_map(Cookie::from_view).collect();
-    Ok(all.into_iter().take(share::COOKIES_MAX).collect())
+    Ok(all)
 }
 
 /// Put `list` into the view's profile. How many the browser really kept.
@@ -544,11 +565,7 @@ impl App {
     #[cfg(target_os = "macos")]
     pub fn sites_found(&mut self, id: u64, found: Vec<String>) -> Res {
         let Some(job) = self.sharing.job.as_mut().filter(|j| j.id == id && j.asking) else { return Ok(()) };
-        for origin in found {
-            if share::valid_origin(&origin) && job.round.todo.len() < SITES_MAX && !job.round.todo.iter().any(|(o, _)| *o == origin) {
-                job.round.todo.push_back((origin, Vec::new()));
-            }
-        }
+        add_found(&mut job.round.todo, found);
         self.share_step()
     }
 
@@ -686,7 +703,8 @@ impl App {
     pub fn read_logins(&mut self, name: &str, reply: Sender<Read>) -> Res {
         let id = self.sharing.quiet_id();
         let porter = self.porter(name, id, self.net.contains_key(name))?;
-        let cookies = cookies(&porter.view)?;
+        // All of them: a profile with too many is named (`sync`), never cut short and called saved.
+        let cookies = all_cookies(&porter.view)?;
         let todo = self.share_sites(name, &cookies);
         self.begin(id, name, porter, todo, false, Then::Read { cookies, reply })
     }
@@ -1187,6 +1205,16 @@ mod tests {
         assert_eq!(names(&sharing, "both").unwrap(), ["session"]);
         assert_eq!(names(&sharing, "dated"), None);
         assert_eq!(names(&sharing, "moving").unwrap(), ["dated"], "they have no other place yet");
+    }
+
+    #[test]
+    fn sites_that_saved_something_come_before_those_that_are_only_guessed() {
+        // A well used profile: cookies of so many sites that the guesses alone fill the list.
+        let mut todo: VecDeque<_> = (0..SITES_MAX).map(|n| (format!("https://guess{n}.example"), Vec::new())).collect();
+        add_found(&mut todo, vec!["https://saved.example".into(), "https://guess7.example".into()]);
+        assert_eq!(todo.len(), SITES_MAX);
+        assert_eq!(todo.iter().take(2).map(|s| s.0.as_str()).collect::<Vec<_>>(), ["https://saved.example", "https://guess7.example"]);
+        assert_eq!(todo.iter().filter(|s| s.0 == "https://guess7.example").count(), 1);
     }
 
     /// A round of these sites, and what was said to each question so far.

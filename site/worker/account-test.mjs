@@ -135,6 +135,29 @@ const checks = {
     assert.equal((await four.device.do("POST", "/release"))[0], 200, "changed its mind");
     assert.equal(await two.device.state(), "active");
   },
+  async "a device that was taken over in the middle of handing over is still told so"() {
+    const a = await made();
+    const two = await login(a);
+    assert.equal(await a.one.state(), "handover");
+    assert.equal((await two.device.do("POST", "/now"))[1].state, "active"); // the other one stops waiting
+    assert.equal((await a.one.do("POST", "/release"))[0], 200, "it had not heard, and says it is done");
+    assert.equal(await a.one.state(), "replaced", "a 401 would leave it with its profiles, in use on both");
+  },
+  async "two devices that log in at the same moment: one is next, the other is told"() {
+    const a = await made();
+    const both = await Promise.all([login(a, "PC"), login(a, "iPhone")]);
+    assert.deepEqual((await Promise.all(both.map((d) => d.device.state()))).sort(), ["replaced", "waiting"]);
+    assert.equal(await a.one.state(), "handover");
+    await a.one.do("POST", "/release");
+    assert.deepEqual((await Promise.all(both.map((d) => d.device.state()))).sort(), ["active", "replaced"]);
+    assert.equal(await a.one.state(), "replaced");
+  },
+  async "two devices that log in at the same moment with none active: only one gets in at once"() {
+    const a = await made();
+    await a.one.do("POST", "/release");
+    const both = await Promise.all([login(a, "PC"), login(a, "iPhone")]);
+    assert.deepEqual(both.map((d) => d.state).sort(), ["active", "waiting"]);
+  },
   async "a device that stopped answering is not waited for longer than 40 seconds"() {
     const a = await made();
     const two = await login(a);
