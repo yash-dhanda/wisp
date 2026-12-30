@@ -48,6 +48,8 @@ need the server.
 - `account_id` and version belong to one `data` key, not to a username: an account can be deleted and its name taken again. When a login or
   a new account brings another `data` key, every profile here is new to it: a new id, version 0. So is a profile whose id is missing from
   `GET /records`, which lists deleted ones too.
+- A list of records counts only with status 200 and a `records` list whose every entry has a valid id and version. Anything else ends the
+  sync with nothing changed: an unreadable answer must not look like an empty account.
 - Logins that wait sealed for a profile's first opening can only be read with the old `data` key. Before that key goes (another account,
   delete account), open them and put them in place, or seal them again so that they stay readable. Never drop a waiting record that
   cannot be opened without saying so.
