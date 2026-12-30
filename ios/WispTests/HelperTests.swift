@@ -37,7 +37,7 @@ final class HelperTests: XCTestCase {
         helper = Helper(
             route: { [route] in $0 == known ? route.value : .refuse },
             count: { [counted] _, host, n in counted.change { $0[host, default: 0] += n } },
-            failed: { [told] _, host, why in told.change { $0.append("\(host): \(why)") } })
+            failed: { [told] _, host, why, _ in told.change { $0.append("\(host): \(why)") } })
         try helper.start()
     }
 
@@ -93,7 +93,7 @@ final class HelperTests: XCTestCase {
     }
 
     func testEachRunHasATokenOfItsOwn() {
-        let other = Helper(route: { _ in .refuse }, count: { _, _, _ in }, failed: { _, _, _ in })
+        let other = Helper(route: { _ in .refuse }, count: { _, _, _ in }, failed: { _, _, _, _ in })
         XCTAssertEqual(helper.token.count, 64)
         XCTAssertNotEqual(helper.token, other.token)
     }
@@ -181,7 +181,7 @@ final class HelperTests: XCTestCase {
         let known = id
         let silent = try LocalServer { w in _ = try await w.all() }
         helper = Helper(route: { _ in .via(ProxySpec(kind: .socks5, host: "127.0.0.1", port: silent.port)) }, count: { _, _, _ in },
-                        failed: { [told] who, host, why in told.change { $0.append("\(who == known) \(host): \(why)") } }, patience: 1)
+                        failed: { [told] who, host, why, _ in told.change { $0.append("\(who == known) \(host): \(why)") } }, patience: 1)
         try helper.start()
         let (_, status) = try await ask("name.wisp-test", 80)
         XCTAssertEqual(status, 502)
@@ -263,7 +263,7 @@ final class HelperTests: XCTestCase {
     func testCutEndsWhatAProfileHasOpenAndNothingElse() async throws {
         let site = try echo(), other = UUID(), known = id
         helper.stop()
-        helper = Helper(route: { $0 == known || $0 == other ? .straight(nil) : .refuse }, count: { _, _, _ in }, failed: { _, _, _ in })
+        helper = Helper(route: { $0 == known || $0 == other ? .straight(nil) : .refuse }, count: { _, _, _ in }, failed: { _, _, _, _ in })
         try helper.start()
         let (mine, _) = try await ask("127.0.0.1", site.port)
         let (theirs, _) = try await ask("127.0.0.1", site.port, login(other, nil))

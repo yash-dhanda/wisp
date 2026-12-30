@@ -18,7 +18,8 @@ enum Route {
 final class Helper: @unchecked Sendable {
     private let route: @Sendable (UUID) -> Route
     private let count: @Sendable (UUID, _ host: String, _ bytes: Int) -> Void
-    private let failed: @Sendable (UUID, _ host: String, _ why: String) -> Void
+    /// `dns`: the service that looks names up failed, not the site or the proxy.
+    private let failed: @Sendable (UUID, _ host: String, _ why: String, _ dns: Bool) -> Void
     /// Seconds to connect in.
     private let patience: Double
 
@@ -39,7 +40,7 @@ final class Helper: @unchecked Sendable {
     var isUp: Bool { lock.withLock { up } }
 
     init(route: @escaping @Sendable (UUID) -> Route, count: @escaping @Sendable (UUID, String, Int) -> Void,
-         failed: @escaping @Sendable (UUID, String, String) -> Void, patience: Double = 15) {
+         failed: @escaping @Sendable (UUID, String, String, Bool) -> Void, patience: Double = 15) {
         self.route = route
         self.count = count
         self.failed = failed
@@ -186,7 +187,7 @@ final class Helper: @unchecked Sendable {
         do { (upstream, early) = try await dial(way, to.host, to.port, relay) } catch {
             if relay.isOver { return }
             let why = reason(error, way)
-            failed(id, to.host, why)
+            failed(id, to.host, why, error is DnsFailure)
             return try await answer(client, "502 Bad Gateway", "wisp: \(why)")
         }
         try await client.put(Data("HTTP/1.1 200 Connection Established\r\n\r\n".utf8))

@@ -149,6 +149,27 @@ final class ScreensTests: XCTestCase {
         app.navigationBars.buttons["Import"].firstMatch.tap()
         XCTAssertTrue(app.staticTexts["Added 1 cookie to work."].waitForExistence(timeout: 8), "the cookie was not added")
 
+        menu.tap()
+        app.buttons["Data Used…"].tap()
+        let count = app.switches["countData"].firstMatch
+        check(count, "data: the switch, while counting is off")
+        picture("7c-data-off")
+        count.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
+        XCTAssertTrue(count.waitForNonExistence(timeout: 5), "data: counting did not start")
+        check(app.navigationBars.buttons["Done"], "data: Done")
+        picture("7d-data")
+        app.navigationBars.buttons["Done"].firstMatch.tap()
+        XCTAssertTrue(address.waitForExistence(timeout: 8), "the page did not open again")
+        menu.tap()
+        check(button(containing: "Data Used: "), "menu: the amount")
+        app.buttons["Settings…"].tap()
+        for _ in 0..<4 where !(count.exists && count.isHittable) { app.swipeUp() }
+        check(count, "settings: Count data")
+        picture("7e-settings")
+        count.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap() // off again for the next run
+        app.navigationBars.buttons["Done"].firstMatch.tap()
+        _ = address.waitForExistence(timeout: 8)
+
         showSwitcher()
         sleep(1)
         check(find, "profiles: the search box")

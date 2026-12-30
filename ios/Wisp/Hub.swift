@@ -27,6 +27,10 @@ struct HubState {
     var bookmarks: [Page] = []
     /// The pages the profile on screen visited, newest first.
     var history: [Page] = []
+    /// Bytes moved in this run, by profile, and in every run by all of them. Counted only while `counting` is on.
+    var dataSession: [String: Int] = [:]
+    var dataAll = 0
+    var counting = false
 }
 
 /// Every awake profile's page. Each is a WKWebView with a WKWebsiteDataStore of its own (iOS 17), so
@@ -44,6 +48,7 @@ final class Hub: NSObject, ObservableObject {
 
     let profiles: Profiles
     let proxies: ProxyStore
+    let data: DataUse
     /// Who looks names up for profiles without a proxy; nil: the phone itself.
     var lookup: NameLookup? { didSet { reroute() } }
     /// Asks the user about share links: the text they came in, and the profile it was in. False when there are none.
@@ -55,9 +60,9 @@ final class Hub: NSObject, ObservableObject {
     private struct Running { let download: WKDownload; var profile: String?; var file = "a file" }
     private var downloads: [ObjectIdentifier: Running] = [:]
     /// What each data store's network session was made with. A session keeps connections open and reuses them even
-    /// after its proxy changes, so one made with another proxy has to be gone before the profile loads again.
-    private struct Session { weak var store: WKWebsiteDataStore?; let proxy: ProxySpec }
-    private var sessions: [UUID: Session] = [:]
+    /// after its proxy changes, so one made with another way out has to be gone before the profile loads again.
+    struct Session { weak var store: WKWebsiteDataStore?; var way: Way }
+    var sessions: [UUID: Session] = [:]
     /// Cookies waiting for a profile's page to be made, so that they are there for its first request.
     private var waiting: [String: [WebCookie]] = [:]
     private var proxied: [String: String] = [:]
@@ -82,6 +87,7 @@ final class Hub: NSObject, ObservableObject {
     init(profiles: Profiles, hostsText: String) {
         self.profiles = profiles
         proxies = ProxyStore(profiles: profiles)
+        data = DataUse(profiles, proxies)
         bookmarks = profiles.bookmarks()
         let all = profiles.names()
         pinned = Set(all.filter { profiles.flag($0, Profiles.pinned) })
@@ -94,6 +100,7 @@ final class Hub: NSObject, ObservableObject {
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.memoryWarning() }
         }
+        startData()
         publish()
     }
 
@@ -157,9 +164,10 @@ final class Hub: NSObject, ObservableObject {
     private func wake(_ name: String) throws {
         if live[name] != nil { return }
         try profiles.create(name)
-        let proxy = try proxies.load(name) // throws for a proxied profile whose settings are lost: nothing loads
+        let way = try way(of: name) // throws for a proxied profile whose settings are lost: nothing loads
+        let proxy = way.proxy
         let id = try profiles.storeID(name)
-        if let s = sessions[id], s.store != nil, s.proxy != proxy {
+        if let s = sessions[id], s.store != nil, s.way != way {
             throw ProxyProblem("its old connections are still closing. Try again in a moment.")
         }
         let config = WKWebViewConfiguration()
@@ -171,9 +179,9 @@ final class Hub: NSObject, ObservableObject {
             config.preferences.isFraudulentWebsiteWarningEnabled = false
         }
         let store = WKWebsiteDataStore(forIdentifier: id)
-        store.proxyConfigurations = proxyConfiguration(proxy).map { [$0] } ?? []
+        store.proxyConfigurations = configurations(way, name, id)
         config.websiteDataStore = store
-        sessions[id] = Session(store: store, proxy: proxy)
+        sessions[id] = Session(store: store, way: way)
         config.allowsInlineMediaPlayback = true
         config.preferences.isElementFullscreenEnabled = true
         config.mediaTypesRequiringUserActionForPlayback = .all
@@ -238,6 +246,7 @@ final class Hub: NSObject, ObservableObject {
         l.view.removeFromSuperview()
         owner.removeValue(forKey: ObjectIdentifier(l.view))
         if active == name { active = nil }
+        saveData()
         saveAwake()
     }
 
@@ -259,6 +268,7 @@ final class Hub: NSObject, ObservableObject {
         if leaving?.profile == name { leaving = nil }
         waiting.removeValue(forKey: name)
         proxies.forget(name)
+        forgetData(name)
         profiles.delete(name)
         if let id { removeStore(id, tries: 3) }
         publish()
@@ -299,6 +309,7 @@ final class Hub: NSObject, ObservableObject {
         if previous == old { previous = new }
         for (k, r) in downloads where r.profile == old { downloads[k]?.profile = new }
         proxied.removeValue(forKey: old)
+        renameData(old, new)
         relabel(new)
         if wasActive { open(new) } else if wasAwake { try? wake(new); publish() } else { publish() }
         return true
@@ -377,7 +388,7 @@ final class Hub: NSObject, ObservableObject {
         let id = try profiles.storeID(name)
         if let store = sessions[id]?.store { return store }
         let store = WKWebsiteDataStore(forIdentifier: id)
-        if let proxy = (try? proxies.load(name)).flatMap(proxyConfiguration) { store.proxyConfigurations = [proxy] }
+        store.proxyConfigurations = configurationsNow(name, id)
         return store
     }
 
@@ -452,16 +463,22 @@ final class Hub: NSObject, ObservableObject {
             return error.localizedDescription
         }
         relabel(name)
-        stopDownloads(name)
-        if let l = live[name] {
-            // The store gets the new proxy before the old page closes, so its parting requests use it too.
-            l.view.configuration.websiteDataStore.proxyConfigurations = proxyConfiguration(spec).map { [$0] } ?? []
-            let wasActive = active == name
-            sleep(name, snapshot: false)
-            reopen(name, show: wasActive, tries: 100)
-        }
+        rewire(name)
         publish()
         return nil
+    }
+
+    /// A profile's way out has changed: end what still goes the old way and, if it is awake, open its page again.
+    private func rewire(_ name: String) {
+        stopDownloads(name)
+        guard let id = profiles.existingStoreID(name) else { return }
+        // The store gets the new way before the old page closes, so its parting requests use it too.
+        live[name]?.view.configuration.websiteDataStore.proxyConfigurations = configurationsNow(name, id)
+        data.helper?.cut(id)
+        guard live[name] != nil else { return }
+        let wasActive = active == name
+        sleep(name, snapshot: false)
+        reopen(name, show: wasActive, tries: 100)
     }
 
     /// `spec` with the saved password filled in, when it was left empty for the same user name.
@@ -501,8 +518,19 @@ final class Hub: NSObject, ObservableObject {
         if wasActive, active == nil { open(name) } else { try? wake(name); publish() }
     }
 
-    /// How pages reach the network has changed for every profile.
-    func reroute() {}
+    /// Someone else looks names up now: profiles without a proxy start over.
+    func reroute() {
+        data.callers.lookup = lookup
+        for name in live.keys where !proxies.isProxied(name) { rewire(name) }
+    }
+
+    /// Awake profiles whose way out is another one now start over.
+    func rerouteChanged() {
+        for name in live.keys {
+            guard let id = profiles.existingStoreID(name) else { continue }
+            if (try? way(of: name)) != sessions[id]?.way { rewire(name) }
+        }
+    }
 
     private func relabel(_ name: String) {
         proxied[name] = proxies.isProxied(name) ? ((try? proxies.load(name))?.label ?? "proxy lost") : nil
@@ -697,7 +725,10 @@ final class Hub: NSObject, ObservableObject {
             proxied: proxied,
             leaving: leaving,
             bookmarks: bookmarks,
-            history: active.flatMap { live[$0]?.history } ?? []
+            history: active.flatMap { live[$0]?.history } ?? [],
+            dataSession: data.traffic.all(),
+            dataAll: dataAll,
+            counting: data.counting
         )
     }
 }
@@ -754,10 +785,15 @@ extension Hub: WKNavigationDelegate {
 
     /// A proxied profile's page failed to load: say so. There is no other way out for it to try.
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        guard let name = owner[ObjectIdentifier(webView)], proxies.isProxied(name) else { return }
+        guard let name = owner[ObjectIdentifier(webView)] else { return }
         let e = error as NSError
         if e.code == NSURLErrorCancelled || e.domain == "WebKitErrorDomain" { return } // stopped, or became a download
-        message = "\(name): the page did not load through its proxy. wisp does not use the normal connection instead. Check the proxy, or the address (error \(e.code))."
+        let known = helperFailure(name, e)
+        if proxies.isProxied(name) {
+            message = "\(name): the page did not load through its proxy. wisp does not use the normal connection instead. \(known?.why ?? "Check the proxy, or the address (error \(e.code)).")"
+        } else if let known, known.dns {
+            message = "\(name): the page did not load. \(known.why)"
+        } else { return }
         publish()
     }
 
