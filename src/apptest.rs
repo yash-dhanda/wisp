@@ -9,7 +9,7 @@ use std::{
     fs,
     io::{Read, Write},
     net::{TcpListener, TcpStream, UdpSocket},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, atomic::{AtomicUsize, Ordering::SeqCst}},
     thread,
     time::{Duration, Instant},
 };
@@ -301,7 +301,71 @@ impl Lab {
             }
             lab.settled("giver-2")
         })?;
+        self.several()?;
         self.proxies()
+    }
+
+    /// Several profiles shared in one go, and several links taken in one by one.
+    fn several(&mut self) -> Check {
+        const PICK: &str = "shareOpen('giver'); $('x-more').click(); $('x-pick').querySelector('input[value=\"giver-2\"]').click(); $('x-trust').click(); $('x-make').click()";
+        const LINKS: &str = "[...document.querySelectorAll('#x-list input')].map(i => i.value).join(' ')";
+        self.app.sharing.pause = Some(Duration::from_millis(300));
+        let open = |lab: &Lab, link: &str| -> Option<String> {
+            let (id, key) = crate::share::parse_link(link)?;
+            let sealed = lab.site.shares.lock().unwrap().get(&id).cloned()?;
+            Some(crate::share::Shared::open(&sealed, &key).ok()?.name)
+        };
+        let mut links = Vec::new();
+        self.check("several profiles get a link each, waiting when the server says so", |lab| {
+            lab.site.limit.refuse.store(2, SeqCst);
+            lab.click(PICK)?;
+            lab.shows("X.view", "many")?;
+            lab.shows("String($('x-many-done').hidden)", "false")?;
+            links = lab.js(&format!("return {LINKS}"))?.split(' ').map(str::to_string).collect();
+            let names: Vec<_> = links.iter().filter_map(|l| open(lab, l)).collect();
+            ensure(names == ["giver", "giver-2"], &format!("the links hold {names:?}: {links:?}"))?;
+            ensure(lab.site.limit.refuse.load(SeqCst) == 0, "it did not try again")
+        })?;
+        self.check("several pasted links are offered one at a time", |lab| {
+            lab.click("shareClose()")?;
+            lab.click(&format!("$('o-add').click(); $('x-paste').value='giver: {}\\ngiver-2: {}'; $('x-paste-go').click()", links[0], links[1]))?;
+            lab.shows("X.view + ' ' + $('x-count').textContent", "ask Link 1 of 2")?;
+            lab.idle(300);
+            ensure(links.iter().all(|l| open(lab, l).is_some()), "a link was fetched before the user said so")?;
+            lab.click("$('x-ask-view').querySelector('[data-x=\"close\"]').click()")?;
+            lab.shows("X.view + ' ' + $('x-count').textContent", "ask Link 2 of 2")?;
+            lab.click("$('x-take').click()")?;
+            lab.shows("X.view", "got")?;
+            lab.click("$('x-accept').click()")?;
+            lab.shows("X.view", "done")?;
+            ensure(lab.app.names().iter().any(|n| n == "giver-2-2"), &format!("not added: {:?}", lab.app.names()))?;
+            ensure(open(lab, &links[0]).is_some(), "the skipped link was used up")?;
+            lab.click("shareClose()")?;
+            lab.say("del:giver-2-2")
+        })?;
+        self.check("cancelling takes back every link", |lab| {
+            lab.click(PICK)?;
+            lab.shows("X.view + ' ' + $('x-many-done').hidden", "many false")?;
+            let made: Vec<String> = lab.js(&format!("return {LINKS}"))?.split(' ').map(str::to_string).collect();
+            ensure(made.len() == 2 && made.iter().all(|l| open(lab, l).is_some()), &format!("no two links: {made:?}"))?;
+            lab.click("$('x-revoke-all').click()")?;
+            lab.shows("X.view", "done")?;
+            ensure(made.iter().all(|l| open(lab, l).is_none()), "a link still opens")?;
+            lab.click("shareClose()")
+        })?;
+        self.check("stopping keeps the links already made and makes no more", |lab| {
+            lab.site.limit.room.store(1, SeqCst);
+            lab.click(PICK)?;
+            lab.shows("String($('x-busy').textContent.startsWith('Waiting'))", "true")?;
+            lab.click("$('x-stop').click()")?;
+            lab.shows("X.view + ' ' + $('x-many-done').hidden", "many false")?;
+            let before = lab.site.shares.lock().unwrap().len();
+            lab.site.limit.room.store(usize::MAX, SeqCst);
+            lab.idle(1500);
+            ensure(lab.site.shares.lock().unwrap().len() == before, "a link was made after Stop")?;
+            lab.holds("document.querySelectorAll('#x-list input').length === 1 && $('x-list').textContent.includes('Not shared')")?;
+            lab.click("shareClose()")
+        })
     }
 
     /// Without a proxy: a count of zero means nothing unless this page's packets are seen.
@@ -429,6 +493,16 @@ impl Lab {
                 ensure(since.is_empty(), &format!("the site was reached: {since:?}"))
             })?;
         }
+        self.check("a link nobody saw is cancelled through the profile's proxy", |lab| {
+            let (mock, site) = (&mocks[1].1, format!("127.0.0.1:{}", lab.site.port));
+            lab.say(&format!("netset:http\thttp\t127.0.0.1\t{}\talice\ts3cret", mock.port))?;
+            lab.idle(500);
+            let through = || mock.asked().iter().filter(|a| a.contains(&site)).count();
+            let (before, shares) = (through(), lab.site.shares.lock().unwrap().len());
+            // Closed before the upload answers.
+            lab.act(|app| ["share_make:http\t0\t0\t0\t1", "share_close"].iter().try_for_each(|w| app.on_ui(w).map(drop)).map_err(|e| e.to_string()))??;
+            lab.until("the upload and its cancel to come through the proxy", |_, s| (through() >= before + 2 && s.shares.lock().unwrap().len() == shares).then_some(()))
+        })?;
         self.check("a shared profile whose proxy stayed behind opens nothing", |lab| {
             lab.click("shareOpen('http'); $('x-proxy').click(); $('x-trust').click()")?;
             lab.holds("!$('x-proxy-note').hidden")?;
@@ -518,17 +592,44 @@ struct Site {
     port: u16,
     seen: Arc<Mutex<Vec<(String, String)>>>,
     shares: Arc<Mutex<HashMap<String, Vec<u8>>>>,
+    limit: Arc<Limit>,
+}
+
+/// The server's limit on new links: how many it refuses next, and how many it takes before it refuses all.
+struct Limit {
+    refuse: AtomicUsize,
+    room: AtomicUsize,
+}
+
+impl Limit {
+    /// Uploads come one at a time, so reading and then counting down is enough.
+    fn refuses(&self) -> bool {
+        let refuse = self.refuse.load(SeqCst);
+        if refuse > 0 {
+            self.refuse.store(refuse - 1, SeqCst);
+            return true;
+        }
+        let room = self.room.load(SeqCst);
+        self.room.store(room.saturating_sub(1), SeqCst);
+        room == 0
+    }
+}
+
+impl Default for Limit {
+    fn default() -> Limit {
+        Limit { refuse: AtomicUsize::new(0), room: AtomicUsize::new(usize::MAX) }
+    }
 }
 
 impl Site {
     fn start() -> std::io::Result<Site> {
         let listener = TcpListener::bind("127.0.0.1:0")?;
-        let site = Site { port: listener.local_addr()?.port(), seen: Arc::default(), shares: Arc::default() };
-        let (seen, shares) = (site.seen.clone(), site.shares.clone());
+        let site = Site { port: listener.local_addr()?.port(), seen: Arc::default(), shares: Arc::default(), limit: Arc::default() };
+        let (seen, shares, limit) = (site.seen.clone(), site.shares.clone(), site.limit.clone());
         thread::spawn(move || {
             for stream in listener.incoming().flatten() {
-                let (seen, shares) = (seen.clone(), shares.clone());
-                thread::spawn(move || answer(stream, &seen, &shares));
+                let (seen, shares, limit) = (seen.clone(), shares.clone(), limit.clone());
+                thread::spawn(move || answer(stream, &seen, &shares, &limit));
             }
         });
         Ok(site)
@@ -544,7 +645,7 @@ impl Site {
     }
 }
 
-fn answer(mut s: TcpStream, seen: &Mutex<Vec<(String, String)>>, shares: &Mutex<HashMap<String, Vec<u8>>>) -> Option<()> {
+fn answer(mut s: TcpStream, seen: &Mutex<Vec<(String, String)>>, shares: &Mutex<HashMap<String, Vec<u8>>>, limit: &Limit) -> Option<()> {
     let mut got = Vec::new();
     let mut buf = [0u8; 16 * 1024];
     let end = loop {
@@ -575,8 +676,12 @@ fn answer(mut s: TcpStream, seen: &Mutex<Vec<(String, String)>>, shares: &Mutex<
         let id = rest.trim_start_matches('/').trim_end_matches("/take").to_string();
         let gone = br#"{"error":"This link was opened already, cancelled, or has run out, so the profile is gone."}"#.to_vec();
         match method {
+            "POST" if rest.is_empty() && (limit.refuses()) => {
+                (status, body) = ("429 Too Many Requests", br#"{"error":"Too many links at once. Wait a minute."}"#.to_vec());
+            }
             "POST" if rest.is_empty() => {
-                let id = format!("{:022}", shares.len() + 1000 + end);
+                static MADE: AtomicUsize = AtomicUsize::new(1000);
+                let id = format!("{:022}", MADE.fetch_add(1, SeqCst));
                 body = format!(r#"{{"id":"{id}","revoke":"r{id}","expires":1893456000000}}"#).into_bytes();
                 shares.insert(id, got[end..].to_vec());
                 status = "201 Created";

@@ -21,11 +21,15 @@ use std::{
     collections::{HashMap, VecDeque},
     fs,
     path::Path,
+    sync::{Arc, atomic::{AtomicU64, Ordering::SeqCst}},
     time::{Duration, Instant},
 };
 use wry::{PageLoadEvent, WebContext, WebView, WebViewBuilder};
 
 const API: &str = "https://browser.yashnas.xyz/api/share";
+/// The server takes 5 new links a minute. Sharing several profiles waits and asks again.
+const PAUSE: Duration = Duration::from_secs(15);
+const TRIES: u32 = 10;
 /// Site storage in one share, in bytes. The server takes 6 MB in all.
 const STORAGE_MAX: usize = 4_000_000;
 /// Sites looked at for storage, how long one may take, and how long all of them.
@@ -56,7 +60,10 @@ const READ_SITE: &str = "(()=>{const o=[];try{for(let i=0;i<localStorage.length;
 pub enum Answer {
     /// Sent: the id, the word that cancels it, when it ends (ms since 1970) and the link.
     Up(Result<Uploaded, String>),
-    Cancelled(Result<(), String>),
+    /// The server says it is too soon for another link; it is asked again shortly.
+    Waiting,
+    /// The links that could not be cancelled, and why.
+    Cancelled(Vec<Made>, Option<String>),
     Got(Result<Box<Shared>, String>),
 }
 
@@ -65,9 +72,19 @@ pub struct Uploaded {
     revoke: String,
     expires: u64,
     link: String,
+    /// The way it went up, so it can be taken back the same way.
+    proxy: network::Proxy,
+}
+
+/// A link that is up, and what cancels it.
+pub struct Made {
+    name: String,
+    id: String,
+    revoke: String,
 }
 
 /// What goes along when a profile is shared.
+#[derive(Clone)]
 struct Choice {
     logins: bool,
     place: bool,
@@ -182,17 +199,27 @@ pub struct Kept {
 #[derive(Default)]
 pub struct Sharing {
     /// Counts up with every start, close and cancel: an answer with an older number is stale.
-    turn: u64,
+    /// The upload thread watches it, to stop waiting for the server.
+    turn: Arc<AtomicU64>,
     job: Option<Job>,
-    /// The profile being sent, and once it is up, what cancels its link.
-    out: Option<(String, Option<(String, String)>)>,
+    /// The profile being sent, those still to be sent with `choice`, of `total` in all.
+    out: Option<String>,
+    queue: VecDeque<String>,
+    choice: Option<Choice>,
+    total: usize,
+    made: Vec<Made>,
     /// The link someone sent, waiting for the user's yes; then what was in it, waiting for another.
     link: Option<(String, [u8; 32])>,
+    /// Links that came with it, and which of how many `link` is.
+    links: VecDeque<(String, [u8; 32])>,
+    at: (usize, usize),
     got: Option<Box<Shared>>,
     /// Cookies of profiles that are asleep. Empty on other systems than Windows.
     pub session: HashMap<String, Kept>,
     /// The server to use instead of `API` (self-test only).
     pub server: Option<String>,
+    /// How long to wait when the server says it is too soon, instead of `PAUSE` (self-test only).
+    pub pause: Option<Duration>,
 }
 
 impl Sharing {
@@ -252,7 +279,8 @@ fn answer(r: http::Reply) -> Result<json::Json, String> {
     Err(body.get("error").and_then(json::Json::str).map_or_else(|| format!("The server answered {}.", r.status), str::to_string))
 }
 
-fn upload(api: &str, proxy: &network::Proxy, shared: &Shared, hours: u32) -> Result<Uploaded, String> {
+/// `wait` is called when the server says it is too soon; false from it gives up.
+fn upload(api: &str, proxy: &network::Proxy, shared: &Shared, hours: u32, mut wait: impl FnMut() -> bool) -> Result<Uploaded, String> {
     let key = share::new_key();
     let sealed = shared.seal(&key)?;
     if sealed.len() > share::MAX_BYTES {
@@ -260,12 +288,20 @@ fn upload(api: &str, proxy: &network::Proxy, shared: &Shared, hours: u32) -> Res
     }
     let hours = hours.to_string();
     let headers = [("X-Wisp-Hours", hours.as_str()), ("Content-Type", "application/octet-stream")];
-    let got = answer(http::send(proxy, &http::Request { method: "POST", url: api, headers: &headers, body: &sealed, most: 65_536 })?)?;
+    let mut tries = 0;
+    let reply = loop {
+        let reply = http::send(proxy, &http::Request { method: "POST", url: api, headers: &headers, body: &sealed, most: 65_536 })?;
+        tries += 1;
+        if reply.status != 429 || tries >= TRIES || !wait() {
+            break reply;
+        }
+    };
+    let got = answer(reply)?;
     let word = |k: &str| got.get(k).and_then(json::Json::str).unwrap_or_default().to_string();
     let id = word("id");
     let link = share::link(&id, &key);
     share::parse_link(&link).ok_or("The server's answer made no sense.")?;
-    Ok(Uploaded { id, revoke: word("revoke"), expires: got.get("expires").and_then(json::Json::num).unwrap_or(0.0) as u64, link })
+    Ok(Uploaded { id, revoke: word("revoke"), expires: got.get("expires").and_then(json::Json::num).unwrap_or(0.0) as u64, link, proxy: proxy.clone() })
 }
 
 fn cancel(api: &str, proxy: &network::Proxy, id: &str, revoke: &str) -> Result<(), String> {
@@ -514,7 +550,12 @@ impl App {
         let Job { id, name, porter, then, round: Round { got, missed, .. }, .. } = job;
         self.leave(&name, porter);
         match then {
-            Then::Send { choice, cookies } => self.share_send(id, &name, &choice, cookies, got, &missed),
+            Then::Send { choice, cookies } => {
+                if let Err(e) = self.share_send(id, &name, &choice, cookies, got, &missed) {
+                    self.share_failed(&e.to_string());
+                }
+                Ok(())
+            }
             Then::Settle { mut note } => {
                 if !missed.is_empty() {
                     note.push_str(&format!(" What {} had saved could not be put in place.", some_sites(&missed)));
@@ -553,8 +594,7 @@ impl App {
     }
 
     fn share_turn(&mut self) -> u64 {
-        self.sharing.turn += 1;
-        self.sharing.turn
+        self.sharing.turn.fetch_add(1, SeqCst) + 1
     }
 
     /// The profile's proxy, in changed folders, has its logins and site storage brought along
@@ -581,18 +621,59 @@ impl App {
 
     // ---- sending ----
 
+    /// One profile or several (their names with commas between): a link each, one after another.
     fn share_make(&mut self, arg: &str) -> Res {
-        let [name, logins, place, proxy, hours] = arg.split('\t').collect::<Vec<_>>()[..] else { return Err("bad share".into()) };
+        let [names, logins, place, proxy, hours] = arg.split('\t').collect::<Vec<_>>()[..] else { return Err("bad share".into()) };
         let hours = hours.parse().ok().filter(|h| [1, 24, 168].contains(h)).ok_or("bad share")?;
-        if !super::valid_name(name) || !self.root.join(name).is_dir() {
+        let names: VecDeque<String> = names.split(',').map(str::to_string).collect();
+        if let Some(name) = names.iter().find(|n| !super::valid_name(n) || !self.root.join(n).is_dir()) {
             return Err(format!("There is no profile named {name}.").into());
         }
         if self.sharing.job.is_some() {
             return Err("wisp is still busy with another profile. Try again in a moment.".into());
         }
-        let choice = Choice { logins: logins == "1", place: place == "1", proxy: proxy == "1", hours };
+        self.sharing.choice = Some(Choice { logins: logins == "1", place: place == "1", proxy: proxy == "1", hours });
+        (self.sharing.total, self.sharing.queue) = (names.len(), names);
+        self.sharing.made.clear();
+        self.share_next();
+        Ok(())
+    }
+
+    /// Start on the next profile in the queue; with none left, say that it is over.
+    fn share_next(&mut self) {
+        let Some(name) = self.sharing.queue.pop_front() else {
+            self.sharing.out = None;
+            return self.share_ui("shareout", &[("over", "true".to_string())]);
+        };
+        self.sharing.out = Some(name.clone());
+        if let Err(e) = self.share_collect(&name) {
+            let turn = self.sharing.turn.load(SeqCst);
+            if let Some(job) = self.sharing.job.take_if(|j| j.id == turn) {
+                self.leave(&job.name, job.porter);
+            }
+            self.share_failed(&e.to_string());
+        }
+    }
+
+    /// The profile being sent got no link: say why, and go on with the others.
+    fn share_failed(&mut self, why: &str) {
+        let Some(name) = self.sharing.out.take() else { return };
+        let through = if self.net.contains_key(&name) { format!("Through {name}'s proxy: ") } else { String::new() };
+        self.share_ui("shareout", &[("name", js_string(&name)), ("error", js_string(&format!("Could not make the link. {through}{why}")))]);
+        self.share_next();
+    }
+
+    /// "work (2 of 5): " when there are several.
+    fn share_count(&self, name: &str) -> String {
+        match self.sharing.total {
+            0 | 1 => String::new(),
+            total => format!("{name} ({} of {total}): ", total - self.sharing.queue.len()),
+        }
+    }
+
+    fn share_collect(&mut self, name: &str) -> Res {
+        let Some(choice) = self.sharing.choice.clone() else { return Ok(()) };
         let id = self.share_turn();
-        self.sharing.out = Some((name.to_string(), None));
         // An awake profile's address is newer than the one in its folder.
         if let Some(url) = self.live.get(name).and_then(|p| p.view.url().ok()).filter(|u| u.starts_with("http")) {
             let _ = fs::write(self.root.join(name).join("last_url"), url);
@@ -600,11 +681,25 @@ impl App {
         if !choice.logins {
             return self.share_send(id, name, &choice, Vec::new(), Vec::new(), &[]);
         }
-        self.share_busy("shareout", &format!("Collecting {name}'s logins…"));
+        let count = self.share_count(name);
+        self.share_busy("shareout", &if count.is_empty() { format!("Collecting {name}'s logins…") } else { format!("{count}collecting its logins…") });
         let porter = self.porter(name, id, self.net.contains_key(name))?;
         let list = cookies(&porter.view)?;
         let todo = self.share_sites(name, &list);
         self.begin(id, name, porter, todo, false, Then::Send { choice, cookies: list })
+    }
+
+    /// Stop the run: the links already made stay.
+    fn share_stop(&mut self) {
+        self.share_turn();
+        if let Some(job) = self.sharing.job.take_if(|j| matches!(j.then, Then::Send { .. })) {
+            self.leave(&job.name, job.porter);
+        }
+        let left: Vec<String> = self.sharing.out.take().into_iter().chain(std::mem::take(&mut self.sharing.queue)).collect();
+        for name in left {
+            self.share_ui("shareout", &[("name", js_string(&name)), ("error", js_string("Not shared: you stopped it."))]);
+        }
+        self.share_ui("shareout", &[("over", "true".to_string())]);
     }
 
     fn share_send(&mut self, id: u64, name: &str, choice: &Choice, cookies: Vec<Cookie>, mut storage: Storage, missed: &[String]) -> Res {
@@ -649,54 +744,72 @@ impl App {
         if !missed.is_empty() {
             parts.push(format!("without what {} saved, which could not be read", some_sites(missed)));
         }
-        self.share_ui("shareout", &[("busy", js_string("Encrypting and uploading…")), ("summary", js_string(&parts.join(", ")))]);
+        let count = self.share_count(name);
+        self.share_ui("shareout", &[("busy", js_string(&format!("{count}{}", if count.is_empty() { "Encrypting and uploading…" } else { "encrypting and uploading…" }))), ("summary", js_string(&parts.join(", ")))]);
         let (tx, api, hours) = (self.proxy.clone(), self.sharing.api(), choice.hours);
+        let (turn, pause) = (self.sharing.turn.clone(), self.sharing.pause.unwrap_or(PAUSE));
         std::thread::spawn(move || {
-            let _ = tx.send_event(Msg::Share(id, Answer::Up(upload(&api, &proxy, &shared, hours))));
+            let up = upload(&api, &proxy, &shared, hours, || {
+                let _ = tx.send_event(Msg::Share(id, Answer::Waiting));
+                std::thread::sleep(pause);
+                turn.load(SeqCst) == id
+            });
+            let _ = tx.send_event(Msg::Share(id, Answer::Up(up)));
         });
         Ok(())
     }
 
-    /// Cancel a link on a thread of its own, through the profile's proxy like the upload.
-    fn share_revoke(&self, turn: u64, name: &str, id: String, revoke: String) {
+    /// Cancel every link made, on a thread of its own, each through its profile's proxy like the upload.
+    fn share_revoke(&mut self) {
+        let turn = self.share_turn();
         let (tx, api) = (self.proxy.clone(), self.sharing.api());
-        let proxy = network::load_checked(&self.root.join(name));
+        let made: Vec<_> = std::mem::take(&mut self.sharing.made).into_iter().map(|m| (network::load_checked(&self.root.join(&m.name)), m)).collect();
         std::thread::spawn(move || {
-            let done = proxy.and_then(|proxy| cancel(&api, &proxy, &id, &revoke));
-            let _ = tx.send_event(Msg::Share(turn, Answer::Cancelled(done)));
+            let (mut kept, mut why) = (Vec::new(), None);
+            for (proxy, made) in made {
+                if let Err(e) = proxy.and_then(|proxy| cancel(&api, &proxy, &made.id, &made.revoke)) {
+                    why = Some(format!("{}: {e}", made.name));
+                    kept.push(made);
+                }
+            }
+            let _ = tx.send_event(Msg::Share(turn, Answer::Cancelled(kept, why)));
         });
     }
 
     /// A background thread is done.
     pub fn share_answer(&mut self, id: u64, answer: Answer) -> Res {
-        let current = id == self.sharing.turn;
+        let current = id == self.sharing.turn.load(SeqCst);
         match answer {
             Answer::Up(up) => {
-                let Some((name, slot)) = self.sharing.out.as_mut().filter(|_| current) else {
-                    // The dialog was closed meanwhile: nobody has this link, so it goes.
+                let name = self.sharing.out.clone().filter(|_| current);
+                let Some(name) = name else {
+                    // The dialog was closed or the run stopped meanwhile: nobody has this link, so it goes.
                     if let Ok(up) = up {
-                        let (api, id, revoke) = (self.sharing.api(), up.id, up.revoke);
-                        std::thread::spawn(move || cancel(&api, &network::Proxy::default(), &id, &revoke));
+                        let api = self.sharing.api();
+                        std::thread::spawn(move || cancel(&api, &up.proxy, &up.id, &up.revoke));
                     }
                     return Ok(());
                 };
                 match up {
                     Ok(up) => {
-                        *slot = Some((up.id, up.revoke));
-                        self.share_ui("shareout", &[("link", js_string(&up.link)), ("expires", up.expires.to_string())]);
+                        self.share_ui("shareout", &[("name", js_string(&name)), ("link", js_string(&up.link)), ("expires", up.expires.to_string())]);
+                        self.sharing.made.push(Made { name, id: up.id, revoke: up.revoke });
+                        self.sharing.out = None;
+                        self.share_next();
                     }
-                    Err(why) => {
-                        let through = if self.net.contains_key(name) { format!("Through {name}'s proxy: ") } else { String::new() };
-                        self.share_ui("shareout", &[("error", js_string(&format!("Could not make the link. {through}{why}")))]);
-                    }
+                    Err(why) => self.share_failed(&why),
                 }
             }
-            Answer::Cancelled(done) if current => match done {
-                Ok(()) => {
-                    self.sharing.out = None;
-                    self.share_ui("shareout", &[("cancelled", "true".to_string())]);
+            Answer::Waiting if current => {
+                let (total, ready) = (self.sharing.total, self.sharing.made.len());
+                self.share_busy("shareout", &format!("Waiting: the server takes 5 links a minute{}", if total > 1 { format!(" ({ready} of {total} ready)…") } else { "…".to_string() }));
+            }
+            Answer::Cancelled(kept, why) if current => match why {
+                None => self.share_ui("shareout", &[("cancelled", "true".to_string())]),
+                Some(why) => {
+                    self.sharing.made = kept;
+                    self.share_ui("shareout", &[("error", js_string(&format!("Could not cancel {why}")))]);
                 }
-                Err(why) => self.share_ui("shareout", &[("error", js_string(&format!("Could not cancel it: {why}")))]),
             },
             Answer::Got(got) if current => match got {
                 Ok(got) => {
@@ -718,21 +831,40 @@ impl App {
                     self.share_ui("sharein", &[("error", js_string(&why))]);
                 }
             },
-            Answer::Cancelled(_) | Answer::Got(_) => {}
+            Answer::Waiting | Answer::Cancelled(..) | Answer::Got(_) => {}
         }
         Ok(())
     }
 
     // ---- taking one in ----
 
-    /// A share link was pasted or clicked. Nothing is fetched yet: opening it uses it up, so the
-    /// user is asked first. False when there is no link in `text`.
+    /// Share links were pasted or one was clicked. Nothing is fetched yet: opening one uses it up, so
+    /// the user is asked first, about one at a time. False when there is no link in `text`.
     pub fn share_offer(&mut self, text: &str) -> bool {
-        let Some(link) = share::parse_link(text) else { return false };
-        self.share_turn();
-        (self.sharing.link, self.sharing.got) = (Some(link), None);
-        self.share_ui("sharein", &[("ask", "true".to_string())]);
+        let links = share::parse_links(text);
+        if links.is_empty() {
+            return false;
+        }
+        // A page cannot break off profiles that are being sent.
+        if self.sharing.out.is_none() {
+            self.sharing.at = (0, links.len());
+            self.sharing.links = links.into();
+            self.share_present();
+        }
         true
+    }
+
+    /// Ask about the next link, or say that there is none left.
+    fn share_present(&mut self) {
+        self.share_turn();
+        self.sharing.got = None;
+        self.sharing.link = self.sharing.links.pop_front();
+        if self.sharing.link.is_none() {
+            return self.share_ui("sharein", &[("over", "true".to_string())]);
+        }
+        self.sharing.at.0 += 1;
+        let (number, total) = self.sharing.at;
+        self.share_ui("sharein", &[("ask", "true".to_string()), ("number", number.to_string()), ("total", total.to_string())]);
     }
 
     fn share_take(&mut self) -> Res {
@@ -848,17 +980,21 @@ impl App {
         let (dialog, done) = match cmd {
             "share_make" => ("shareout", self.share_make(arg)),
             "share_revoke" => {
-                if let Some((name, Some((id, revoke)))) = &self.sharing.out {
-                    let (name, id, revoke) = (name.clone(), id.clone(), revoke.clone());
-                    let turn = self.share_turn();
-                    self.share_revoke(turn, &name, id, revoke);
+                if !self.sharing.made.is_empty() {
+                    self.share_revoke();
                 }
+                ("shareout", Ok(()))
+            }
+            "share_stop" => {
+                self.share_stop();
                 ("shareout", Ok(()))
             }
             // The dialog is closed. A link that is up stays up; work still going on stops.
             "share_close" => {
                 self.share_turn();
                 self.sharing.out = None;
+                self.sharing.queue.clear();
+                self.sharing.made.clear();
                 if let Some(job) = self.sharing.job.take_if(|j| matches!(j.then, Then::Send { .. })) {
                     self.leave(&job.name, job.porter);
                 }
@@ -867,16 +1003,22 @@ impl App {
             "share_offer" => ("sharein", if self.share_offer(arg) { Ok(()) } else { Err("That is not a whole share link. Copy all of it, up to the last letter.".into()) }),
             "share_take" => ("sharein", self.share_take()),
             "share_accept" => ("sharein", self.share_accept()),
+            // Leave this link and go on to the next.
+            "share_skip" => {
+                self.share_present();
+                ("sharein", Ok(()))
+            }
             "share_drop" => {
                 self.share_turn();
                 (self.sharing.link, self.sharing.got) = (None, None);
+                self.sharing.links.clear();
                 ("sharein", Ok(()))
             }
             "cookies_add" => ("cookiesdone", self.cookies_add(arg)),
             _ => return false,
         };
         if let Err(e) = done {
-            let turn = self.sharing.turn;
+            let turn = self.sharing.turn.load(SeqCst);
             if let Some(job) = self.sharing.job.take_if(|j| j.id == turn) {
                 self.leave(&job.name, job.porter);
             }

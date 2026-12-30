@@ -367,6 +367,10 @@
   .kv ul { margin: 0; padding-left: 16px; max-height: 120px; overflow-y: auto; display: block; list-style: disc; }
   .kv li { display: list-item; min-height: 0; background: none; }
   .src { font: 11px/1.4 ui-monospace, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 52vh; overflow-y: auto; padding: 8px; background: var(--layer-focus); border-radius: var(--r); box-shadow: var(--field); user-select: text; }
+  .picks { display: flex; flex-direction: column; gap: 6px; max-height: 140px; overflow-y: auto; }
+  .made { display: flex; flex-direction: column; gap: 4px; overflow-wrap: anywhere; }
+  #x-list { display: flex; flex-direction: column; gap: 10px; max-height: 240px; overflow-y: auto; }
+  textarea.tx.short { height: 64px; }
   textarea.tx { height: 160px; padding: 8px 10px; resize: vertical; font: 11px/1.4 ui-monospace, Consolas, monospace; }
 
   #err { margin-top: 6px; padding: 0 4px; font-size: 12px; line-height: 1.45; color: var(--danger); overflow-wrap: anywhere; }
@@ -600,11 +604,16 @@
   <div class="dlg-drag" aria-hidden="true" onmousedown="if (event.button === 0) post('drag')"></div>
   <div class="panel" role="dialog" aria-modal="true" aria-labelledby="x-title">
     <h2 class="dlg-title" id="x-title" tabindex="-1"></h2>
+    <p class="note" id="x-count" hidden></p>
     <p class="ferr" id="x-err" role="alert" hidden></p>
     <p class="note" id="x-busy" role="status" hidden></p>
 
     <form class="stack" id="x-send-view" hidden onsubmit="return false">
-      <p class="danger-note">Whoever opens this link is signed in to your accounts as you, without needing your password. They can read, post and change things there.</p>
+      <p class="danger-note">Whoever opens <span id="x-which">this link</span> is signed in to your accounts as you, without needing your password. They can read, post and change things there.</p>
+      <fieldset class="grp" id="x-pick-box" hidden>
+        <legend class="lbl">Profiles, one link each</legend>
+        <div class="picks" id="x-pick"></div>
+      </fieldset>
       <label class="chk"><input type="checkbox" id="x-logins" checked> Logins (cookies and what sites saved)</label>
       <label class="chk"><input type="checkbox" id="x-place" checked> The page it is on</label>
       <label class="chk" id="x-proxy-row"><input type="checkbox" id="x-proxy" checked> Its proxy and the proxy's login</label>
@@ -617,13 +626,27 @@
           <label><input type="radio" name="x-hours" value="168"><span>7 days</span></label>
         </div>
       </fieldset>
-      <label class="chk"><input type="checkbox" id="x-trust"> I trust the person who gets this link</label>
+      <label class="chk"><input type="checkbox" id="x-trust"> <span id="x-trust-text">I trust the person who gets this link</span></label>
       <div class="btns">
         <button type="button" class="btn" data-x="close">Cancel</button>
         <button type="button" class="btn primary" id="x-make" disabled>Make link</button>
       </div>
+      <button type="button" class="link" id="x-more">Share several profiles…</button>
       <button type="button" class="link" id="x-to-cookies">Import cookies into this profile instead</button>
     </form>
+
+    <div class="stack" id="x-many-view" hidden>
+      <div id="x-list"></div>
+      <button type="button" class="btn" id="x-stop">Stop</button>
+      <div class="stack" id="x-many-done" hidden>
+        <p class="note">Send each one privately. A link opens once, then it is gone from the server, which never sees what is inside. To take your logins back later, sign out of all devices on the sites themselves.</p>
+        <div class="btns">
+          <button type="button" class="btn danger" id="x-revoke-all">Cancel links</button>
+          <button type="button" class="btn primary" id="x-copy-all">Copy all</button>
+        </div>
+        <button type="button" class="link" data-x="close">Close</button>
+      </div>
+    </div>
 
     <div class="stack" id="x-link-view" hidden>
       <input class="tx" id="x-link" readonly aria-label="Share link" onfocus="this.select()">
@@ -637,8 +660,8 @@
     </div>
 
     <form class="stack" id="x-paste-view" hidden onsubmit="return false">
-      <label class="lbl" for="x-paste">Paste the link you were sent</label>
-      <input class="tx" id="x-paste" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://browser.yashnas.xyz/p/#…">
+      <label class="lbl" for="x-paste">Paste the link you were sent, or several at once</label>
+      <textarea class="tx short" id="x-paste" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://browser.yashnas.xyz/p/#…"></textarea>
       <div class="btns">
         <button type="button" class="btn" data-x="close">Cancel</button>
         <button type="submit" class="btn primary" id="x-paste-go">Continue</button>
@@ -679,6 +702,7 @@
 
     <div class="stack" id="x-done-view" hidden>
       <p class="note" id="x-done"></p>
+      <button type="button" class="btn primary" id="x-next" hidden>Next link</button>
       <div class="btns"><button type="button" class="btn primary" data-x="close">Done</button></div>
     </div>
   </div>
@@ -1538,19 +1562,22 @@
   }
 
   // ---- sharing a profile, adding one, importing cookies. What comes from others is shown as text only.
-  const X = { open: false, view: '', name: '', from: null, summary: '', key: '' };
-  const TITLES = { send: n => 'Share ' + n, link: n => 'Link to ' + n, paste: () => 'Add a shared profile', ask: () => 'Open this profile?', got: () => 'What is inside', cookies: n => 'Import cookies into ' + n, done: () => 'Done' };
+  const X = { open: false, view: '', name: '', names: [], from: null, summary: '', key: '', number: 1, total: 1 };
+  const TITLES = { send: n => X.names.length > 1 ? 'Share ' + X.names.length + ' profiles' : 'Share ' + n, link: n => 'Link to ' + n, many: () => 'Links for ' + X.names.length + ' profiles', paste: () => 'Add a shared profile', ask: () => 'Open this profile?', got: () => 'What is inside', cookies: n => 'Import cookies into ' + n, done: () => 'Done' };
   const shareErr = m => { $('x-err').hidden = !m; $('x-err').textContent = m || ''; };
   // While Rust works the buttons that would start something else wait; Cancel always works.
   function shareBusy(text) {
     $('x-busy').hidden = !text; $('x-busy').textContent = text || '';
-    for (const id of ['x-revoke', 'x-take', 'x-accept', 'x-throw', 'x-import', 'x-paste-go']) $(id).disabled = !!text;
-    $('x-make').disabled = !!text || !$('x-trust').checked;
+    for (const id of ['x-revoke', 'x-revoke-all', 'x-take', 'x-accept', 'x-throw', 'x-import', 'x-paste-go', 'x-next']) $(id).disabled = !!text;
+    $('x-make').disabled = !!text || !$('x-trust').checked || !X.names.length;
   }
   function shareView(v) {
     X.view = v;
     for (const n of Object.keys(TITLES)) $('x-' + n + '-view').hidden = n !== v;
     $('x-title').textContent = TITLES[v](X.name);
+    $('x-next').hidden = true;
+    $('x-count').hidden = !(X.total > 1 && (v === 'ask' || v === 'got' || v === 'done'));
+    $('x-count').textContent = X.total > 1 ? 'Link ' + X.number + ' of ' + X.total : '';
     shareErr(''); shareBusy('');
     ($({ link: 'x-copy', paste: 'x-paste', cookies: 'x-text' }[v]) || $('x-title')).focus();
   }
@@ -1559,7 +1586,21 @@
     if (SC.open) scriptClose();
     if (!X.open) { X.open = true; X.from = from || document.activeElement; X.key = from && $('list').contains(from) ? from.getAttribute('data-k') || '' : ''; $('xdlg').hidden = false; }
     X.name = name || '';
+    X.names = name ? [name] : [];
+    if (v !== 'ask') X.number = X.total = 1;
     shareView(v);
+  }
+  // What the dialog says depends on whether one profile is picked or several.
+  function sharePicked() {
+    const many = !$('x-pick-box').hidden;
+    if (many) X.names = [...$('x-pick').querySelectorAll('input:checked')].map(i => i.value);
+    const one = X.names.length <= 1;
+    $('x-which').textContent = one ? 'this link' : 'one of these links';
+    $('x-trust-text').textContent = 'I trust the person who gets ' + (one ? 'this link' : 'these links');
+    $('x-make').textContent = one ? 'Make link' : 'Make links';
+    $('x-proxy-row').hidden = !X.names.some(n => S.proxied[n]);
+    $('x-title').textContent = TITLES.send(X.names[0] || X.name);
+    $('x-make').disabled = !$('x-busy').hidden || !$('x-trust').checked || !X.names.length;
   }
   function shareOpen(name, from) {
     const px = !!S.proxied[name];
@@ -1568,38 +1609,66 @@
     $('x-proxy-row').hidden = !px; $('x-proxy-note').hidden = true;
     document.querySelector('input[name=x-hours][value="24"]').checked = true;
     X.summary = '';
+    $('x-pick-box').hidden = true; $('x-pick').replaceChildren(); $('x-list').replaceChildren();
+    $('x-more').hidden = S.all.length < 2;
     shareShow('send', name, from);
+    sharePicked();
   }
+  $('x-more').onclick = () => {
+    $('x-pick').replaceChildren(...S.all.map(n => el('label', { className: 'chk' },
+      el('input', { type: 'checkbox', value: n, checked: n === X.name, onchange: () => { $('x-trust').checked = false; sharePicked(); } }),
+      el('span', { textContent: n }))));
+    $('x-pick-box').hidden = false; $('x-more').hidden = true; $('x-to-cookies').hidden = true;
+    $('x-trust').checked = false;
+    sharePicked();
+  };
   function shareClose() {
     if (!X.open) return;
     const { view, from, key } = X;
     X.open = false; X.from = null; X.view = '';
     $('xdlg').hidden = true;
     for (const id of ['x-link', 'x-paste', 'x-text', 'x-site', 'x-file']) $(id).value = ''; // no login lingers in the page
-    $('x-got').replaceChildren();
-    if (view === 'send' || view === 'link') post('share_close');
+    $('x-got').replaceChildren(); $('x-list').replaceChildren(); $('x-to-cookies').hidden = false;
+    if (view === 'send' || view === 'link' || view === 'many') post('share_close');
     if (view === 'ask' || view === 'got') post('share_drop');
     if (key && refocus(key, false)) return;
     if (from && from.isConnected) from.focus(); else $('find').focus();
   }
   function shareKey(e) {
     if (e.isComposing) return;
-    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); return shareClose(); }
+    // While links are being made Escape stops; what is made stays on screen.
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); return X.view === 'many' && !$('x-stop').hidden ? post('share_stop') : shareClose(); }
     if (e.key !== 'Tab') return;
     const t = [...$('xdlg').querySelectorAll('input, button, textarea')].filter(n => !n.disabled && n.offsetParent !== null);
     const i = t.indexOf(document.activeElement);
     if (!t.length) return e.preventDefault();
     if (e.shiftKey ? i <= 0 : (i === -1 || i === t.length - 1)) { e.preventDefault(); t[e.shiftKey ? t.length - 1 : 0].focus(); }
   }
-  for (const b of document.querySelectorAll('[data-x="close"]')) b.onclick = shareClose;
+  // "Not now" and "Throw away" leave this link; with more waiting, the next one is offered.
+  const shareSkip = () => { if (X.total > 1 && (X.view === 'ask' || X.view === 'got')) { shareErr(''); shareBusy(''); post('share_skip'); } else shareClose(); };
+  for (const b of document.querySelectorAll('[data-x="close"]')) b.onclick = b.closest('#x-ask-view') ? shareSkip : shareClose;
   $('o-add').onclick = e => shareShow('paste', '', e.currentTarget);
-  $('x-trust').onchange = () => { $('x-make').disabled = !$('x-trust').checked || !$('x-busy').hidden; };
+  $('x-trust').onchange = () => { $('x-make').disabled = !$('x-trust').checked || !$('x-busy').hidden || !X.names.length; };
   $('x-proxy').onchange = () => { $('x-proxy-note').hidden = $('x-proxy').checked; };
   $('x-make').onclick = () => {
     const on = id => $(id).checked ? 1 : 0;
+    const what = [X.names.join(','), on('x-logins'), on('x-place'), $('x-proxy-row').hidden ? 0 : on('x-proxy'), document.querySelector('input[name=x-hours]:checked').value];
+    if (X.names.length > 1) { $('x-stop').hidden = false; $('x-many-done').hidden = true; shareView('many'); } else X.name = X.names[0];
     shareErr(''); shareBusy('Starting…');
-    post('share_make:' + [X.name, on('x-logins'), on('x-place'), $('x-proxy-row').hidden ? 0 : on('x-proxy'), document.querySelector('input[name=x-hours]:checked').value].join('\t'));
+    post('share_make:' + what.join('\t'));
   };
+  $('x-stop').onclick = () => post('share_stop');
+  $('x-revoke-all').onclick = () => { shareErr(''); shareBusy('Cancelling the links…'); post('share_revoke'); };
+  $('x-copy-all').onclick = () => {
+    const text = [...$('x-list').querySelectorAll('input')].map(i => i.dataset.name + ': ' + i.value).join('\n');
+    const box = el('textarea', { value: text });
+    $('x-many-view').append(box); box.select();
+    const ok = document.execCommand('copy');
+    box.remove();
+    $('x-copy-all').textContent = ok ? 'Copied' : 'Could not copy';
+    setTimeout(() => { $('x-copy-all').textContent = 'Copy all'; }, 2000);
+  };
+  $('x-next').onclick = () => post('share_skip');
   $('x-copy').onclick = () => {
     $('x-link').focus(); $('x-link').select();
     const ok = document.execCommand('copy');
@@ -1608,8 +1677,9 @@
   };
   $('x-revoke').onclick = () => { shareErr(''); shareBusy('Cancelling the link…'); post('share_revoke'); };
   $('x-paste-view').onsubmit = () => { shareErr(''); if ($('x-paste').value.trim()) post('share_offer:' + $('x-paste').value.trim()); return false; };
+  $('x-paste').onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('x-paste-view').requestSubmit(); } };
   $('x-take').onclick = () => { shareErr(''); shareBusy('Opening…'); post('share_take'); };
-  $('x-throw').onclick = shareClose;
+  $('x-throw').onclick = shareSkip;
   $('x-accept').onclick = () => { shareErr(''); shareBusy('Adding…'); post('share_accept'); };
   $('x-to-cookies').onclick = () => { $('x-site').value = cookieSite(X.name); shareView('cookies'); };
   $('x-file').onchange = async () => { const f = $('x-file').files[0]; if (f && f.size < 8e6) $('x-text').value = await f.text(); else if (f) shareErr('That file is too big for cookies.'); };
@@ -1621,9 +1691,10 @@
 
   // Called from Rust: how sending goes, how taking one in goes, and how an import ended.
   function shareout(s) {
-    if (!X.open || (X.view !== 'send' && X.view !== 'link')) return;
+    if (!X.open || (X.view !== 'send' && X.view !== 'link' && X.view !== 'many')) return;
     if (s.summary) X.summary = s.summary;
     if (s.busy) return shareBusy(s.busy);
+    if (X.view === 'many') return shareMany(s);
     if (s.link) {
       $('x-link').value = s.link;
       shareView('link');
@@ -1632,9 +1703,25 @@
     if (s.cancelled) { $('x-link').value = ''; shareView('done'); $('x-done').textContent = 'The link is cancelled. It opens nothing any more.'; }
     if (s.error) { shareBusy(''); shareErr(s.error); }
   }
+  // Several profiles: a line each as they come, the buttons once it is over.
+  function shareMany(s) {
+    if (s.name) $('x-list').append(el('div', { className: 'made' }, el('b', { textContent: s.name }),
+      s.link ? Object.assign(el('input', { className: 'tx', readOnly: true, value: s.link, onfocus: e => e.target.select() }), { ariaLabel: 'Share link for ' + s.name }) : el('p', { className: 'ferr', textContent: s.error })));
+    if (s.link) $('x-list').lastElementChild.querySelector('input').dataset.name = s.name;
+    if (s.cancelled) { $('x-list').replaceChildren(); shareView('done'); $('x-done').textContent = 'The links are cancelled. They open nothing any more.'; return; }
+    const failed = s.error && !s.name;
+    if (failed) shareErr(s.error);
+    if (s.over || failed) {
+      const any = !!$('x-list').querySelector('input');
+      $('x-busy').hidden = true; $('x-revoke-all').disabled = false;
+      $('x-stop').hidden = true; $('x-many-done').hidden = false;
+      $('x-revoke-all').hidden = $('x-copy-all').hidden = !any;
+    }
+  }
   function sharein(s) {
-    if (s.ask) return shareShow('ask', '', document.activeElement);
+    if (s.ask) { X.number = s.number; X.total = s.total; return shareShow('ask', '', document.activeElement); }
     if (!X.open) return;
+    if (s.over) return shareClose();
     if (s.busy) return shareBusy(s.busy);
     if (s.got) {
       const g = s.got, one = (t, v) => v ? [el('dt', { textContent: t }), el('dd', { textContent: v })] : [];
@@ -1643,7 +1730,7 @@
         ...(g.sites.length ? [el('dt', { textContent: 'Signs you in to (' + g.cookies + ' cookies)' }), el('dd', {}, el('ul', {}, ...g.sites.map(t => el('li', { textContent: t }))))] : one('Logins', 'none')),
         ...one('Proxy', g.proxy ? g.proxy + '. Everything you do in this profile goes through it, and its owner can see which sites you visit.' : g.locked ? 'Its owner uses one that did not come along. Set one before you open it.' : ''));
     }
-    if (s.done) { shareView('done'); $('x-done').textContent = s.done; }
+    if (s.done) { shareView('done'); $('x-done').textContent = s.done; $('x-next').hidden = !(X.number < X.total); }
     if (s.error) { shareBusy(''); shareErr(s.error); }
   }
   function cookiesdone(s) {

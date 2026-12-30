@@ -378,10 +378,12 @@ pub fn link(id: &str, key: &[u8; 32]) -> String {
     format!("{LINK}{id}.{text}")
 }
 
+const LINK_START: &str = "https://browser.yashnas.xyz/p";
+
 /// The id and key of the first share link in `text`.
 pub fn parse_link(text: &str) -> Option<(String, [u8; 32])> {
     let word = |s: &str| s.len() - s.trim_start_matches(|c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_').len();
-    text.match_indices("https://browser.yashnas.xyz/p").find_map(|(at, start)| {
+    text.match_indices(LINK_START).find_map(|(at, start)| {
         let rest = &text[at + start.len()..];
         let rest = rest.strip_prefix('/').unwrap_or(rest).strip_prefix('#')?;
         let (id, rest) = rest.split_at(word(rest));
@@ -402,6 +404,19 @@ pub fn parse_link(text: &str) -> Option<(String, [u8; 32])> {
         }
         Some((id.to_string(), out.try_into().ok()?))
     })
+}
+
+/// Every whole share link in `text`, each once.
+pub fn parse_links(text: &str) -> Vec<(String, [u8; 32])> {
+    let mut all: Vec<(String, [u8; 32])> = Vec::new();
+    for (at, _) in text.match_indices(LINK_START) {
+        // Up to the next one, so a broken link does not take the one after it for its own.
+        let end = text[at + LINK_START.len()..].find(LINK_START).map_or(text.len(), |n| at + LINK_START.len() + n);
+        if let Some(link) = parse_link(&text[at..end]).filter(|l| !all.contains(l)) {
+            all.push(link);
+        }
+    }
+    all
 }
 
 /// Cookies the user pasted: JSON from a cookie extension (Cookie-Editor, EditThisCookie, a
@@ -544,6 +559,30 @@ mod tests {
         assert_eq!(p.cookies, sample().cookies);
         assert_eq!(p.storage, sample().storage);
         assert_eq!((p.seed, &p.proxy, &p.texts), (sample().seed, &sample().proxy, &sample().texts));
+    }
+
+    /// Sealed by the iPhone app's `SharedProfile.seal` (`TEST_RUNNER_WISP_SEAL`).
+    #[test]
+    fn every_link_in_a_pasted_text_is_found_once() {
+        let (a, b) = (link(&"a".repeat(22), &[1; 32]), link(&"b".repeat(22), &[2; 32]));
+        let text = format!("giver: {a}\nsecond: {b}\nand again {a} https://browser.yashnas.xyz/p/#tooshort.x");
+        let found = parse_links(&text);
+        assert_eq!(found.len(), 2);
+        assert_eq!((found[0].clone(), found[1].clone()), (parse_link(&a).unwrap(), parse_link(&b).unwrap()));
+        assert!(parse_links("no link here").is_empty());
+    }
+
+    #[test]
+    fn opens_what_iphone_sealed() {
+        let Some((sealed, key)) = include_str!("share_iphone.txt").trim().split_once('\n') else { panic!("no sample") };
+        let bytes: Vec<u8> = (0..sealed.len() / 2).map(|i| u8::from_str_radix(&sealed[2 * i..2 * i + 2], 16).unwrap()).collect();
+        let (_, key) = parse_link(key).unwrap();
+        let p = Shared::open(&bytes, &key).unwrap();
+        assert_eq!((p.name.as_str(), p.cookies.len(), p.lite, p.locked), ("work", 3, true, true));
+        assert_eq!(p.cookies, sample().cookies);
+        assert_eq!(p.storage, sample().storage);
+        assert_eq!((p.seed, &p.proxy), (sample().seed, &sample().proxy));
+        assert_eq!(p.texts.get("last_url"), sample().texts.get("last_url"));
     }
 
     /// Writes a sample for Android's side of the same check: `WISP_SEAL=file cargo test seals_for`.
