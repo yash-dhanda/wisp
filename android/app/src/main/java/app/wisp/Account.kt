@@ -1,0 +1,550 @@
+package app.wisp
+
+import android.app.Application
+import android.content.Context
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+import androidx.webkit.ProfileStore
+import java.io.File
+import java.io.IOException
+import java.security.GeneralSecurityException
+import java.util.Base64
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+
+/** What the screens show about the account. */
+data class AccountState(
+    val user: String? = null,
+    /** Logged in on this phone and not replaced: wisp may be used. */
+    val active: Boolean = false,
+    /** The device still sending its changes while this one waits. */
+    val waiting: String? = null,
+    /** The device that took over. The profiles moved there. */
+    val movedTo: String? = null,
+    /** What is being done, or null. */
+    val busy: String? = null,
+    val error: String? = null,
+    /** Shown once, after making an account. */
+    val recovery: String? = null,
+    /** The server no longer knows this login: log in again. Nothing is removed. */
+    val again: Boolean = false,
+    val synced: Long = 0,
+    val syncError: String? = null,
+    /** Profiles that could not be saved, when logging out: a second yes removes them. */
+    val unsaved: List<String> = emptyList(),
+    /** After the profiles moved away: the ones that could not be sent, and stay here. */
+    val kept: List<String> = emptyList(),
+)
+
+/**
+ * The account: who is logged in, and keeping the profiles the same as on the server, sealed with a key the server never gets.
+ * The design, with every rule: docs/superpowers/specs/2026-12-30-accounts-design.md.
+ *
+ * Account requests go straight from the phone, never through a profile's proxy. Nothing about a key, a cookie or a profile's name
+ * is logged. Public functions are for the main thread; the work runs one job at a time on its own thread.
+ */
+class Account(private val app: Application, private val context: Context, private val hub: Hub) {
+    /** The tests on a device put a server of their own here. */
+    internal var api = "https://browser.yashnas.xyz/api/account"
+    /** Tests of the rest of wisp turn the login screen off. */
+    internal var required = true
+
+    private val main = Handler(Looper.getMainLooper())
+    private val worker = Executors.newSingleThreadExecutor { r -> Thread(r, "wisp-account").apply { isDaemon = true } }
+    private val prefs = app.getSharedPreferences("account", Context.MODE_PRIVATE)
+    private val profiles get() = hub.profiles
+
+    var state = AccountState(user = prefs.getString("user", null), active = prefs.contains("session"), synced = prefs.getLong("synced", 0), movedTo = prefs.getString("moved", null)); private set
+
+    private var session: String? get() = secret("session"); set(v) = keep("session", v)
+    private var data: ByteArray?
+        get() = secret("data")?.let { Base64.getDecoder().decode(it) }
+        set(v) = keep("data", v?.let { Base64.getEncoder().encodeToString(it) })
+
+    private fun secret(k: String) = prefs.getString(k, null)?.let { Vault.unseal(it) }
+    private fun keep(k: String, v: String?) { prefs.edit().apply { if (v == null) remove(k) else putString(k, Vault.seal(v)) }.commit() }
+
+    private val device get() = "${Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} ${Build.MODEL}".filter { it >= ' ' }.take(60)
+
+    private fun show(change: (AccountState) -> AccountState) {
+        val apply = { state = change(state); hub.publish() }
+        if (Looper.myLooper() == Looper.getMainLooper()) apply() else main.post(apply)
+    }
+
+    // ---- what the user asks ----
+
+    fun signUp(typedUser: String, password: String) {
+        val user = AccountCrypto.user(typedUser) ?: return show { it.copy(error = "A username is 3 to 32 of a-z, 0-9, . _ -, starting with a letter or digit.") }
+        if (password.length < AccountCrypto.PASSWORD_MIN) return show { it.copy(error = "A password needs ${AccountCrypto.PASSWORD_MIN} characters or more.") }
+        job("Making your account...") {
+            val root = AccountCrypto.root(user, password)
+            val key = AccountCrypto.random(32)
+            val code = AccountCrypto.random(20)
+            val got = post(
+                "/new", "user" to user, "auth" to b64(AccountCrypto.auth(root)), "recovery_auth" to b64(AccountCrypto.recoveryAuth(code)),
+                "wrapped" to b64(AccountCrypto.wrapData(AccountCrypto.wrap(root), key)), "wrapped_recovery" to b64(AccountCrypto.wrapData(AccountCrypto.recoveryWrap(code), key)), "device" to device,
+            )
+            signedIn(user, got["session"] as String, key)
+            show { it.copy(recovery = AccountCrypto.recoveryText(code)) }
+        }
+    }
+
+    /** The user has saved the recovery code: move the profiles in. */
+    fun recoverySaved() { show { it.copy(recovery = null) }; sync() }
+
+    fun logIn(typedUser: String, password: String) {
+        val user = AccountCrypto.user(typedUser) ?: return show { it.copy(error = "The username or password is not right.") }
+        job("Logging in...") {
+            val root = AccountCrypto.root(user, password)
+            enter(user, post("/login", "user" to user, "auth" to b64(AccountCrypto.auth(root)), "device" to device), AccountCrypto.wrap(root))
+        }
+    }
+
+    /** A forgotten password: the recovery code opens the data key, and `password` is the new one. */
+    fun recover(typedUser: String, typedCode: String, password: String) {
+        val user = AccountCrypto.user(typedUser) ?: return show { it.copy(error = "The username or recovery code is not right.") }
+        val code = AccountCrypto.recoveryBytes(typedCode) ?: return show { it.copy(error = "A recovery code has 32 letters and digits.") }
+        if (password.length < AccountCrypto.PASSWORD_MIN) return show { it.copy(error = "A password needs ${AccountCrypto.PASSWORD_MIN} characters or more.") }
+        job("Checking the code...") {
+            val proof = b64(AccountCrypto.recoveryAuth(code))
+            val opened = post("/recover/open", "user" to user, "recovery_auth" to proof)
+            val key = AccountCrypto.unwrap(AccountCrypto.recoveryWrap(code), bytes(opened["wrapped_recovery"]))
+            val root = AccountCrypto.root(user, password)
+            val wrapped = AccountCrypto.wrapData(AccountCrypto.wrap(root), key)
+            enter(user, post("/recover", "user" to user, "recovery_auth" to proof, "auth" to b64(AccountCrypto.auth(root)), "wrapped" to b64(wrapped), "device" to device), AccountCrypto.wrap(root))
+        }
+    }
+
+    /** The other device is taking long: do not wait for it. */
+    fun takeOverNow() { if (state.waiting != null) background { runCatching { request("POST", "/now") } } }
+
+    fun changePassword(old: String, new: String, done: (String?) -> Unit) {
+        if (new.length < AccountCrypto.PASSWORD_MIN) return done("A password needs ${AccountCrypto.PASSWORD_MIN} characters or more.")
+        val user = state.user ?: return
+        background {
+            val why = runCatching {
+                val root = AccountCrypto.root(user, new)
+                post(
+                    "/password", "old_auth" to b64(AccountCrypto.auth(AccountCrypto.root(user, old))), "auth" to b64(AccountCrypto.auth(root)),
+                    "wrapped" to b64(AccountCrypto.wrapData(AccountCrypto.wrap(root), data!!)),
+                )
+            }.exceptionOrNull()?.let(::words)
+            main.post { done(why) }
+        }
+    }
+
+    /** Everything on the server is erased. The profiles on this phone stay. */
+    fun deleteAccount(password: String, done: (String?) -> Unit) {
+        val user = state.user ?: return
+        background {
+            val why = runCatching {
+                request("DELETE", "", Json.write(mapOf("auth" to b64(AccountCrypto.auth(AccountCrypto.root(user, password))))).toString().toByteArray())
+                onMain { for (n in profiles.names()) unlink(n); prefs.edit().clear().commit(); state = AccountState(); hub.publish() }
+            }.exceptionOrNull()?.let(::words)
+            main.post { done(why) }
+        }
+    }
+
+    /** Sync, then take the profiles off this phone. When the sync fails, `force` removes them all the same. */
+    fun logOut(force: Boolean = false) = job("Saving your profiles...") {
+        if (!force) {
+            // When the server cannot be reached, only what changed since the last sync is in question.
+            val left = runCatching { round() }.getOrElse { e -> onMain { profiles.names().filter { !clean(it) || hub.isAwake(it) || text(it, "version") == null } }.ifEmpty { if (profiles.names().isEmpty()) throw e else emptyList() } }
+            if (left.isNotEmpty()) { show { it.copy(unsaved = left) }; return@job }
+        }
+        if (session == null) return@job // another device took over during that sync
+        runCatching { request("POST", "/release") }
+        onMain { hub.forgetAccountProfiles(profiles.names()); clearState(); state = AccountState(); hub.publish() }
+    }
+
+    fun keepProfiles() = show { it.copy(unsaved = emptyList()) }
+
+    fun sync(after: ((String?) -> Unit)? = null) {
+        if (session == null) { after?.invoke("Not logged in."); return }
+        background {
+            val why = runCatching { round() }.fold({ if (it.isEmpty()) null else "Too big to sync: ${it.joinToString()}" }, ::words)
+            show { it.copy(syncError = why) }
+            if (after != null) main.post { after(why) }
+        }
+    }
+
+    // ---- while wisp is in use ----
+
+    private var lastSync = 0L
+    private var wait = TICK_MS
+    private var shown = false
+    private val tick: Runnable = object : Runnable {
+        override fun run() {
+            if (!shown) return
+            if (session != null && state.busy == null) background {
+                val ok = runCatching {
+                    val s = request("GET", "/state").json
+                    val changed = System.currentTimeMillis() - lastSync > SYNC_MS && onMain { profiles.names().any { !clean(it) || hub.isAwake(it) } }
+                    if (s["state"] != "active" || changed || lastSync == 0L) round()
+                }
+                ok.exceptionOrNull()?.let { e -> show { it.copy(syncError = words(e)) } }
+                main.post { wait = if (ok.isSuccess) TICK_MS else minOf(wait * 2, MAX_WAIT_MS) }
+            }
+            main.postDelayed(this, wait)
+        }
+    }
+
+    /** wisp came to the screen, or left it. */
+    fun foreground(on: Boolean) {
+        shown = on
+        main.removeCallbacks(tick)
+        if (on) main.post(tick) else if (session != null && state.recovery == null) sync()
+    }
+
+    // ---- what the rest of wisp tells the account ----
+
+    private fun file(name: String, f: String) = profiles.fileOf(name, "account_$f")
+    private fun text(name: String, f: String) = file(name, f).takeIf { it.isFile }?.readText()?.trim()
+    private fun clean(name: String) = file(name, "clean").exists()
+
+    /** The profile was used or changed: the next sync reads it again. */
+    fun touched(name: String) { if (profiles.exists(name)) file(name, "clean").delete() }
+
+    /** The user deletes a profile: the server is told at the next sync. */
+    fun deleting(name: String) {
+        val id = text(name, "id") ?: return
+        val version = text(name, "version") ?: return
+        prefs.edit().putStringSet("gone", gone() + "$id:$version").commit()
+    }
+
+    private fun gone(): Set<String> = prefs.getStringSet("gone", emptySet()).orEmpty()
+
+    /** Its logins have arrived but are not in its browser yet. */
+    fun pending(name: String) = profiles.exists(name) && file(name, "pending").exists()
+
+    private fun record(name: String): String? = runCatching {
+        String(AccountCrypto.openRecord(data!!, text(name, "id")!!, text(name, "version")!!.toLong(), file(name, "record").readBytes()))
+    }.getOrNull()
+
+    private val placing = HashMap<String, MutableList<() -> Unit>>()
+
+    /** Put the waiting logins of `name` into its browser, then `done`. Before any page of it loads. Main thread. */
+    fun place(name: String, done: () -> Unit) {
+        placing[name]?.let { it.add(done); return }
+        val got = record(name)?.let { runCatching { SharedProfile.fromJson(it) }.getOrNull() }
+        if (got == null) { file(name, "pending").delete(); return done() }
+        val waiting = mutableListOf(done).also { placing[name] = it }
+        fun end(ok: Boolean) {
+            placing.remove(name)
+            if (ok && profiles.exists(name)) file(name, "pending").delete()
+            waiting.forEach { it() }
+        }
+        try {
+            val engine = profiles.engineId(name)
+            ProfileData.putCookies(ProfileStore.getInstance().getOrCreateProfile(engine).cookieManager, got.cookies) {
+                ProfileData.writeStorage(context, engine, got.storage) { end(true) }
+            }
+        } catch (e: Throwable) { Log.w("wisp", "could not put a profile's logins in place"); end(false) }
+    }
+
+    /** The user signs a profile out: logins that were still waiting must not come back. */
+    fun signedOut(name: String) { if (profiles.exists(name)) { file(name, "pending").delete(); touched(name) } }
+
+    // ---- logging in ----
+
+    private fun signedIn(user: String, token: String, key: ByteArray) {
+        if (prefs.getString("user", null) != user) { onMain { for (n in profiles.names()) unlink(n); clearState() } }
+        data = key
+        session = token
+        prefs.edit().putString("user", user).remove("moved").commit()
+        show { AccountState(user = user, active = true, busy = it.busy, synced = prefs.getLong("synced", 0)) }
+    }
+
+    private fun enter(user: String, got: Map<*, *>, wrap: ByteArray) {
+        val key = AccountCrypto.unwrap(wrap, bytes(got["wrapped"]))
+        signedIn(user, got["session"] as String, key)
+        var at = got["state"] as? String
+        var other = (got["other"] as? Map<*, *>)?.get("device") as? String
+        if (at == "waiting") {
+            show { it.copy(waiting = other ?: "your other device", busy = null) }
+            while (at == "waiting") {
+                Thread.sleep(1_000)
+                at = request("GET", "/state").json["state"] as? String
+            }
+            show { it.copy(waiting = null) }
+        }
+        show { it.copy(busy = "Getting your profiles...") }
+        val why = runCatching { round() }.exceptionOrNull()
+        if (why != null) show { it.copy(syncError = words(why)) }
+    }
+
+    /** The profile is no longer any account's: the next one it joins takes it as new. */
+    private fun unlink(name: String) {
+        if (pending(name)) return // its logins exist only in the record
+        for (f in listOf("id", "version", "hash", "sent", "name", "local", "record", "clean")) file(name, f).delete()
+    }
+
+    private fun clearState() {
+        prefs.edit().clear().commit()
+        for (f in listOf("record", "version", "hash", "sent")) File(profiles.root, ".account_$f").delete()
+    }
+
+    // ---- the sync ----
+
+    /** One sync. Returns the profiles that could not be sent. Worker thread. */
+    private fun round(): List<String> {
+        if (session == null) return emptyList()
+        val s = request("GET", "/state").json
+        val other = (s["other"] as? Map<*, *>)?.get("device") as? String ?: "another device"
+        val left = when (s["state"]) {
+            "replaced" -> { replaced(other, emptyList()); return emptyList() }
+            "waiting" -> return emptyList()
+            "handover" -> { val big = push(); request("POST", "/release"); replaced(other, big); return emptyList() }
+            "active" -> { pull(); push() }
+            else -> throw IOException("The server's answer made no sense.")
+        }
+        lastSync = System.currentTimeMillis()
+        prefs.edit().putLong("synced", lastSync).commit()
+        show { it.copy(synced = lastSync, syncError = null) }
+        return left
+    }
+
+    /** Another device took over, and the server said so: send what it never had, then take the sent profiles off this phone. */
+    private fun replaced(other: String, tooBig: List<String>) {
+        val big = tooBig + runCatching { push(onlyNew = true) }.getOrDefault(emptyList())
+        onMain {
+            // What the server never got stays, and joins the account at the next login.
+            val sent = profiles.names().filter { text(it, "version") != null && it !in big }
+            hub.forgetAccountProfiles(sent)
+            clearState()
+            prefs.edit().putString("moved", other).commit()
+            state = AccountState(movedTo = other, kept = profiles.names())
+            hub.publish()
+        }
+    }
+
+    private class Entry(val id: String, val version: Long, val gone: Boolean)
+
+    private fun pull() {
+        val list = (request("GET", "/records").json["records"] as? List<*>).orEmpty().mapNotNull { r ->
+            val m = r as? Map<*, *> ?: return@mapNotNull null
+            Entry(m["id"] as? String ?: return@mapNotNull null, (m["version"] as? Double)?.toLong() ?: return@mapNotNull null, m["gone"] == true)
+        }.filter { it.id.matches(Regex("[0-9a-f]{32}")) }
+        val joining = !prefs.getBoolean("joined", false)
+        for (e in list) {
+            if (e.id == AccountRecord.SHARED_ID) { pullShared(e, joining); continue }
+            val deleted = gone().firstOrNull { it.startsWith(e.id) }
+            if (deleted != null) {
+                if (e.version <= deleted.substringAfter(':').toLong()) continue
+                prefs.edit().putStringSet("gone", gone() - deleted).commit() // changed elsewhere after it was deleted here
+            }
+            val here = onMain { profiles.names().firstOrNull { text(it, "id") == e.id } }
+            if (e.version <= (here?.let { n -> text(n, "version")?.toLong() } ?: 0)) continue
+            if (e.gone) { if (here != null) onMain { hub.forgetAccountProfiles(listOf(here)) }; continue }
+            val sealed = request("GET", "/records/${e.id}")
+            val version = sealed.version ?: throw IOException("The server's answer made no sense.")
+            if (version < e.version) throw IOException("The server offered an older copy of a profile. Nothing was changed.")
+            val plain = String(AccountCrypto.openRecord(data!!, e.id, version, sealed.body))
+            onMain { take(e.id, version, sealed.body, plain, here) }
+        }
+        prefs.edit().putBoolean("joined", true).commit()
+    }
+
+    /** A newer profile from the server. Its settings go in now, its logins when it is first opened. Main thread. */
+    private fun take(id: String, version: Long, sealed: ByteArray, plain: String, here: String?) {
+        val got = SharedProfile.fromJson(plain)
+        val hash = AccountRecord.hash(plain)
+        fun note(name: String) {
+            file(name, "id").writeText(id); file(name, "version").writeText("$version"); file(name, "hash").writeText(hash)
+            file(name, "record").writeBytes(sealed); file(name, "name").writeText(got.name); file(name, "local").writeText(name)
+            file(name, "clean").createNewFile()
+        }
+        // Our own upload whose answer got lost: what is here is what the server has.
+        if (here != null && text(here, "sent") == hash) return note(here)
+        val joining = !prefs.getBoolean("joined", false)
+        if (here == null && joining && profiles.exists(got.name) && text(got.name, "id") == null) {
+            hub.rename(got.name, ProfileBundle.freeName(profiles, got.name)) // the one made on this phone gets -2
+        }
+        var name = here ?: ProfileBundle.freeName(profiles, got.name)
+        val renamed = here != null && text(here, "name") != got.name
+        if (renamed) ProfileBundle.freeName(profiles, got.name).let { if (hub.rename(name, it)) name = it }
+        hub.applyRecord(name, got, AccountRecord.adsOn(plain), isNew = here == null)
+        note(name)
+        if (got.cookies.isEmpty() && got.storage.isEmpty()) file(name, "pending").delete() else file(name, "pending").createNewFile()
+    }
+
+    private fun sharedFile(f: String) = File(profiles.root, ".account_$f")
+
+    private fun sharedText(): String? = runCatching {
+        String(AccountCrypto.openRecord(data!!, AccountRecord.SHARED_ID, sharedFile("version").readText().toLong(), sharedFile("record").readBytes()))
+    }.getOrNull()
+
+    private fun pullShared(e: Entry, joining: Boolean) {
+        val have = sharedFile("version").takeIf { it.isFile }?.readText()?.toLongOrNull() ?: 0
+        if (e.gone || e.version <= have) return
+        val got = request("GET", "/records/${e.id}")
+        val version = got.version ?: return
+        val plain = String(AccountCrypto.openRecord(data!!, e.id, version, got.body))
+        onMain {
+            val ours = sharedFile("sent").takeIf { it.isFile }?.readText() == AccountRecord.hash(plain)
+            if (!ours) hub.applyShared(AccountRecord.readShared(plain), merge = joining)
+            sharedFile("version").writeText("$version"); sharedFile("record").writeBytes(got.body)
+            // When joining, what this phone had is added to the account's, so it is sent again.
+            sharedFile("hash").writeText(AccountRecord.hash(plain))
+        }
+    }
+
+    /** Send what changed here. Returns the profiles that did not fit. */
+    private fun push(onlyNew: Boolean = false): List<String> {
+        val left = ArrayList<String>()
+        if (!onlyNew) for (g in gone()) {
+            val (id, version) = g.split(':')
+            try { request("DELETE", "/records/$id", version = version.toLong() + 1) } catch (e: Refused) { if (e.status != 404 && e.status != 409) throw e }
+            prefs.edit().putStringSet("gone", gone() - g).commit()
+        }
+        for (name in onMain { profiles.names() }) {
+            if (onlyNew && text(name, "version") != null) continue
+            val ready = onMain { !hub.isAwake(name) && clean(name) && text(name, "version") != null && text(name, "local") == name }
+            if (ready || !onMain { profiles.exists(name) }) continue
+            if (!send(name)) left.add(name)
+        }
+        if (!onlyNew) pushShared()
+        return left
+    }
+
+    private fun send(name: String): Boolean {
+        val id = text(name, "id") ?: AccountCrypto.random(16).joinToString("") { "%02x".format(it) }.also { fresh -> onMain { file(name, "id").writeText(fresh) } }
+        val before = text(name, "version")?.toLong() ?: 0
+        val base = record(name)
+        val old = base?.let { runCatching { SharedProfile.fromJson(it) }.getOrNull() }
+        // Marked clean before it is read: a change made while it is being sent takes the mark off again.
+        onMain { file(name, "clean").createNewFile() }
+        try {
+            val logins = if (pending(name)) old?.let { Logins(it.cookies, it.storage) } ?: return false else logins(name, old)
+            val content = onMain {
+                if (!profiles.exists(name)) return@onMain null
+                // The name in the record changes only when the user renamed the profile here, not when this phone added -2 to it.
+                val called = if (old != null && text(name, "local") == name) text(name, "name") ?: name else name
+                val p = hub.pack(name, called, logins.cookies, logins.storage)
+                called to AccountRecord.write(p, profiles.adsOn(name), base)
+            } ?: return true
+            val (called, plain) = content
+            val hash = AccountRecord.hash(plain)
+            if (before > 0 && text(name, "hash") == hash) { onMain { file(name, "local").writeText(name) }; return true }
+            val sealed = AccountCrypto.sealRecord(data!!, id, before + 1, plain.toByteArray())
+            if (sealed.size > MAX_RECORD) { onMain { touched(name) }; return false }
+            onMain { file(name, "sent").writeText(hash) }
+            try { request("PUT", "/records/$id", sealed, before + 1) }
+            catch (e: Refused) {
+                onMain { touched(name) }
+                if (e.status == 413) return false
+                if (e.status == 409) return true // another version was saved first: the next sync takes it
+                throw e
+            }
+            onMain {
+                if (!profiles.exists(name)) return@onMain
+                file(name, "version").writeText("${before + 1}"); file(name, "hash").writeText(hash); file(name, "record").writeBytes(sealed)
+                file(name, "name").writeText(called); file(name, "local").writeText(name)
+            }
+            return true
+        } catch (e: Throwable) { onMain { touched(name) }; throw e }
+    }
+
+    private fun pushShared() {
+        val base = sharedText()
+        val plain = onMain { hub.sharedContent(base) }
+        val hash = AccountRecord.hash(plain)
+        if (sharedFile("hash").takeIf { it.isFile }?.readText() == hash) return
+        val before = sharedFile("version").takeIf { it.isFile }?.readText()?.toLongOrNull() ?: 0
+        val sealed = AccountCrypto.sealRecord(data!!, AccountRecord.SHARED_ID, before + 1, plain.toByteArray())
+        sharedFile("sent").writeText(hash)
+        try { request("PUT", "/records/${AccountRecord.SHARED_ID}", sealed, before + 1) }
+        catch (e: Refused) { if (e.status == 409) return else throw e }
+        sharedFile("version").writeText("${before + 1}"); sharedFile("record").writeBytes(sealed); sharedFile("hash").writeText(hash)
+    }
+
+    private class Logins(val cookies: List<WebCookie>, val storage: Map<String, Map<String, String>>)
+
+    /** Every cookie and what the sites saved. A site that does not answer keeps what the record had for it. */
+    private fun logins(name: String, old: SharedProfile?): Logins {
+        if (!ProfileData.canReadCookies()) throw IOException("This phone's Android System WebView cannot hand out cookies. Update it from the Play Store.")
+        class Setup(val engine: String, val visited: List<String>, val cm: android.webkit.CookieManager, val profile: androidx.webkit.Profile)
+        val s = onMain {
+            val engine = profiles.engineId(name)
+            val profile = ProfileStore.getInstance().getOrCreateProfile(engine)
+            Setup(engine, hub.historyOf(name).map { it.url } + listOfNotNull(profiles.lastUrl(name)), profile.cookieManager, profile)
+        }
+        val visited = s.visited + old?.storage?.keys.orEmpty()
+        val cookies = ProfileData.cookies(app, s.cm, visited + old?.cookies.orEmpty().map { cookieUrl(it) }, System.currentTimeMillis() / 1000)
+        // WebView does not say which sites have saved something (getOrigins leaves localStorage out): ask those in the history and those with a cookie.
+        val cookied = cookies.mapNotNull { originOf("https://${it.domain}/") }
+        val origins = await<List<String>> { done -> s.profile.webStorage.getOrigins { map -> done((visited.mapNotNull(::originOf) + map.orEmpty().keys.mapNotNull { originOf(it.toString()) } + cookied).distinct().take(200)) } }
+        val storage = await<Map<String, Map<String, String>>> { done ->
+            ProfileData.readStorage(context, s.engine, origins) { all, silent -> done(all + old?.storage.orEmpty().filterKeys { it in silent }) }
+        }
+        return Logins(cookies, storage)
+    }
+
+    // ---- the wire ----
+
+    private class Answer(val body: ByteArray, val version: Long?) {
+        val json get() = runCatching { Json.read(String(body, Charsets.UTF_8)) as Map<*, *> }.getOrDefault(emptyMap<Any, Any>())
+    }
+    private class Refused(val status: Int, why: String) : IOException(why)
+
+    private fun request(method: String, path: String, body: ByteArray? = null, version: Long? = null): Answer {
+        val headers = mutableListOf("User-Agent" to "wisp")
+        if (body != null) headers.add("Content-Type" to if (method == "PUT") "application/octet-stream" else "application/json")
+        session?.let { headers.add("Authorization" to "Bearer $it"); headers.add("X-Wisp-User" to (prefs.getString("user", null) ?: "")) }
+        version?.let { headers.add("X-Wisp-Version" to "$it") }
+        return Http.send(Route.Direct, method, api + path, headers, body).use { r ->
+            val got = Answer(r.bytes(MAX_RECORD + 1024), r.header("X-Wisp-Version")?.toLongOrNull())
+            if (r.status !in 200..299) {
+                if (r.status == 401) { keep("session", null); show { it.copy(active = false, again = true, waiting = null) } }
+                throw Refused(r.status, got.json["error"] as? String ?: "The server answered ${r.status}.")
+            }
+            got
+        }
+    }
+
+    private fun post(path: String, vararg body: Pair<String, String>) = request("POST", path, Json.write(mapOf(*body)).toString().toByteArray()).json
+
+    private fun b64(b: ByteArray) = Base64.getUrlEncoder().withoutPadding().encodeToString(b)
+    private fun bytes(v: Any?) = Base64.getUrlDecoder().decode(v as? String ?: throw IOException("The server's answer made no sense."))
+
+    private fun words(e: Throwable): String = when (e) {
+        is Refused -> e.message!!
+        is GeneralSecurityException -> "What the server sent could not be opened. Nothing was changed."
+        is IOException -> "Could not reach wisp's server. " + e.message.orEmpty()
+        else -> "That did not work: ${e.javaClass.simpleName}"
+    }
+
+    // ---- threads ----
+
+    private fun background(work: () -> Unit) { worker.execute { runCatching(work).onFailure { Log.w("wisp", "account: ${it.javaClass.simpleName}") } } }
+
+    private fun job(busy: String, work: () -> Unit) {
+        if (state.busy != null) return
+        show { it.copy(busy = busy, error = null, unsaved = emptyList()) }
+        worker.execute {
+            val why = runCatching(work).exceptionOrNull()?.let(::words)
+            show { it.copy(busy = null, waiting = null, error = why) }
+        }
+    }
+
+    private fun <T> await(start: ((T) -> Unit) -> Unit): T {
+        val got = AtomicReference<Result<T>>()
+        val latch = CountDownLatch(1)
+        main.post { runCatching { start { got.set(Result.success(it)); latch.countDown() } }.onFailure { got.set(Result.failure(it)); latch.countDown() } }
+        if (!latch.await(10, TimeUnit.MINUTES)) throw IOException("This phone did not answer.")
+        return got.get().getOrThrow()
+    }
+
+    private fun <T> onMain(work: () -> T): T = if (Looper.myLooper() == Looper.getMainLooper()) work() else await { done -> done(work()) }
+
+    private companion object {
+        const val TICK_MS = 30_000L
+        const val SYNC_MS = 180_000L
+        const val MAX_WAIT_MS = 300_000L
+        const val MAX_RECORD = 6 * 1024 * 1024
+    }
+}

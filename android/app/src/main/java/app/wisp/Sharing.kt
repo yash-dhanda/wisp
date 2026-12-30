@@ -156,6 +156,9 @@ class Sharing(private val app: Application, private val context: Context, privat
         fun say(text: String) { if (me == sent) step(text) }
         fun fail(why: String) { if (me == sent) done(Result.failure(IOException(why))) }
         if (choice.logins && !ProfileData.canReadCookies()) return fail(NO_COOKIES)
+        if (choice.logins && hub.account.pending(name)) return hub.account.place(name) {
+            if (hub.account.pending(name)) fail("Could not put $name's logins in place.") else make(name, choice, me, wait, step, done)
+        }
         say(if (choice.logins) "Collecting $name's logins..." else "Packing $name...")
         val history = hub.historyOf(name)
         val visited = history.map { it.url } + listOfNotNull(hub.profiles.lastUrl(name))

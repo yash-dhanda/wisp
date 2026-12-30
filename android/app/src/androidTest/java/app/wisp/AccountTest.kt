@@ -1,0 +1,251 @@
+package app.wisp
+
+import android.Manifest
+import android.accessibilityservice.AccessibilityServiceInfo
+import android.os.Build
+import android.app.Application
+import java.io.File
+import android.view.accessibility.AccessibilityNodeInfo
+import android.os.Bundle
+import android.graphics.Bitmap
+import android.content.Intent
+import android.os.SystemClock
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.webkit.ProfileStore
+import java.util.Base64
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/**
+ * The account as two devices use it: this phone's wisp, and a second device made of the test itself. It needs the server on this
+ * computer (site/worker/dev.sh, port 8799), which an emulator reaches at 10.0.2.2; without one it is skipped.
+ */
+@RunWith(AndroidJUnit4::class)
+class AccountTest {
+    private val ins = InstrumentationRegistry.getInstrumentation()
+    private val app = ins.targetContext.applicationContext as Application
+    private val hub get() = (app as WispApp).hub
+    private val server = InstrumentationRegistry.getArguments().getString("account") ?: "http://10.0.2.2:8799/api/account"
+    private val password = "correct horse battery"
+    private val site = "https://example.com"
+
+    private fun <T> main(block: () -> T): T { var r: Result<T>? = null; ins.runOnMainSync { r = runCatching(block) }; return r!!.getOrThrow() }
+
+    private fun waitFor(what: String, seconds: Int = 60, ok: () -> Boolean) {
+        val end = SystemClock.uptimeMillis() + seconds * 1000
+        while (!ok()) {
+            if (SystemClock.uptimeMillis() > end) throw AssertionError("timed out waiting for $what: ${main { hub.account.state }}")
+            SystemClock.sleep(100)
+        }
+    }
+
+    private fun sync() {
+        var done: Result<String?>? = null
+        main { hub.account.sync { done = Result.success(it) } }
+        waitFor("a sync") { done != null }
+        assertNull(done!!.getOrNull())
+    }
+
+    /** The other device, speaking to the server as the design says. */
+    private inner class Device(val user: String) {
+        var session = ""
+        lateinit var key: ByteArray
+        private val b64 = Base64.getUrlEncoder().withoutPadding()
+
+        fun call(method: String, path: String, body: ByteArray? = null, version: Long? = null): Pair<ByteArray, Long?> {
+            val headers = mutableListOf("X-Wisp-User" to user, "Authorization" to "Bearer $session")
+            version?.let { headers.add("X-Wisp-Version" to "$it") }
+            return Http.send(Route.Direct, method, server + path, headers, body).use { r ->
+                val bytes = r.bytes(8_000_000)
+                check(r.status in 200..299) { "$method $path: ${r.status} ${String(bytes)}" }
+                bytes to r.header("X-Wisp-Version")?.toLong()
+            }
+        }
+        fun json(method: String, path: String, body: Map<String, String>? = null) = Json.read(String(call(method, path, body?.let { Json.write(it).toString().toByteArray() }).first)) as Map<*, *>
+        fun logIn(): String {
+            val root = AccountCrypto.root(user, password)
+            val got = json("POST", "/login", mapOf("user" to user, "auth" to b64.encodeToString(AccountCrypto.auth(root)), "device" to "Test laptop"))
+            session = got["session"] as String
+            key = AccountCrypto.unwrap(AccountCrypto.wrap(root), Base64.getUrlDecoder().decode(got["wrapped"] as String))
+            return got["state"] as String
+        }
+        fun records(): Map<String, Long> = (json("GET", "/records")["records"] as List<*>).associate { r -> (r as Map<*, *>).let { it["id"] as String to (it["version"] as Double).toLong() } }
+        fun read(id: String): Map<*, *> { val (bytes, v) = call("GET", "/records/$id"); return Json.read(String(AccountCrypto.openRecord(key, id, v!!, bytes))) as Map<*, *> }
+        fun write(id: String, version: Long, content: Map<*, *>) { call("PUT", "/records/$id", AccountCrypto.sealRecord(key, id, version, Json.write(content).toString().toByteArray()), version) }
+        fun named(name: String) = records().keys.filter { it != AccountRecord.SHARED_ID }.first { read(it)["name"] == name }
+    }
+
+    private fun cookieManager(name: String) = ProfileStore.getInstance().getOrCreateProfile(hub.profiles.engineId(name)).cookieManager
+
+    private fun signIn(name: String, value: String) {
+        var done = false
+        main { cookieManager(name).setCookie("$site/", "sid=$value; Path=/; Secure; Max-Age=86400") { done = true } }
+        waitFor("a cookie") { done }
+        main { ProfileData.writeStorage(app, hub.profiles.engineId(name), mapOf(site to mapOf("token" to value))) { done = false } }
+        waitFor("site storage") { !done }
+    }
+
+    private fun cookies(of: Map<*, *>) = (of["cookies"] as List<*>).map { (it as List<*>).let { c -> "${c[0]}=${c[1]}" } }
+
+    private val ui get() = ins.uiAutomation
+    private fun nodes(): List<AccessibilityNodeInfo> {
+        ui.clearCache()
+        fun inside(n: AccessibilityNodeInfo): List<AccessibilityNodeInfo> = listOf(n) + (0 until n.childCount).mapNotNull { n.getChild(it) }.flatMap(::inside)
+        return ui.windows.sortedByDescending { it.layer }.mapNotNull { it.root }.flatMap(::inside)
+    }
+    private fun find(text: String) = nodes().firstOrNull { it.text?.toString() == text || it.contentDescription?.toString() == text }
+    private fun see(text: String, seconds: Int = 30) = waitFor("\"$text\" on the screen", seconds) { find(text) != null }
+    private fun tap(text: String) {
+        var looks = 0
+        waitFor("\"$text\" to tap", 30) {
+            find(text) != null || false.also { if (++looks % 5 == 0) nodes().firstOrNull { n -> n.isScrollable }?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) }
+        }
+        // A heading may say the same as the button: the one that can be pressed.
+        val n = nodes().filter { it.text?.toString() == text || it.contentDescription?.toString() == text }
+            .firstNotNullOfOrNull { m -> generateSequence(m) { it.parent }.firstOrNull { it.isClickable } }
+        assertTrue("tapping $text", n?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true)
+        ins.waitForIdleSync()
+    }
+    private fun type(box: Int, what: String) {
+        val b = nodes().filter { it.isEditable }[box]
+        assertTrue(b.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, what) }))
+        ins.waitForIdleSync()
+    }
+    private fun shot(name: String) {
+        SystemClock.sleep(500)
+        val pic = ui.takeScreenshot() ?: return
+        File(app.filesDir, "shots").apply { mkdirs() }.let { File(it, "$name.png") }.outputStream().use { pic.compress(Bitmap.CompressFormat.PNG, 90, it) }
+    }
+
+    @Test fun theScreensLeadFromNothingToAnAccountAndOut() {
+        assumeTrue("no local account server", runCatching { Http.send(Route.Direct, "GET", "$server/state").use { it.status } }.isSuccess)
+        assumeTrue("this device's WebView cannot keep profiles apart", Engine.supported())
+        assertTrue("wisp already has profiles here", hub.profiles.names().isEmpty())
+        val user = "u" + SystemClock.elapsedRealtimeNanos().toString(36).takeLast(12)
+        main { hub.account.required = true; hub.account.api = server; hub.profiles.create("work"); hub.profiles.setSetting("battery_offered", 1); hub.setUpdateChecks(false) }
+        if (Build.VERSION.SDK_INT >= 33) ui.grantRuntimePermission(app.packageName, Manifest.permission.POST_NOTIFICATIONS)
+        ui.serviceInfo = ui.serviceInfo.apply { flags = flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS or AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS }
+        val activity = ins.startActivitySync(Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        try {
+            see("Make an account to keep using wisp. Your 1 profile moves into it, and you can log in with the same username and password on your other devices.")
+            shot("30-first-start")
+            tap("Make an account")
+            see("Password again")
+            type(0, user); type(1, password); type(2, password)
+            shot("31-make-account")
+            tap("Make account")
+            see("Your recovery code", 60)
+            shot("32-recovery-code")
+            tap("I saved it")
+            tap("Continue")
+            see("work", 60)
+            shot("33-signed-in")
+            tap("work"); see("Menu"); tap("Menu"); tap("Settings"); tap("Account: $user")
+            see("Sync now")
+            tap("Sync now")
+            see("Synced.", 60)
+            shot("34-settings-account")
+            tap("Log out"); see("wisp saves your profiles to the account, then removes them from this phone."); tap("Log out")
+            see("Make an account", 60)
+            shot("35-logged-out")
+            assertTrue(hub.profiles.names().isEmpty())
+            tap("Log in")
+            see("Forgot the password?")
+            type(0, user); type(1, password)
+            shot("36-log-in")
+            tap("Log in")
+            see("work", 60)
+        } finally {
+            var done = false
+            main { if (hub.account.state.active) hub.account.deleteAccount(password) { done = true } else done = true }
+            waitFor("the account to go") { done }
+            main { activity.finish(); hub.profiles.names().forEach { hub.delete(it) }; hub.account.required = false }
+        }
+    }
+
+    @Test fun profilesFollowTheAccountBetweenTwoDevices() {
+        assumeTrue("no local account server", runCatching { Http.send(Route.Direct, "GET", "$server/state").use { it.status } }.isSuccess)
+        assumeTrue("this device's WebView cannot keep profiles apart", Engine.supported() && ProfileData.canReadCookies())
+        assertTrue("wisp already has profiles here", hub.profiles.names().isEmpty())
+        val user = "t" + SystemClock.elapsedRealtimeNanos().toString(36).takeLast(12)
+        main { hub.account.required = false; hub.account.api = server; hub.profiles.create("work") }
+        signIn("work", "first")
+        main { hub.profiles.setLook("work", Look(zoom = 150)); hub.setPinned("work", true) }
+
+        // Making an account moves the profile that was already here into it.
+        main { hub.account.signUp(user, password) }
+        waitFor("the recovery code") { hub.account.state.recovery != null }
+        main { hub.account.recoverySaved() }
+        waitFor("the first sync") { hub.account.state.synced > 0 }
+        assertNull(hub.account.state.syncError)
+
+        // Another device logs in: this one is told, sends what changed, and lets the profiles go.
+        val laptop = Device(user)
+        assertEquals("waiting", laptop.logIn())
+        signIn("work", "changed")
+        main { hub.account.touched("work") }
+        sync()
+        assertEquals("Test laptop", hub.account.state.movedTo)
+        assertTrue(hub.profiles.names().isEmpty())
+        assertEquals("active", laptop.json("GET", "/state")["state"])
+        val id = laptop.named("work")
+        val record = laptop.read(id)
+        assertEquals(listOf("sid=changed"), cookies(record))
+        assertTrue(record["storage"].toString().contains("changed"))
+        assertEquals("150", record["zoom"])
+
+        // That device changes the profile, adds what only it knows, and makes another one.
+        laptop.write(id, laptop.records().getValue(id) + 1, record.toMutableMap<Any?, Any?>().apply {
+            put("laptop_only", "keep me"); put("cookies", listOf(listOf("sid", "from-laptop", "example.com", "/", "${System.currentTimeMillis() / 1000 + 86_400}", "so")))
+        })
+        laptop.write("ab".repeat(16), 1, mapOf("wisp" to "1", "name" to "extra", "flags" to "", "history" to emptyList<Any>(), "cookies" to emptyList<Any>(), "storage" to emptyList<Any>()))
+
+        // Back on the phone.
+        main { hub.account.logIn(user, password) }
+        waitFor("the other device") { hub.account.state.waiting != null || hub.account.state.busy == null }
+        main { hub.account.takeOverNow() }
+        waitFor("the login") { hub.account.state.busy == null && hub.account.state.synced > 0 }
+        assertNull(hub.account.state.error)
+        assertEquals(listOf("extra", "work"), hub.profiles.names())
+        assertTrue(hub.account.pending("work"))
+        assertEquals(150, hub.profiles.look("work").zoom)
+        main { hub.account.place("work") {} }
+        waitFor("its logins") { !hub.account.pending("work") }
+        assertEquals("sid=from-laptop", main { cookieManager("work").getCookie("$site/") })
+
+        // A sync right after sends nothing Android would have made up, and what the laptop added is still there.
+        main { hub.account.touched("work") }
+        sync()
+        main { hub.delete("extra") }
+        sync()
+
+        // Logging out removes the profiles here; logging in brings them back.
+        main { hub.account.logOut() }
+        waitFor("the log out") { !hub.account.state.active && hub.account.state.busy == null }
+        assertTrue(hub.account.state.unsaved.isEmpty())
+        assertTrue(hub.profiles.names().isEmpty())
+        assertEquals("active", laptop.logIn())
+        val after = laptop.read(id)
+        assertEquals("keep me", after["laptop_only"])
+        assertEquals(listOf("sid=from-laptop"), cookies(after))
+        assertTrue(after["storage"].toString().contains("changed"))
+        assertTrue("a deleted profile stays deleted", runCatching { laptop.call("GET", "/records/${"ab".repeat(16)}") }.isFailure)
+        laptop.call("POST", "/release")
+
+        main { hub.account.logIn(user, password) }
+        waitFor("the last login") { hub.account.state.busy == null && hub.account.state.active }
+        assertEquals(listOf("work"), hub.profiles.names())
+
+        // Leaving nothing behind.
+        var why: String? = "not yet"
+        main { hub.account.deleteAccount(password) { why = it } }
+        waitFor("the account to go") { why != "not yet" }
+        assertNull(why)
+        main { hub.delete("work") }
+    }
+}
