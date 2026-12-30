@@ -115,7 +115,9 @@ profile slept right after getting it, so a store is now held 1 s after its page 
 tests (36 skipped, none failing), `ios/mactest.sh` 5 of 5, `ios/accounttest.sh` 3 of 3, proxy leak tests 29 (2 skipped, none
 failing), `ios/screens.sh` on the five iPhones 80 run, 18 skipped, none failing.
 
-**Mac, open:** the same kind of loss: Cmd+Q shortly after signing in loses the sign-in. Being fixed on `mac/finish`.
+**Mac, open:** the same kind of loss: quitting within about 10 s of signing in to a site loses the sign-in. The fix on
+`mac/finish` (hold a data store 60 s) is not merged: a proxy change must not reuse the held store's old connections.
+Quit from the Dock now sends the last changes first (merged).
 
 **On the Windows PC (2026-12-31):** Android: 155 unit tests (10 skipped), 31 of 31 device tests on Android 14 and on Android 16,
 and `MeetTest` passed (one account made in the Windows app, taken over by an Android 16 emulator and back, proxied profile
@@ -123,8 +125,7 @@ included). Windows: 192 unit tests (1 ignored), `--apptest` 43, `--apptest accou
 and quit, restart, log out and log in by hand with the key file checked. One unit test failed once on the GNU toolchain
 (`userscripts::the_wrapper_runs_the_matching_scripts_at_their_time`) and not again.
 
-**Not tested:** real sites, a real iPhone with accounts, a real Android phone with accounts, Linux, VoiceOver. On the Mac,
-Dock > Quit skips the last sync (it is sent at the next start). There is no way to get a new recovery code, and the desktop only
+**Not tested:** real sites, a real iPhone with accounts, a real Android phone with accounts, Linux, VoiceOver. There is no way to get a new recovery code, and the desktop only
 passes bookmarks on, for it has no screen for them.
 
 Open on Android, not from accounts: while a profile has a proxy, a profile whose first page is on 127.0.0.1 or localhost gets
@@ -132,7 +133,7 @@ Open on Android, not from accounts: while a profile has a proxy, a profile whose
 
 Next, in this order:
 
-1. Review and merge `mac/finish` (sign-ins at Cmd+Q, sending before quitting from the Dock).
+1. Review and merge the rest of `mac/finish` (sign-ins when quitting soon after signing in), with its proxy test.
 2. Security review and break-it tests of accounts, and the deploy steps written down (branch `accounts/review`).
 3. Ask Yash before deploying the Worker, and again before each release. Before an iPhone release: the website's card and answer, above.
 4. After the Worker is deployed, put the accounts build on Yash's iPhone.
