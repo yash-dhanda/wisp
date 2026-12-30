@@ -5,6 +5,7 @@ pub mod mem;
 pub mod menu;
 pub mod proxy;
 pub mod quiet;
+pub mod storage;
 pub mod stores;
 pub mod window;
 

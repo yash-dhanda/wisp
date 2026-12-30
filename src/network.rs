@@ -170,6 +170,27 @@ pub fn forget(dir: &Path) {
     }
 }
 
+/// Give the profile in `dir` a new id for its site data, which so starts empty (`syncing`). Its proxy
+/// password is kept under that id on macOS: it is there under the new one before the old one goes.
+#[cfg(any(target_os = "macos", windows))]
+pub fn new_store_id(dir: &Path) -> io::Result<()> {
+    let id: [u8; 16] = crate::account::random();
+    #[cfg(target_os = "macos")]
+    let old = {
+        let hex = |id: &[u8]| id.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let old = hex(&fs::read(dir.join("store_id")).unwrap_or_default());
+        if let Some(pass) = secret::read(secret::service(dir), &old)? {
+            secret::write(secret::service(dir), &hex(&id), secret::LABEL, &pass)?;
+        }
+        crate::stores::made(&id);
+        old
+    };
+    write_atomic(&dir.join("store_id"), &id, false)?;
+    #[cfg(target_os = "macos")]
+    secret::remove(secret::service(dir), &old);
+    Ok(())
+}
+
 /// Write `data` to `path` so a reader sees the old file or the new one, never half of it: write a
 /// sibling `.tmp`, then rename it over. `private` makes it readable by the owner only (unix).
 pub fn write_atomic(path: &Path, data: &[u8], private: bool) -> io::Result<()> {
@@ -274,7 +295,7 @@ pub mod secret {
     pub fn service(dir: &Path) -> &'static str {
         if dir.starts_with(crate::data_root()) { "wisp" } else { "wisp-test" }
     }
-    const LABEL: &str = "Wisp proxy password";
+    pub const LABEL: &str = "Wisp proxy password";
     const UTF8: u32 = 0x0800_0100; // kCFStringEncodingUTF8
     const NOT_FOUND: i32 = -25300; // errSecItemNotFound
     const DUPLICATE: i32 = -25299; // errSecDuplicateItem
@@ -1074,6 +1095,23 @@ mod tests {
         // A line ending added by a text editor is not part of the password.
         fs::write(dir.0.join("network.secret"), "pw\n").unwrap();
         assert_eq!(load(&dir.0).pass, "pw");
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn a_profile_whose_site_data_starts_anew_keeps_its_password() {
+        let dir = Scratch::new();
+        save(&dir.0, &proxy(Kind::Http, 1, "u", "pw")).unwrap();
+        let old = crate::store_id(&dir.0).unwrap();
+        new_store_id(&dir.0).unwrap();
+        assert_ne!(crate::store_id(&dir.0).unwrap(), old);
+        assert_eq!(load_checked(&dir.0).unwrap().pass, "pw");
+        #[cfg(target_os = "macos")]
+        {
+            let old: String = old.iter().map(|b| format!("{b:02x}")).collect();
+            assert!(secret::read(secret::service(&dir.0), &old).unwrap().is_none(), "nothing is left under the old id");
+        }
+        forget(&dir.0);
     }
 
     #[test]

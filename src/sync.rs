@@ -11,6 +11,7 @@
 //!   sync, `b` too big to send.
 //! - `account_sending`: version and mark of what is on its way, so that an answer that got lost is
 //!   recognised.
+//! - `account_missed`: sites whose saved data could not be put into the web view.
 //!
 //! Every write replaces a whole file, and they are in such an order that wisp can be killed between
 //! any two. **A profile is removed only by `remove`, and only for what the server said in full.**
@@ -36,6 +37,7 @@ const ID: &str = "account_id";
 const RECORD: &str = "account_record";
 const CHANGED: &str = "account_changed";
 const SENDING: &str = "account_sending";
+const MISSED: &str = "account_missed";
 /// Records fetched at the same time.
 const AT_ONCE: usize = 6;
 /// After a round that took this long, another device may have come meanwhile.
@@ -323,6 +325,17 @@ impl Files {
         }
     }
 
+    /// The sites whose saved data the browser did not take when the profile was put in place: that they
+    /// have nothing now is no reason to erase what the account has.
+    pub fn missed(&self, name: &str) -> Vec<String> {
+        fs::read_to_string(self.root.join(name).join(MISSED)).unwrap_or_default().lines().map(str::to_string).collect()
+    }
+
+    pub fn miss(&self, name: &str, origins: &[String]) -> io::Result<()> {
+        let file = self.root.join(name).join(MISSED);
+        if origins.is_empty() { self.unlink(&file) } else { self.jot(&file, origins.join("\n").as_bytes()) }
+    }
+
     /// What the folder of a profile says about it.
     pub fn local(&self, name: &str) -> Local {
         let dir = self.root.join(name);
@@ -591,9 +604,11 @@ pub trait Desk {
     /// The server has all of it as it was read.
     fn clean(&mut self, id: String) -> Result<(), Fault>;
     fn progress(&mut self, what: &'static str, done: usize, all: usize);
+    /// What the server had is here.
+    fn pulled(&mut self);
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Goal {
     /// Only whether another device wants to take over.
     Look,
@@ -689,6 +704,8 @@ impl<D: Desk> Sync<'_, D> {
                 }
             }
         }
+
+        self.desk.pulled();
 
         // What was deleted here.
         for (id, version) in removed {
@@ -997,6 +1014,7 @@ mod tests {
             self.files.clean(&id, false).map_err(io_fault)
         }
         fn progress(&mut self, _: &'static str, _: usize, _: usize) {}
+        fn pulled(&mut self) {}
     }
 
     impl Device {

@@ -373,6 +373,17 @@
   textarea.tx.short { height: 64px; }
   textarea.tx { height: 160px; padding: 8px 10px; resize: vertical; font: 11px/1.4 ui-monospace, Consolas, monospace; }
 
+  /* The account. As a first screen it covers all of wisp; opened by the user it is a dialog like the others. */
+  #adlg.gate { background: var(--ground); }
+  #a-warn { box-shadow: inset 0 0 0 1.5px var(--danger); }
+  #a-code { font: 600 15px/1.9 ui-monospace, Consolas, monospace; text-align: center; padding: 10px; border-radius: var(--r); background: var(--layer-focus); box-shadow: var(--field); user-select: text; -webkit-user-select: text; overflow-wrap: normal; }
+  .busy-line { display: flex; gap: 8px; }
+  .busy-line[hidden] { display: none; }
+  .names { margin: 0; padding-left: 16px; display: block; max-height: 140px; overflow-y: auto; list-style: disc; font-size: 12.5px; }
+  .names li { display: list-item; min-height: 0; background: none; overflow-wrap: anywhere; }
+  .grid { display: flex; flex-wrap: wrap; gap: 8px; }
+  #o-acct-note.bad { color: var(--danger); }
+
   #err { margin-top: 6px; padding: 0 4px; font-size: 12px; line-height: 1.45; color: var(--danger); overflow-wrap: anywhere; }
   #err:empty { display: none; }
 
@@ -487,6 +498,10 @@
       <form id="o-dns-form" hidden><input id="o-dns-url" aria-label="Address of a DNS over HTTPS service" placeholder="dns.example.com" autocomplete="off" spellcheck="false"><button class="btn">Use</button></form>
       <p class="note" id="o-dns-note" role="status" hidden></p>
     </div>
+    <div id="o-acct-box" hidden>
+      <button class="btn" id="o-acct" title="Your account, syncing and logging out">Account…</button>
+      <p class="note" id="o-acct-note" role="status"></p>
+    </div>
     <button class="btn" id="o-scripts" title="Userscripts: add, switch on and off, update">Scripts…</button>
     <button class="btn" id="o-add" title="Add a profile someone sent you as a link">Add a shared profile…</button>
   </div>
@@ -597,6 +612,170 @@
         <button type="button" class="btn primary" id="s-inst-go">Install</button>
       </div>
     </div>
+  </div>
+</div>
+
+<div id="adlg" class="scrim" hidden>
+  <div class="dlg-drag" aria-hidden="true" onmousedown="if (event.button === 0) post('drag')"></div>
+  <div class="panel" role="dialog" aria-modal="true" aria-labelledby="a-title">
+    <h2 class="dlg-title" id="a-title" tabindex="-1"></h2>
+    <p class="note" id="a-intro" hidden></p>
+    <fieldset class="grp" id="a-which" hidden>
+      <legend class="sr">Do you have an account?</legend>
+      <div class="seg">
+        <label><input type="radio" name="a-which" id="a-which-make" value="make"><span>Make an account</span></label>
+        <label><input type="radio" name="a-which" id="a-which-login" value="login"><span>Log in</span></label>
+      </div>
+    </fieldset>
+    <p class="danger-note" id="a-warn" hidden>Anyone who logs in to this account gets all your profiles, already signed in to your sites. Do not share it. To hand over one profile, use Share.</p>
+    <div class="busy-line" id="a-busy" role="status" hidden><i class="spin" aria-hidden="true"></i><p class="note" id="a-busy-text"></p></div>
+    <p class="ferr" id="a-err" role="alert" hidden></p>
+
+    <form class="stack" id="a-make-view" hidden onsubmit="return false" autocomplete="off">
+      <div class="fld">
+        <label class="lbl" for="a-new-user">Username</label>
+        <input class="tx" id="a-new-user" maxlength="32" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="a-new-user-note">
+        <p class="note" id="a-new-user-note">3 to 32 letters, digits, dots, dashes or underscores.</p>
+      </div>
+      <div class="fld">
+        <label class="lbl" for="a-new-pass">Password<span class="opt">10 characters or more</span></label>
+        <input class="tx" id="a-new-pass" type="password" autocomplete="off" spellcheck="false">
+      </div>
+      <div class="fld">
+        <label class="lbl" for="a-new-pass2">The password again</label>
+        <input class="tx" id="a-new-pass2" type="password" autocomplete="off" spellcheck="false">
+      </div>
+      <div class="btns"><button type="submit" class="btn primary" id="a-make-go">Make account</button></div>
+    </form>
+
+    <form class="stack" id="a-login-view" hidden onsubmit="return false" autocomplete="off">
+      <div class="fld">
+        <label class="lbl" for="a-user">Username</label>
+        <input class="tx" id="a-user" maxlength="40" autocomplete="off" autocapitalize="off" spellcheck="false">
+      </div>
+      <div class="fld">
+        <label class="lbl" for="a-pass">Password</label>
+        <input class="tx" id="a-pass" type="password" autocomplete="off" spellcheck="false">
+        <button type="button" class="link" id="a-to-forgot">Forgot your password?</button>
+      </div>
+      <p class="note" id="a-stay">Your other device is logged out when you log in here. Downloads do not come along, and sites that keep their login in IndexedDB (WhatsApp Web, for one) ask you to sign in again.</p>
+      <div class="btns">
+        <button type="button" class="btn" data-a="close">Cancel</button>
+        <button type="submit" class="btn primary" id="a-login-go">Log in</button>
+      </div>
+    </form>
+
+    <form class="stack" id="a-forgot-view" hidden onsubmit="return false" autocomplete="off">
+      <p class="note">The recovery code you saved when you made the account lets you set a new password. Without either, nobody can open the account, wisp's maker included.</p>
+      <div class="fld">
+        <label class="lbl" for="a-f-user">Username</label>
+        <input class="tx" id="a-f-user" maxlength="40" autocomplete="off" autocapitalize="off" spellcheck="false">
+      </div>
+      <div class="fld">
+        <label class="lbl" for="a-f-code">Recovery code</label>
+        <input class="tx" id="a-f-code" maxlength="80" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX-…">
+      </div>
+      <div class="fld">
+        <label class="lbl" for="a-f-pass">New password<span class="opt">10 characters or more</span></label>
+        <input class="tx" id="a-f-pass" type="password" autocomplete="off" spellcheck="false">
+      </div>
+      <div class="fld">
+        <label class="lbl" for="a-f-pass2">The new password again</label>
+        <input class="tx" id="a-f-pass2" type="password" autocomplete="off" spellcheck="false">
+      </div>
+      <div class="btns">
+        <button type="button" class="btn" id="a-f-back">Back</button>
+        <button type="submit" class="btn primary" id="a-forgot-go">Set password and log in</button>
+      </div>
+    </form>
+
+    <div class="stack" id="a-code-view" hidden>
+      <p class="note">If you forget your password, only this code opens your account. It is shown this once. Keep it somewhere safe, away from this computer.</p>
+      <p id="a-code" tabindex="0" aria-label="Recovery code"></p>
+      <button type="button" class="btn" id="a-copy">Copy code</button>
+      <label class="chk"><input type="checkbox" id="a-saved"> <span>I saved it</span></label>
+      <div class="btns"><button type="button" class="btn primary" id="a-code-go" disabled>Continue</button></div>
+    </div>
+
+    <div class="stack" id="a-wait-view" hidden>
+      <div class="busy-line" id="a-wait-line" role="status"><i class="spin" aria-hidden="true"></i><p id="a-wait-text"></p></div>
+      <p class="note" id="a-wait-note"></p>
+      <div class="btns">
+        <button type="button" class="btn" id="a-skip" hidden>Use wisp now</button>
+        <button type="button" class="btn" id="a-again" hidden>Try again</button>
+        <button type="button" class="btn" id="a-now" hidden>Don't wait</button>
+      </div>
+    </div>
+
+    <div class="stack" id="a-account-view" hidden>
+      <dl class="kv" id="a-facts"></dl>
+      <p class="ferr" id="a-problem" hidden></p>
+      <ul class="names" id="a-troubles" hidden></ul>
+      <p class="note" id="a-done" role="status" hidden></p>
+      <div class="grid">
+        <button type="button" class="btn primary" id="a-relog" hidden>Log in again</button>
+        <button type="button" class="btn primary" id="a-sync">Sync now</button>
+        <button type="button" class="btn" id="a-to-password">Change password</button>
+        <button type="button" class="btn" id="a-to-logout">Log out</button>
+      </div>
+      <button type="button" class="link" id="a-to-erase" style="align-self:flex-start">Delete account…</button>
+      <div class="btns"><button type="button" class="btn" data-a="close">Close</button></div>
+    </div>
+
+    <form class="stack" id="a-password-view" hidden onsubmit="return false" autocomplete="off">
+      <div class="fld">
+        <label class="lbl" for="a-p-old">Password now</label>
+        <input class="tx" id="a-p-old" type="password" autocomplete="off" spellcheck="false">
+      </div>
+      <div class="fld">
+        <label class="lbl" for="a-p-new">New password<span class="opt">10 characters or more</span></label>
+        <input class="tx" id="a-p-new" type="password" autocomplete="off" spellcheck="false">
+      </div>
+      <div class="fld">
+        <label class="lbl" for="a-p-new2">The new password again</label>
+        <input class="tx" id="a-p-new2" type="password" autocomplete="off" spellcheck="false">
+      </div>
+      <div class="btns">
+        <button type="button" class="btn" data-a="back">Cancel</button>
+        <button type="submit" class="btn primary" id="a-password-go">Change password</button>
+      </div>
+    </form>
+
+    <div class="stack" id="a-logout-view" hidden>
+      <p>Your profiles are saved to your account, then removed from this device. Log in again, here or elsewhere, and they are back.</p>
+      <p class="note">Downloads stay here. Sites that keep their login in IndexedDB (WhatsApp Web, for one) ask you to sign in again.</p>
+      <div class="btns">
+        <button type="button" class="btn" data-a="back">Cancel</button>
+        <button type="button" class="btn primary" id="a-logout-go">Log out</button>
+      </div>
+    </div>
+
+    <div class="stack" id="a-leave-view" hidden>
+      <div class="busy-line" id="a-leave-busy" role="status"><i class="spin" aria-hidden="true"></i><p id="a-leave-text"></p></div>
+      <div class="stack" id="a-leave-ask" hidden>
+        <p>These profiles have changes that are not saved:</p>
+        <ul class="names" id="a-leave-names"></ul>
+        <p class="note" id="a-leave-why"></p>
+        <p class="danger-note">If you log out anyway, what is not saved is gone for good.</p>
+        <div class="btns" style="flex-wrap:wrap">
+          <button type="button" class="btn" id="a-stay-go">Cancel</button>
+          <button type="button" class="btn danger" id="a-leave-go">Log out anyway</button>
+          <button type="button" class="btn primary" id="a-retry">Try again</button>
+        </div>
+      </div>
+    </div>
+
+    <form class="stack" id="a-erase-view" hidden onsubmit="return false" autocomplete="off">
+      <p class="danger-note">This deletes the account and everything it kept from the server, at once and for good. Your profiles stay on this device, and wisp asks you to make an account again.</p>
+      <div class="fld">
+        <label class="lbl" for="a-e-pass">Password</label>
+        <input class="tx" id="a-e-pass" type="password" autocomplete="off" spellcheck="false">
+      </div>
+      <div class="btns">
+        <button type="button" class="btn" data-a="back">Cancel</button>
+        <button type="submit" class="btn danger" id="a-erase-go">Delete account</button>
+      </div>
+    </form>
   </div>
 </div>
 
@@ -882,6 +1061,7 @@
   // Cmd on macOS (where the menu bar usually takes these first), Ctrl elsewhere. Never Control on
   // a Mac: there Control+K and Control+F are text editing keys.
   document.addEventListener('keydown', e => {
+    if (A.gate || A.open) return acctKey(e);
     if (X.open) return shareKey(e);
     if (SC.open) return scriptKey(e);
     if (D.open) return dialogKey(e); // the dialog traps Tab and closes on Escape; no shortcut reaches the page behind it
@@ -1459,6 +1639,7 @@
     $(first).focus();
   }
   function scriptOpen(from) {
+    if (A.open) acctClose();
     if (!SC.open) { SC.open = true; SC.from = from || document.activeElement; $('sdlg').hidden = false; scriptErr(''); scriptView('list'); }
     post('scripts');
   }
@@ -1582,6 +1763,7 @@
     ($({ link: 'x-copy', paste: 'x-paste', cookies: 'x-text' }[v]) || $('x-title')).focus();
   }
   function shareShow(v, name, from) {
+    if (A.open) acctClose();
     if (D.open) closeDialog(false);
     if (SC.open) scriptClose();
     if (!X.open) { X.open = true; X.from = from || document.activeElement; X.key = from && $('list').contains(from) ? from.getAttribute('data-k') || '' : ''; $('xdlg').hidden = false; }
@@ -1741,6 +1923,207 @@
     shareView('done'); $('x-done').textContent = s.done;
   }
 
+  // ---- the account ----
+  // `A.s` is what Rust said last. With a `gate` the panel covers wisp and cannot be closed; else it is
+  // a dialog the user opened.
+  const A = { s: null, open: false, gate: '', view: '', from: null, busy: false, count: -1 };
+  const A_VIEWS = ['make', 'login', 'forgot', 'code', 'wait', 'account', 'password', 'logout', 'leave', 'erase'];
+  const A_TITLES = { make: 'Make an account', login: 'Log in', forgot: 'Forgotten password', code: 'Your recovery code', wait: 'Logging in', account: 'Account', password: 'Change password', logout: 'Log out of wisp?', leave: 'Logging out', erase: 'Delete the account?' };
+  const A_PASS = ['a-new-pass', 'a-new-pass2', 'a-pass', 'a-f-code', 'a-f-pass', 'a-f-pass2', 'a-p-old', 'a-p-new', 'a-p-new2', 'a-e-pass'];
+  const A_GO = ['a-make-go', 'a-login-go', 'a-forgot-go', 'a-password-go', 'a-erase-go', 'a-now', 'a-skip', 'a-again'];
+  const acctErr = m => { $('a-err').hidden = !m; $('a-err').textContent = m || ''; };
+  const profiles = n => n === 1 ? '1 profile' : n + ' profiles';
+  const when = ms => new Date(ms).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  // No password stays in the page once it is used or the view is left.
+  const acctForget = () => { for (const id of A_PASS) $(id).value = ''; };
+  function acctView(v) {
+    const start = A.gate === 'start', s = A.s;
+    if (A.view === v && !$('adlg').hidden) return acctWords();
+    acctForget(); acctErr(''); $('a-done').hidden = true;
+    A.view = v;
+    for (const n of A_VIEWS) $('a-' + n + '-view').hidden = n !== v;
+    $('a-which').hidden = !(start && (v === 'make' || v === 'login'));
+    $('a-which-make').checked = v === 'make'; $('a-which-login').checked = v === 'login';
+    $('a-warn').hidden = !(v === 'make' || v === 'login');
+    document.querySelector('#a-login-view [data-a="close"]').hidden = start;
+    if (v === 'login' && s.user) $('a-user').value = s.user;
+    if (v === 'code') { $('a-saved').checked = false; $('a-code-go').disabled = true; }
+    acctWords();
+    const first = { make: 'a-new-user', login: $('a-user').value ? 'a-pass' : 'a-user', forgot: $('a-f-user').value ? 'a-f-code' : 'a-f-user', code: 'a-copy', password: 'a-p-old', erase: 'a-e-pass' }[v];
+    $(first || 'a-title').focus();
+  }
+  // The words that change while a view is up.
+  function acctWords() {
+    const s = A.s, v = A.view, start = A.gate === 'start';
+    $('a-title').textContent = start && v === 'make' ? (s.count ? 'Make an account to keep using wisp' : 'Welcome to wisp') : v === 'wait' && s.gate === 'pull' && !s.step[0] ? 'Logged in' : A_TITLES[v];
+    let intro = '';
+    if (start && (v === 'make' || v === 'login')) {
+      const left = s.count ? (s.count === 1 ? ' One profile could not be saved to your account and is still here.' : ' ' + profiles(s.count) + ' could not be saved to your account and are still here.') : '';
+      if (s.moved) intro = (s.other ? 'You logged in on ' + s.other : 'You logged in on another device') + ', so your profiles moved there.' + left;
+      else if (s.note) intro = s.note;
+      else if (s.count && v === 'make') intro = (s.count === 1 ? 'Your profile moves' : 'Your ' + profiles(s.count) + ' move') + ' into it, and you can log in with the same username and password on your other devices.';
+      else if (s.count) intro = (s.count === 1 ? 'The profile' : 'The ' + profiles(s.count)) + ' on this device ' + (s.count === 1 ? 'joins' : 'join') + ' that account. One whose name is taken there gets "-2".';
+      else intro = 'All your profiles belong to one account. Log in on another device and they are there, already signed in.';
+    }
+    $('a-intro').hidden = !intro; $('a-intro').textContent = intro;
+    if (v === 'code') $('a-code').replaceChildren(...(s.code.match(/.{1,20}(?:-|$)/g) || [s.code]).flatMap((t, i) => i ? [el('br'), t] : [t]));
+    if (v === 'wait') {
+      const other = s.other || 'your other device', [what, done, all] = s.step;
+      const failed = s.problem && !s.syncing;
+      $('a-wait-line').hidden = !!failed;
+      $('a-wait-text').textContent = s.gate === 'wait' ? 'Getting the latest from ' + other + '…' : what === 'Getting' ? 'Getting your profiles: ' + done + ' of ' + all : 'Getting your profiles…';
+      $('a-wait-note').textContent = failed ? 'That did not work yet: ' + s.problem + ' wisp tries again by itself.' : s.gate === 'wait' ? other + ' is still sending what changed there. This takes 40 seconds at most.' : 'Each is ready to open once it is here. Its logins are put in place when you first open it.';
+      $('a-now').hidden = s.gate !== 'wait';
+      $('a-skip').hidden = $('a-again').hidden = !failed;
+    }
+    if (v === 'account') {
+      const one = (t, d) => [el('dt', { textContent: t }), el('dd', { textContent: d })];
+      const [what, done, all] = s.step;
+      $('a-facts').replaceChildren(...one('Username', s.user), ...one('This device', s.device), ...one('Last sync', s.syncing ? (what ? what + ' ' + done + ' of ' + all + '…' : 'Syncing…') : s.synced ? when(s.synced) : 'Not yet'));
+      const bad = s.out ? 'The server does not know this device any more. Your profiles are still here, and are not synced until you log in again.' : s.problem ? 'The last sync did not work: ' + s.problem + ' wisp tries again by itself.' : s.troubles.length ? 'Not everything is synced:' : '';
+      $('a-problem').hidden = !bad; $('a-problem').textContent = bad;
+      $('a-troubles').hidden = !s.troubles.length;
+      $('a-troubles').replaceChildren(...s.troubles.map(([n, why]) => el('li', { textContent: (n ? n + ': ' : '') + why })));
+      $('a-relog').hidden = !s.out; $('a-sync').hidden = s.out; $('a-sync').disabled = s.syncing;
+      $('a-to-password').disabled = $('a-to-erase').disabled = s.out;
+    }
+    if (v === 'leave') {
+      const asking = !!(s.leave && s.leave.names);
+      $('a-title').textContent = asking ? 'Not everything is saved' : A_TITLES.leave;
+      $('a-leave-busy').hidden = asking; $('a-leave-ask').hidden = !asking;
+      $('a-leave-text').textContent = s.step[0] === 'Sending' ? 'Saving your profiles: ' + s.step[1] + ' of ' + s.step[2] : 'Saving your profiles…';
+      if (asking) {
+        const names = s.leave.names.join('\n');
+        if ($('a-leave-names').dataset.now !== names) {
+          $('a-leave-names').dataset.now = names;
+          $('a-leave-names').replaceChildren(...s.leave.names.map(n => el('li', { textContent: n })));
+          $('a-title').focus();
+        }
+        $('a-leave-why').hidden = !s.leave.why; $('a-leave-why').textContent = s.leave.why;
+      } else $('a-leave-names').dataset.now = '';
+    }
+  }
+  // While it covers wisp, or is open, nothing behind it takes a click, a key or a screen reader.
+  function acctShow(on, gate) {
+    $('adlg').hidden = !on;
+    $('adlg').classList.toggle('gate', gate);
+    for (const n of document.body.children) if (n.id !== 'adlg' && n.tagName !== 'SCRIPT') n.inert = on;
+  }
+  function acctOpen(view, from) {
+    if (!A.s || A.gate) return;
+    if (D.open) closeDialog(false);
+    if (SC.open) scriptClose();
+    if (X.open) shareClose();
+    if (!A.open) A.from = from || document.activeElement;
+    A.open = true;
+    acctShow(true, false);
+    acctView(view);
+  }
+  function acctClose() {
+    if (!A.open) return;
+    A.open = false; A.view = '';
+    acctForget(); acctShow(false, false);
+    if (A.from && A.from.isConnected) A.from.focus();
+    A.from = null;
+  }
+  // Called from Rust: what the account is now. null: this wisp runs without one (its own tests).
+  function acct(s) {
+    const was = A.s;
+    A.s = s && typeof s === 'object' ? s : null;
+    $('o-acct-box').hidden = !A.s || !!A.s.gate;
+    if (!A.s) { A.gate = ''; acctShow(false, false); return; }
+    const gate = s.gate, before = A.gate;
+    A.gate = gate;
+    if (gate) {
+      if (D.open) closeDialog(false);
+      if (SC.open) scriptClose();
+      if (X.open) shareClose();
+      A.open = false; A.from = null;
+      acctShow(true, true);
+      const now = { start: ['make', 'login', 'forgot'].includes(A.view) ? A.view : s.moved ? 'login' : 'make', code: 'code', wait: 'wait', pull: 'wait', leave: 'leave' }[gate];
+      acctView(now);
+    } else if (before) {
+      A.view = ''; acctForget(); acctShow(false, false); $('find').focus();
+    } else if (A.open) {
+      // Logged in again.
+      if (was && was.out && !s.out) return acctNote(), acctView('account');
+      acctWords();
+    }
+    $('a-busy').hidden = !s.busy; $('a-busy-text').textContent = s.busy;
+    for (const id of A_GO) $(id).disabled = !!s.busy;
+    if (A.busy && !s.busy && s.error) { acctErr(s.error); const f = { make: 'a-new-pass', login: 'a-pass', forgot: 'a-f-code', password: 'a-p-old', erase: 'a-e-pass' }[A.view]; if (f) $(f).focus(); }
+    else if (s.error && !s.busy) acctErr(s.error);
+    A.busy = !!s.busy;
+    acctNote();
+  }
+  function acctNote() {
+    const s = A.s, n = s.troubles.length;
+    const bad = s.out ? 'Not syncing: log in again.' : s.problem ? 'Not synced: ' + s.problem : n ? (n === 1 ? '1 profile is' : n + ' profiles are') + ' not synced.' : '';
+    const text = bad || (s.syncing ? 'Syncing…' : s.synced ? 'Synced ' + when(s.synced) : '');
+    if ($('o-acct-note').textContent !== text) $('o-acct-note').textContent = text;
+    $('o-acct-note').classList.toggle('bad', !!bad);
+  }
+  // Called from Rust: what the user asked for in the dialog is done.
+  function acctdone(text) {
+    if (!A.open) return;
+    acctView('account');
+    $('a-done').textContent = text; $('a-done').hidden = false;
+  }
+  function acctKey(e) {
+    if (e.isComposing) return;
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); if (!A.gate) ['password', 'logout', 'erase', 'forgot', 'login'].includes(A.view) && !A.s.busy ? acctView('account') : acctClose(); return; }
+    if (e.key !== 'Tab') return;
+    const t = [...$('adlg').querySelectorAll('input, button, #a-code')].filter(n => !n.disabled && n.offsetParent !== null && (n.type !== 'radio' || n.checked));
+    const i = t.indexOf(document.activeElement);
+    if (!t.length) return e.preventDefault();
+    if (e.shiftKey ? i <= 0 : (i === -1 || i === t.length - 1)) { e.preventDefault(); t[e.shiftKey ? t.length - 1 : 0].focus(); }
+  }
+  // Send what was typed, and keep none of it. `why`: what is wrong with it.
+  function acctSend(cmd, values, why) {
+    if (A.s.busy) return false;
+    acctErr(why);
+    if (!why) { post(cmd + ':' + JSON.stringify(values)); acctForget(); }
+    return false;
+  }
+  const twice = (a, b) => $(a).value.length < 10 ? 'Use 10 characters or more for the password.' : $(a).value !== $(b).value ? 'The two passwords are not the same.' : '';
+  const typed = (...ids) => ids.map(id => $(id).value);
+  const badUser = id => $(id).value.trim() ? '' : 'Type your username.';
+  $('a-make-view').onsubmit = () => acctSend('acct_make', typed('a-new-user', 'a-new-pass'), badUser('a-new-user') || twice('a-new-pass', 'a-new-pass2'));
+  $('a-login-view').onsubmit = () => acctSend('acct_login', typed('a-user', 'a-pass'), badUser('a-user') || ($('a-pass').value ? '' : 'Type your password.'));
+  $('a-forgot-view').onsubmit = () => acctSend('acct_recover', typed('a-f-user', 'a-f-code', 'a-f-pass'), badUser('a-f-user') || ($('a-f-code').value.trim() ? '' : 'Type your recovery code.') || twice('a-f-pass', 'a-f-pass2'));
+  $('a-password-view').onsubmit = () => acctSend('acct_password', typed('a-p-old', 'a-p-new'), $('a-p-old').value ? twice('a-p-new', 'a-p-new2') : 'Type the password you have now.');
+  $('a-erase-view').onsubmit = () => acctSend('acct_erase', typed('a-e-pass'), $('a-e-pass').value ? '' : 'Type your password.');
+  for (const v of ['make', 'login']) $('a-which-' + v).onchange = () => {
+    // The keyboard stays on the switch, so arrow keys go back and forth.
+    acctView(v); $('a-which-' + v).focus();
+  };
+  $('a-to-forgot').onclick = () => { $('a-f-user').value = $('a-user').value; acctView('forgot'); };
+  $('a-f-back').onclick = () => acctView('login');
+  $('a-saved').onchange = () => { $('a-code-go').disabled = !$('a-saved').checked; };
+  $('a-code-go').onclick = () => { if ($('a-saved').checked) { $('a-code').replaceChildren(); post('acct_saved'); } };
+  $('a-copy').onclick = () => {
+    const box = el('textarea', { value: A.s.code });
+    $('a-code-view').append(box); box.select();
+    const ok = document.execCommand('copy');
+    box.remove(); $('a-copy').focus();
+    $('a-copy').textContent = ok ? 'Copied' : 'Could not copy';
+    setTimeout(() => { $('a-copy').textContent = 'Copy code'; }, 2000);
+  };
+  $('a-now').onclick = () => post('acct_now');
+  $('a-skip').onclick = () => post('acct_skip');
+  $('a-again').onclick = $('a-sync').onclick = () => post('acct_sync');
+  $('a-relog').onclick = () => acctView('login');
+  $('a-to-password').onclick = () => acctView('password');
+  $('a-to-logout').onclick = () => acctView('logout');
+  $('a-to-erase').onclick = () => acctView('erase');
+  $('a-logout-go').onclick = () => post('acct_logout');
+  $('a-stay-go').onclick = () => post('acct_stay');
+  $('a-leave-go').onclick = () => post('acct_leave');
+  $('a-retry').onclick = () => post('acct_retry');
+  for (const b of document.querySelectorAll('[data-a="close"]')) b.onclick = () => b.closest('#a-login-view') ? acctView('account') : acctClose();
+  for (const b of document.querySelectorAll('[data-a="back"]')) b.onclick = () => acctView('account');
+  $('o-acct').onclick = e => acctOpen('account', e.currentTarget);
+
   // Called from Rust after every state change. `extra` is missing from an older wisp: treat it as empty.
   function render(all, live, active, address, max, extra) {
     const x = extra && typeof extra === 'object' ? extra : {};
@@ -1766,6 +2149,7 @@
     showAds();
     draw();
     followState();
+    if ('account' in x) acct(x.account);
   }
 
   // Windows: ads and trackers on the site the profile on screen is on. How many were stopped, or a grey

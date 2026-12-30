@@ -6,7 +6,7 @@ use crate::{
     account::hash,
     json::{self, Json},
     network::Proxy,
-    share::{Cookie, Shared, Storage},
+    share::{self, Cookie, Shared, Storage},
     userscripts::js_string,
 };
 use std::collections::BTreeSet;
@@ -124,6 +124,14 @@ pub fn merge(base: Option<&str>, local: &Local, logins: Option<&Logins>) -> Opti
     Some(format!("{{{}}}", out.join(",")))
 }
 
+/// The sites a record knows of: those that saved something, then those in its history.
+pub fn origins(text: &str) -> Vec<String> {
+    let all = json::parse(text);
+    let rows = |key: &str| all.as_ref().and_then(|j| j.get(key)?.arr()).unwrap_or_default().iter().filter_map(|row| row.arr()?.first()?.str());
+    let mut seen = BTreeSet::new();
+    rows("storage").chain(rows("history")).filter_map(share::origin_of).filter(|o| seen.insert(o.clone())).collect()
+}
+
 /// Two records with the same content have the same mark, whatever order or spelling they came in.
 pub fn mark(text: &str) -> Option<String> {
     let Json::Obj(mut all) = json::parse(text)? else { return None };
@@ -213,6 +221,26 @@ mod tests {
         let text = merge(Some(PHONE), &Local { proxy: None, locked: true, ..local() }, None).unwrap();
         assert_eq!(get(&text, "proxy"), get(PHONE, "proxy"));
         assert!(Shared::from_json(&text).unwrap().locked);
+    }
+
+    /// Another platform may have a kind of proxy this one does not know.
+    #[test]
+    fn a_proxy_this_wisp_cannot_use_keeps_the_profile_locked_and_stays_in_the_record() {
+        let odd = PHONE.replace(r#"["socks5","p.example","1080","u","p"]"#, r#"["quantum","p.example","1080","u","p"]"#);
+        let got = Shared::from_json(&odd).unwrap();
+        assert!(got.locked && !got.proxy.is_on());
+        let text = merge(Some(&odd), &Local { proxy: None, locked: true, ..local() }, None).unwrap();
+        assert_eq!(get(&text, "proxy"), get(&odd, "proxy"));
+        for none in [r#"["none","","","",""]"#, "null"] {
+            assert!(!Shared::from_json(&PHONE.replace(r#"["socks5","p.example","1080","u","p"]"#, none)).unwrap().locked, "{none}");
+        }
+    }
+
+    #[test]
+    fn the_sites_a_record_knows_are_asked_too() {
+        assert_eq!(origins(PHONE), ["https://a.example", "https://b.example"]);
+        assert_eq!(origins(r#"{"wisp":"1","history":[["https://c.example/x?y","C"],["about:blank",""],["https://c.example/z","C"]]}"#), ["https://c.example"]);
+        assert!(origins("{").is_empty());
     }
 
     #[test]

@@ -313,7 +313,8 @@ impl Shared {
             pinned: flags.contains(&"pinned"),
             lite: flags.contains(&"lite"),
             seed,
-            locked: proxy.is_some() || flags.contains(&"lock"),
+            // One that has a proxy this wisp cannot read must not go out without it.
+            locked: proxy.is_some() || flags.contains(&"lock") || root.get("proxy").and_then(Json::arr).and_then(|f| f.first()?.str()).is_some_and(|kind| kind != "none"),
             proxy: proxy.unwrap_or_default(),
         })
     }
