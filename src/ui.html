@@ -646,7 +646,10 @@
         <label class="lbl" for="a-new-pass2">The password again</label>
         <input class="tx" id="a-new-pass2" type="password" autocomplete="off" spellcheck="false">
       </div>
-      <div class="btns"><button type="submit" class="btn primary" id="a-make-go">Make account</button></div>
+      <div class="btns">
+        <button type="button" class="btn" data-a="close">Cancel</button>
+        <button type="submit" class="btn primary" id="a-make-go">Make account</button>
+      </div>
     </form>
 
     <form class="stack" id="a-login-view" hidden onsubmit="return false" autocomplete="off">
@@ -1943,10 +1946,11 @@
     acctForget(); acctErr(''); $('a-done').hidden = true;
     A.view = v;
     for (const n of A_VIEWS) $('a-' + n + '-view').hidden = n !== v;
-    $('a-which').hidden = !(start && (v === 'make' || v === 'login'));
+    // Also when the server does not know this device any more: the account may have been deleted elsewhere.
+    $('a-which').hidden = !((start || s.out) && (v === 'make' || v === 'login'));
     if (v === 'make' || v === 'login') $('a-which-' + v).checked = true;
     $('a-warn').hidden = !(v === 'make' || v === 'login');
-    document.querySelector('#a-login-view [data-a="close"]').hidden = start;
+    for (const b of document.querySelectorAll('form [data-a="close"]')) b.hidden = start;
     if (v === 'login' && s.user) $('a-user').value = s.user;
     if (v === 'code') { $('a-saved').checked = false; $('a-code-go').disabled = true; }
     acctWords();
@@ -1982,7 +1986,7 @@
       const one = (t, d) => [el('dt', { textContent: t }), el('dd', { textContent: d })];
       const [what, done, all] = s.step;
       $('a-facts').replaceChildren(...one('Username', s.user), ...one('This device', s.device), ...one('Last sync', s.syncing ? (what ? what + ' ' + done + ' of ' + all + '…' : 'Syncing…') : s.synced ? when(s.synced) : 'Not yet'));
-      const bad = s.out ? 'The server does not know this device any more. Your profiles are still here, and are not synced until you log in again.' : s.problem ? 'The last sync did not work: ' + s.problem + ' wisp tries again by itself.' : s.troubles.length ? 'Not everything is synced:' : '';
+      const bad = s.out ? 'The server does not know this device any more. Your profiles are still here, and are not synced until you log in again, or make a new account if this one was deleted.' : s.problem ? 'The last sync did not work: ' + s.problem + ' wisp tries again by itself.' : s.troubles.length ? 'Not everything is synced:' : '';
       $('a-problem').hidden = !bad; $('a-problem').textContent = bad;
       $('a-troubles').hidden = !s.troubles.length;
       $('a-troubles').replaceChildren(...s.troubles.map(([n, why]) => el('li', { textContent: (n ? n + ': ' : '') + why })));
@@ -2073,7 +2077,7 @@
   }
   function acctKey(e) {
     if (e.isComposing) return;
-    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); if (!A.gate) ['password', 'logout', 'erase', 'forgot', 'login'].includes(A.view) && !A.s.busy ? acctView('account') : acctClose(); return; }
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); if (!A.gate) ['password', 'logout', 'erase', 'forgot', 'login', 'make'].includes(A.view) && !A.s.busy ? acctView('account') : acctClose(); return; }
     if (e.key !== 'Tab') return;
     const t = [...$('adlg').querySelectorAll('input, button, #a-code')].filter(n => !n.disabled && n.offsetParent !== null && (n.type !== 'radio' || n.checked));
     const i = t.indexOf(document.activeElement);
@@ -2122,7 +2126,7 @@
   $('a-stay-go').onclick = () => post('acct_stay');
   $('a-leave-go').onclick = () => post('acct_leave');
   $('a-retry').onclick = () => post('acct_retry');
-  for (const b of document.querySelectorAll('[data-a="close"]')) b.onclick = () => b.closest('#a-login-view') ? acctView('account') : acctClose();
+  for (const b of document.querySelectorAll('[data-a="close"]')) b.onclick = () => b.closest('form') ? acctView('account') : acctClose();
   for (const b of document.querySelectorAll('[data-a="back"]')) b.onclick = () => acctView('account');
   $('o-acct').onclick = e => acctOpen('account', e.currentTarget);
 

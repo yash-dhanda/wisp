@@ -706,6 +706,40 @@ impl Lab {
             lab.settled("far")?;
             ensure(lab.site.seen()[from..].len() <= 2, "more than the page was asked for")
         })?;
+        self.check("quitting sends what changed, and the next start is logged in without the server", |lab| {
+            lab.say("open:work")?;
+            let from = lab.site.seen().len();
+            lab.say(&format!("go:{page}?quit"))?;
+            lab.asked("/in?quit", &["sid=secret1"], from)?;
+            lab.settled("work")?;
+            let now = lab.act(|app| {
+                app.save_awake();
+                app.account_quit()
+            })?;
+            ensure(!now, "it did not wait for the last change")?;
+            lab.within(Duration::from_secs(12), "wisp to end", |app, _| app.account.quit_now().then_some(()))?;
+            ensure(lab.app.account.files.unsaved().is_empty(), &format!("not sent: {:?}", lab.app.account.files.unsaved()))?;
+            lab.act(App::close_all)?;
+            lab.idle(300);
+            // Started again on the same folder, while the server cannot be reached.
+            let root = lab.app.root.clone();
+            let other = lab.other.take().ok_or("no other device")?;
+            drop(std::mem::replace(&mut lab.app, other));
+            let again = lab.device(&root, "http://127.0.0.1:9/api/account")?;
+            lab.other = Some(std::mem::replace(&mut lab.app, again));
+            lab.shows("typeof acct", "function")?;
+            let from = lab.site.seen().len();
+            lab.act(|app| app.restore().map_err(|e| e.to_string()))??;
+            lab.asked("/in?quit", &["sid=secret1"], from)?;
+            lab.shows("[A.gate, $('adlg').hidden, S.all.join('+')].join()", ",true,far+work")?;
+            lab.act(App::sync_look)?;
+            lab.holds("$('o-acct-note').textContent.startsWith('Not synced')")?;
+            ensure(lab.app.names().len() == 2, "a profile is gone")?;
+            lab.app.account.api = Some(api.to_string());
+            lab.click("$('o-acct').click(); $('a-sync').click()")?;
+            lab.holds("A.s.problem === '' && !A.s.syncing && $('o-acct-note').textContent.startsWith('Synced')")?;
+            lab.click("acctClose()")
+        })?;
         self.check("changing the password needs the old one", |lab| {
             lab.click("$('o-acct').click(); $('a-to-password').click(); $('a-p-old').value='not this one'; $('a-p-new').value=$('a-p-new2').value='0123456789'; $('a-password-go').click()")?;
             lab.holds("A.view === 'password' && !A.s.busy && $('a-err').textContent !== ''")?;
@@ -822,6 +856,31 @@ impl Lab {
             let from = lab.site.seen().len();
             lab.say("open:office-2")?;
             lab.asked("/in", &["sid=secret1"], from)
+        })?;
+        self.check("an account deleted from another device takes nothing from this one, which can make a new one", |lab| {
+            lab.settled("office-2")?;
+            let wire = crate::account::Net(api.to_string());
+            let root = crate::account::Root::new(&user, &password);
+            let there = crate::account::login(&wire, &user, &root, "Elsewhere").map_err(|e| e.text())?;
+            let there = crate::account::Session { wire: &wire, user: &user, token: &there.session };
+            there.now().and_then(|_| there.erase(&root)).map_err(|e| e.text())?;
+            let names = lab.app.names();
+            lab.act(App::sync_look)?;
+            lab.holds("A.gate === '' && A.s.out && $('o-acct-note').textContent.includes('log in again')")?;
+            ensure(lab.app.names() == names && lab.app.live.contains_key("office-2"), "a profile went, or was closed")?;
+            lab.click("$('o-acct').click(); $('a-relog').click()")?;
+            lab.holds("A.view === 'login' && !$('a-which').hidden")?;
+            lab.click(&format!("$('a-which-make').click(); $('a-new-user').value='{user}'; $('a-new-pass').value=$('a-new-pass2').value='{password}'; $('a-make-go').click()"))?;
+            lab.shows("[A.gate, A.view].join()", "code,code")?;
+            lab.click("$('a-saved').click(); $('a-code-go').click()")?;
+            lab.synced()?;
+            ensure(lab.app.names() == names, "a profile is gone")?;
+            lab.holds("!A.s.out && A.s.problem === ''")
+        })?;
+        self.check("nothing about the account went through a profile's proxy", |lab| {
+            let at = api.trim_start_matches("http://").split('/').next().unwrap_or_default();
+            ensure(!mock.asked().iter().any(|a| a.contains(at)), "a request went through the proxy")?;
+            ensure(!lab.site.seen().iter().any(|(path, _)| path.contains("account")), "a request went to a site")
         })
     }
 }
