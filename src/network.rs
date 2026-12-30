@@ -170,6 +170,15 @@ pub fn forget(dir: &Path) {
     }
 }
 
+/// Whether saving `new` would give the profile in `dir` another way out. A password of `KEEP` is the
+/// stored one. A proxy that cannot be read counts as another.
+#[cfg(target_os = "macos")]
+pub fn changes(dir: &Path, new: &Proxy) -> bool {
+    let Ok(old) = load_checked(dir) else { return true };
+    let pass = if new.pass == KEEP { old.pass.clone() } else { new.pass.clone() };
+    old != Proxy { pass: if new.kind == Kind::None { String::new() } else { pass }, ..new.clone() }
+}
+
 /// Give the profile in `dir` a new id for its site data, which so starts empty (`syncing`). Its proxy
 /// password is kept under that id on macOS: it is there under the new one before the old one goes.
 #[cfg(any(target_os = "macos", windows))]
@@ -1098,6 +1107,22 @@ mod tests {
     }
 
     #[cfg(any(target_os = "macos", windows))]
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn only_another_way_out_counts_as_a_change() {
+        let dir = Scratch::new();
+        let proxy = Proxy { kind: Kind::Socks5, host: "10.0.0.1".into(), port: 1080, user: "u".into(), pass: "p".into() };
+        assert!(!changes(&dir.0, &Proxy::default()), "direct stays direct");
+        assert!(changes(&dir.0, &proxy));
+        save(&dir.0, &proxy).unwrap();
+        assert!(!changes(&dir.0, &proxy));
+        assert!(!changes(&dir.0, &Proxy { pass: KEEP.into(), ..proxy.clone() }), "the stored password, kept");
+        assert!(changes(&dir.0, &Proxy { pass: "q".into(), ..proxy.clone() }));
+        assert!(changes(&dir.0, &Proxy { port: 1081, ..proxy.clone() }));
+        assert!(changes(&dir.0, &Proxy::default()), "taking it off");
+        forget(&dir.0);
+    }
+
     #[test]
     fn a_profile_whose_site_data_starts_anew_keeps_its_password() {
         let dir = Scratch::new();

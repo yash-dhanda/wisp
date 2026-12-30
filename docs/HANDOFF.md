@@ -115,11 +115,10 @@ profile slept right after getting it, so a store is now held 1 s after its page 
 tests (36 skipped, none failing), `ios/mactest.sh` 5 of 5, `ios/accounttest.sh` 3 of 3, proxy leak tests 29 (2 skipped, none
 failing), `ios/screens.sh` on the five iPhones 80 run, 18 skipped, none failing.
 
-**OPEN AND SERIOUS, proxy leak on the Mac:** a profile that has loaded a site and is then given a proxy still reaches that
-site directly; a change from proxy A to proxy B keeps using A. A profile that has its proxy from the start is fine.
-`wisp --apptest proxy-change` shows it (fails; not part of the normal run). Restarting the network process was not reliable.
-Likely fix: a new data store id when the proxy changes, with the sign-ins carried over. The iPhone is untested and may
-have the same fault. It breaks the proxy rule below: fix before any Mac or iPhone release.
+**Proxy set or changed on the Mac (fixed 2026-12-31):** an awake profile that got a proxy went on connecting directly, and one
+changed from proxy A to B stayed on A. A new proxy now gives the profile a new data store, with its cookies and local storage
+carried over (other site data, such as IndexedDB, is not). Checked by `wisp --apptest proxy-change`, which asks for
+`example.com` and so needs the internet. Do not judge a proxy by `127.0.0.1`: WebKit treats it apart. The iPhone is being checked.
 
 **Mac, sign-ins:** Quit (Dock or Cmd+Q) now sends the last changes and keeps a fresh sign-in (merged). A profile put to
 sleep seconds before a quit can still lose one.
@@ -145,7 +144,7 @@ Open on Android, not from accounts: while a profile has a proxy, a profile whose
 
 Next, in this order:
 
-1. Fix the proxy leak (Mac; then test the iPhone).
+1. Check that the iPhone takes a changed proxy (by a real site name).
 2. Settle and merge `accounts/review`; fix the two Android losses on the Windows PC.
 3. Ask Yash before deploying the Worker, and again before each release. Before an iPhone release: the website's card and answer, above.
 4. After the Worker is deployed, put the accounts build on Yash's iPhone.

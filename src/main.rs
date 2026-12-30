@@ -413,6 +413,10 @@ struct App {
     /// The user quit from the Dock: AppKit waits to be told that wisp may end.
     #[cfg(target_os = "macos")]
     by_dock: bool,
+    /// The self-test sends commands with no event loop to move a profile's logins in, so there a
+    /// new proxy is put on the store the profile has. `--apptest proxy-change` checks the move.
+    #[cfg(target_os = "macos")]
+    keeps_store: bool,
     /// Profiles with a `pinned` / `lite` marker file in their folder. Read from disk once at
     /// start and changed together with the markers, so `sync` and `evict` touch no files.
     pinned: BTreeSet<String>,
@@ -557,6 +561,8 @@ impl App {
             floor_mb,
             #[cfg(target_os = "macos")]
             by_dock: false,
+            #[cfg(target_os = "macos")]
+            keeps_store: false,
             pinned: BTreeSet::new(),
             lite: BTreeSet::new(),
             net: BTreeMap::new(),
@@ -1471,6 +1477,21 @@ impl App {
         let _ = dir;
     }
 
+    /// (macOS) A new, empty data store for `name`, and the old one removed once WebKit lets go of it.
+    #[cfg(target_os = "macos")]
+    fn renew_store(&mut self, name: &str) -> Res {
+        let dir = self.root.join(name);
+        let old = fs::read(dir.join("store_id")).ok().and_then(|id| <[u8; 16]>::try_from(id).ok());
+        network::new_store_id(&dir)?; // first: should it fail, the store in use must not be removed
+        if let Some(id) = old {
+            let mut pending = self.forget.lock().unwrap();
+            pending.insert(id, (0, None));
+            Self::save_forget(&self.root.join(".forget"), &pending);
+        }
+        self.forget_stores();
+        Ok(())
+    }
+
     /// Give `old` the name `new`, which is free, with everything that goes by its name.
     fn rename(&mut self, old: &str, new: &str) -> Res {
         self.yield_read();
@@ -1590,6 +1611,24 @@ impl App {
                     }
                     _ => None,
                 };
+                // macOS: WebKit keeps to the way out a data store first had, so a proxy set or changed on a
+                // used one is not obeyed, for new connections either. The profile gets a new store, and its
+                // logins go along. (One that waits for the account gets one when they are put in place. Taking
+                // a proxy off needs none of this: going direct is what is asked for.)
+                #[cfg(target_os = "macos")]
+                if net.is_on() && !self.keeps_store && dir.join("store_id").is_file() && !self.waits(&name) && network::changes(&dir, &net) {
+                    self.yield_read();
+                    if self.sharing.busy() {
+                        return Err("wisp is still busy with another profile. Try again in a moment.".into());
+                    }
+                    let (wake, seen) = (self.live.contains_key(&name), self.active.as_deref() == Some(name.as_str()));
+                    if let Some(p) = self.live.get(&name) {
+                        let list = sharing::cookies(&p.view).map_err(|e| format!("Nothing was changed: {name} did not hand over its logins ({e}). Put it to sleep and try again."))?;
+                        self.shut(&name);
+                        self.sharing.keep(&name, list, true);
+                    }
+                    return self.share_move(&name, false, wake, seen, Some(net));
+                }
                 network::save(&dir, &net)?; // a password of `network::KEEP` leaves the stored one
                 self.remember_net(&name);
                 self.touch(&name, "s");
@@ -1607,7 +1646,7 @@ impl App {
                     {
                         relay.dismiss(&name);
                     }
-                    return self.share_move(&name, was, wake, seen);
+                    return self.share_move(&name, was, wake, seen, None);
                 }
                 // A proxy changed on a live store only reaches new connections: sleep, then wake.
                 if self.live.contains_key(&name) {

@@ -37,7 +37,7 @@ struct Lab {
 type Check = Result<(), String>;
 
 /// `only`: "second-lock" only counts UDP, with the WebRTC switches left out, so that the second lock
-/// stands alone; "proxy-change" shows a leak that is not fixed yet; "accounts" does only that part, and "iphone" the one with wisp on an iPhone (ios/mactest.sh).
+/// stands alone; "proxy-change" is a proxy set on a used profile; "accounts" does only that part, and "iphone" the one with wisp on an iPhone (ios/mactest.sh).
 pub fn run(only: &str) -> Check {
     #[cfg(windows)]
     crate::winproxy::NO_WEBRTC_SWITCH.store(only == "second-lock", std::sync::atomic::Ordering::Relaxed);
@@ -136,7 +136,12 @@ impl Lab {
 
     /// What a click in the sidebar would send.
     fn say(&mut self, word: &str) -> Check {
-        self.act(|app| app.on_ui(word).map(drop).map_err(|e| e.to_string()))?
+        self.act(|app| app.on_ui(word).map(drop).map_err(|e| e.to_string()))??;
+        // A new proxy can take the profile's logins to a new store first (Windows, macOS).
+        match word.strip_prefix("netset:").and_then(|rest| rest.split_once('\t')) {
+            Some((name, _)) => self.until("the profile's logins to be moved", |app, _| (!app.sharing.moving(name)).then_some(())),
+            None => Ok(()),
+        }
     }
 
     fn idle(&mut self, ms: u64) {
@@ -563,46 +568,54 @@ impl Lab {
 /// site and then gets a proxy still reaches that site directly (macOS; seen with the old release of the data
 /// store too, and after the store was gone).
 impl Lab {
+    /// The pages are asked for by a real site's name: a browser treats this computer's own address apart, so it shows
+    /// nothing about a site. Only a proxy brings that name to the server here; a request sent direct reaches the real site.
     fn proxy_change(&mut self) -> Check {
-        self.check("a proxy set on a profile takes all that it loads from then on", |lab| {
+        self.check("a proxy set or changed on a profile takes all that it loads from then on, and it stays signed in", |lab| {
+            const REAL: &str = "http://example.com";
             let (port, got) = kept_open().map_err(|e| e.to_string())?;
-            let at = |lab: &mut Lab, path: &str, from: usize| lab.until(&format!("{path} to be asked for"), |_, _| got.lock().unwrap()[from..].iter().any(|r| r.1 == path).then_some(()));
+            let arrives = |lab: &mut Lab, path: &str, from: usize| lab.within(Duration::from_secs(15), path, |_, _| got.lock().unwrap()[from..].iter().any(|r| r.1 == path).then_some(())).is_ok();
             let mut wrong = Vec::new();
             for kind in [Kind::Http, Kind::Socks5] {
-                let mock = relay::upstream(kind, port, "alice", "s3cret");
-                for asleep in [false, true] {
-                    let name = format!("kept-{}-{asleep}", kind.word());
-                    lab.say(&format!("newprofile:{name}\tnone\t\t\t\t"))?;
-                    for page in ["one", "two"] {
-                        let path = format!("/{name}-{page}");
-                        let from = got.lock().unwrap().len();
-                        lab.say(&format!("go:http://127.0.0.1:{port}{path}"))?;
-                        at(lab, &path, from)?;
-                        lab.settled(&name)?;
-                    }
+                let (first, then) = (relay::upstream(kind, port, "alice", "s3cret"), relay::upstream(kind, port, "alice", "s3cret"));
+                let through = |mock: u16| format!("{}\t127.0.0.1\t{mock}\talice\ts3cret", kind.word());
+                for (proxied, asleep) in [(false, false), (false, true), (true, false), (true, true)] {
+                    let name = format!("kept-{}-{proxied}-{asleep}", kind.word());
+                    let start = if proxied { through(first.port) } else { "none\t\t\t\t".to_string() };
+                    lab.say(&format!("newprofile:{name}\t{start}"))?;
+                    lab.say(&format!("go:{REAL}/{name}-one"))?;
+                    lab.idle(3000);
+                    lab.settled(&name)?;
+                    // Signed in, and something saved, as a site would.
+                    lab.act(|app| app.live.get(&name).map(|p| p.view.evaluate_script("localStorage.setItem('k','kept');document.cookie='sid=1; path=/; max-age=3600'")))?;
+                    lab.idle(1000);
                     let open: Vec<usize> = got.lock().unwrap().iter().map(|r| r.0).collect();
                     if asleep {
                         lab.say(&format!("close:{name}"))?;
                     }
-                    let (from, asked) = (got.lock().unwrap().len(), mock.asked().len());
-                    lab.say(&format!("netset:{name}\t{}\t127.0.0.1\t{}\talice\ts3cret", kind.word(), mock.port))?;
+                    let asked_first = first.asked().len();
+                    let from = got.lock().unwrap().len();
+                    lab.say(&format!("netset:{name}\t{}", through(then.port)))?;
                     if asleep {
                         lab.say(&format!("open:{name}"))?;
                     }
                     lab.until("the profile to be back", |app, _| app.live.contains_key(&name).then_some(()))?;
                     lab.settled(&name)?;
                     let path = format!("/{name}-after");
-                    lab.say(&format!("go:http://127.0.0.1:{port}{path}"))?;
-                    at(lab, &path, from)?;
-                    lab.idle(500);
-                    let since = got.lock().unwrap()[from..].to_vec();
-                    let old = since.iter().filter(|r| open.contains(&r.0)).count();
-                    let mut new: Vec<usize> = since.iter().map(|r| r.0).filter(|c| !open.contains(c)).collect();
-                    new.sort_unstable();
-                    new.dedup();
-                    let through = mock.asked().len() - asked;
-                    if old > 0 || new.len() > through {
-                        wrong.push(format!("{name}: {old} of {} requests on a connection from before, {} new connections, {through} through the proxy", since.len(), new.len()));
+                    lab.say(&format!("go:{REAL}{path}"))?;
+                    if !arrives(lab, &path, from) {
+                        wrong.push(format!("{name}: went direct"));
+                    } else {
+                        let saved = arrives(lab, "/store-kept", from);
+                        let kept = lab.act(|app| app.live.get(&name).and_then(|p| crate::sharing::cookies(&p.view).ok()))?.unwrap_or_default();
+                        let old = got.lock().unwrap()[from..].iter().filter(|r| open.contains(&r.0)).count();
+                        let stray = first.asked().len() - asked_first;
+                        if !saved || !kept.iter().any(|c| c.name == "sid") {
+                            wrong.push(format!("{name}: signed out (saved data kept: {saved})"));
+                        }
+                        if old > 0 || stray > 0 {
+                            wrong.push(format!("{name}: {old} requests on a connection from before, {stray} new ones through the old proxy"));
+                        }
                     }
                     lab.say(&format!("close:{name}"))?;
                 }
@@ -1143,8 +1156,9 @@ fn kept_open() -> std::io::Result<(u16, Arc<Mutex<Vec<(usize, String)>>>)> {
                     let path = String::from_utf8_lossy(&head).split(' ').nth(1).unwrap_or_default().to_string();
                     head.clear();
                     log.lock().unwrap().push((n, path));
-                    let body = "<!doctype html><title>kept</title>";
-                    let answer = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nCache-Control: no-store\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+                    // The first pages sign in and save something; the last one says what is still saved.
+                    let body = "<!doctype html><title>kept</title><link rel=icon href='data:,'><script>if(location.pathname.endsWith('-after'))fetch('/store-'+localStorage.getItem('k'));else if(location.pathname.startsWith('/kept-'))localStorage.setItem('k','kept')</script>";
+                    let answer = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nCache-Control: no-store\r\nSet-Cookie: sid=1; Path=/; HttpOnly\r\nContent-Length: {}\r\n\r\n{body}", body.len());
                     if s.write_all(answer.as_bytes()).is_err() {
                         break;
                     }
