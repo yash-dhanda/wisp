@@ -29,6 +29,13 @@ struct AccountGate<Content: View>: View {
 
 private enum WayIn: Hashable { case make, logIn, recover }
 
+/// A line of text that is a button, as tall as a finger needs. A frame around the button would not widen what can be tapped.
+private struct Plain: View {
+    let title: String
+    init(_ title: String) { self.title = title }
+    var body: some View { Text(title).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle()) }
+}
+
 private struct WaysIn: ViewModifier {
     func body(content: Content) -> some View {
         content.navigationDestination(for: WayIn.self) { way in
@@ -70,7 +77,7 @@ private struct StartView: View {
                 VStack(spacing: 12) {
                     big("Make an Account", .make).buttonStyle(.borderedProminent)
                     big("Log In", .logIn).buttonStyle(.bordered)
-                    if account.needsLogin { Button("Not Now") { account.notNow() }.frame(minHeight: 44) }
+                    if account.needsLogin { Button { account.notNow() } label: { Plain("Not Now") } }
                 }
                 .controlSize(.large)
                 .padding(.horizontal, 24)
@@ -319,7 +326,7 @@ private struct JoiningView: View {
                     Text(problem).foregroundStyle(.red)
                     Button("Try Again") { Task { await account.sync(.look) } }.buttonStyle(.bordered).controlSize(.large)
                 }
-                Button("Cancel") { Task { await account.cancelJoining() } }.frame(minHeight: 44)
+                Button { Task { await account.cancelJoining() } } label: { Plain("Cancel") }
             }
             .multilineTextAlignment(.center)
             .frame(maxWidth: .infinity)
@@ -350,7 +357,7 @@ private struct MovedView: View {
                     if !account.note.kept.isEmpty {
                         Text("Still on this iPhone, because the account does not have \(account.note.kept.count == 1 ? "it" : "them"):").bold()
                         UnsyncedList(list: account.note.kept)
-                        Text("They join your account when you log in here.").foregroundStyle(.secondary)
+                        Text(account.note.kept.count == 1 ? "It joins your account when you log in here." : "They join your account when you log in here.").foregroundStyle(.secondary)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -359,7 +366,7 @@ private struct MovedView: View {
             .safeAreaInset(edge: .bottom) {
                 VStack(spacing: 12) {
                     NavigationLink(value: WayIn.logIn) { Text("Log In").frame(maxWidth: .infinity) }.buttonStyle(.borderedProminent)
-                    NavigationLink("Make Another Account", value: WayIn.make).frame(minHeight: 44)
+                    NavigationLink(value: WayIn.make) { Plain("Make Another Account") }
                 }
                 .controlSize(.large)
                 .disabled(account.phase == .moving)

@@ -243,7 +243,7 @@ final class AccountKeeper: ObservableObject {
         if needsLogin { soon = nil; return }
         // The page on screen may have changed without saying so: it is read, but that is not a change yet.
         if let shown = hub.state.active, UIApplication.shared.applicationState == .active { touched.insert(shown) }
-        let changed = !touched.isEmpty || note.marks || !note.deleted.isEmpty || missing
+        let changed = !touched.isEmpty || note.marks || !note.deleted.isEmpty || missing || note.synced == nil
         let due = soon != nil || failures > 0 || Date().timeIntervalSince(lastSync) >= every
         soon = nil
         await sync(changed && due ? .quiet : .look)

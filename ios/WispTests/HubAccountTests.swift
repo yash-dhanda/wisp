@@ -765,6 +765,29 @@ final class HubAccountTests: XCTestCase {
         XCTAssertEqual(p.names.map { p.hub.profiles.version($0) }, [1, 1, 1])
     }
 
+    /// An id and a version say nothing across keys, even when the other account lists the very same id.
+    func testTheSameIdUnderAnotherKeyIsAnotherProfile() async throws {
+        let p = phone(), q = phone("Two")
+        try p.make("a", url: "https://mine.example/")
+        await p.signUp("yash-1")
+        await p.keeper.sync(.full)
+        let id = p.hub.profiles.accountID("a")!
+        server.change("yash-1") { $0 = nil }
+        await q.signUp("yash-1")
+        let data = try XCTUnwrap(try q.vault.load()?.data)
+        let theirs = try RecordFile(id: id, version: 1, plain: SharedProfile(name: "a", lastURL: "https://theirs.example/").json(), data: data)
+        server.change("yash-1") { $0!.records[id] = .init(version: 1, bytes: theirs.sealed) }
+        server.pass(60)
+        await p.logIn("yash-1")
+        await p.keeper.sync(.look)
+        await p.keeper.sync(.quiet)
+        XCTAssertEqual(p.names, ["a", "a-2"])
+        XCTAssertEqual(p.hub.profiles.lastUrl("a"), "https://theirs.example/")
+        XCTAssertEqual(p.hub.profiles.lastUrl("a-2"), "https://mine.example/", "not taken for the same one, and not lost")
+        XCTAssertEqual(server.account("yash-1")?.records[id]?.bytes, theirs.sealed, "and nothing was written over theirs")
+        XCTAssertEqual(live, 2)
+    }
+
     func testAnIdTheServerDoesNotListIsNewToIt() async throws {
         let p = phone()
         try p.make("a")

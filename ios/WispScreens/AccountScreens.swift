@@ -162,6 +162,12 @@ final class AccountScreens: XCTestCase {
         check(app.buttons["Try Again"], "log out: Try Again")
         check(app.buttons["Log Out Anyway"], "log out: Log Out Anyway")
         picture("\(look)-08-unsaved")
+        // Losing something takes a second yes.
+        app.buttons["Log Out Anyway"].firstMatch.tap()
+        XCTAssertTrue(app.alerts["Lose these changes?"].waitForExistence(timeout: 5), "no second question")
+        picture("\(look)-08b-sure")
+        app.alerts.buttons["Cancel"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["unsaved"].waitForExistence(timeout: 5), "Cancel keeps everything")
         server.play(nil)
         app.buttons["Try Again"].firstMatch.tap()
         XCTAssertTrue(app.buttons["Make an Account"].firstMatch.waitForExistence(timeout: 20), "logged out")
@@ -199,6 +205,7 @@ final class AccountScreens: XCTestCase {
         XCTAssertTrue(app.staticTexts["huge"].waitForExistence(timeout: 20), "what stayed is named")
         XCTAssertFalse(app.staticTexts["work"].exists)
         check(app.buttons["Log In"], "moved: Log In")
+        check(app.buttons["Make Another Account"], "moved: Make Another Account")
         picture("\(look)-11-moved")
 
         // The one that stayed can go into another account.
