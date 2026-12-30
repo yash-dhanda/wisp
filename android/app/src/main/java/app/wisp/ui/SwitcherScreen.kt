@@ -1,6 +1,7 @@
 package app.wisp.ui
 
 import android.graphics.BitmapFactory
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -36,6 +37,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -83,6 +85,10 @@ fun SwitcherScreen(hub: Hub, s: HubState, onOpen: (String) -> Unit, onClose: (()
     var query by remember { mutableStateOf("") }
     var importing by remember { mutableStateOf(false) }
     if (importing) ImportDialog(hub, onFile = onImport) { importing = false }
+    var picked by remember { mutableStateOf<Set<String>?>(null) } // not null: the user is choosing profiles to share
+    val chosen = picked?.let { p -> s.all.filter { it in p } }
+    fun toggle(n: String) { picked = picked?.let { if (n in it) it - n else it + n } }
+    BackHandler(picked != null) { picked = null }
     val q = query.trim().lowercase()
     fun site(n: String) = hostOf(s.sites[n].orEmpty())?.removePrefix("www.").orEmpty()
     val hits = s.all.filter { it.lowercase().contains(q) || (q.isNotEmpty() && (site(it).contains(q) || s.titles[it]?.lowercase()?.contains(q) == true)) }
@@ -158,9 +164,9 @@ fun SwitcherScreen(hub: Hub, s: HubState, onOpen: (String) -> Unit, onClose: (()
                 }
             }
             if (awake.isNotEmpty()) item(span = { GridItemSpan(maxLineSpan) }) { Heading("Awake", awake.size) }
-            items(awake, key = { "a-$it" }) { n -> ProfileCard(hub, s, n, s.titles[n] ?: site(n), onOpen, onExport) }
+            items(awake, key = { "a-$it" }) { n -> ProfileCard(hub, s, n, s.titles[n] ?: site(n), onOpen, onExport, chosen?.contains(n), { toggle(n) }) { picked = setOf(n) } }
             if (asleep.isNotEmpty()) item(span = { GridItemSpan(maxLineSpan) }) { Heading("Asleep", asleep.size) }
-            items(asleep, key = { "s-$it" }) { n -> ProfileCard(hub, s, n, site(n), onOpen, onExport) }
+            items(asleep, key = { "s-$it" }) { n -> ProfileCard(hub, s, n, site(n), onOpen, onExport, chosen?.contains(n), { toggle(n) }) { picked = setOf(n) } }
             if (s.all.isEmpty() && raw.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
                 Text(
                     "A profile is a browser of its own: its own logins, cookies and history. Type a name above, like work or personal, and press Go.",
@@ -168,6 +174,11 @@ fun SwitcherScreen(hub: Hub, s: HubState, onOpen: (String) -> Unit, onClose: (()
                     modifier = Modifier.padding(4.dp),
                 )
             }
+        }
+        if (chosen != null) Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("${chosen.size} chosen", Modifier.weight(1f))
+            TextButton(onClick = { picked = null }) { Text("Cancel") }
+            TextButton(onClick = { picked = null; hub.sharing.startMany(chosen) }, enabled = chosen.isNotEmpty()) { Text("Share ${chosen.size}") }
         }
     }
 }
@@ -197,7 +208,10 @@ internal fun Banner(text: String, onDismiss: (() -> Unit)?) {
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
-private fun ProfileCard(hub: Hub, s: HubState, n: String, site: String, onOpen: (String) -> Unit, onExport: (String) -> Unit) {
+private fun ProfileCard(
+    hub: Hub, s: HubState, n: String, site: String, onOpen: (String) -> Unit, onExport: (String) -> Unit,
+    picked: Boolean?, onPick: () -> Unit, onSelect: () -> Unit, // picked is null except while choosing profiles to share
+) {
     val awake = n in s.live
     var menu by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf(false) }
@@ -215,10 +229,11 @@ private fun ProfileCard(hub: Hub, s: HubState, n: String, site: String, onOpen: 
             hub.profiles.snapshot(n).takeIf { it.isFile }?.let { BitmapFactory.decodeFile(it.path)?.asImageBitmap() }
         }
     }
-    SwipeToDismissBox(state = swipe, backgroundContent = {}, enableDismissFromStartToEnd = awake, enableDismissFromEndToStart = awake) {
+    val swipes = awake && picked == null
+    SwipeToDismissBox(state = swipe, backgroundContent = {}, enableDismissFromStartToEnd = swipes, enableDismissFromEndToStart = swipes) {
         Card(
-            border = if (n == s.active) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
-            modifier = Modifier.fillMaxWidth().combinedClickable(onClick = { onOpen(n) }, onLongClick = { menu = true }),
+            border = if (picked == true) BorderStroke(4.dp, MaterialTheme.colorScheme.primary) else if (picked == null && n == s.active) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
+            modifier = Modifier.fillMaxWidth().combinedClickable(onClick = { if (picked == null) onOpen(n) else onPick() }, onLongClick = { if (picked == null) menu = true else onPick() }),
         ) {
             Box(Modifier.fillMaxWidth().aspectRatio(0.8f)) {
                 val img = snap
@@ -247,7 +262,8 @@ private fun ProfileCard(hub: Hub, s: HubState, n: String, site: String, onOpen: 
                     if (site.isNotEmpty()) Text(site, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     s.dataTotal[n]?.let { Text("${formatBytes(s.dataSession[n] ?: 0)} now · ${formatBytes(it)} total", maxLines = 1, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                 }
-                if (awake) Box(Modifier.size(8.dp).background(if (n in s.loading) MaterialTheme.colorScheme.tertiary else Color(0xFF2EB872), CircleShape))
+                if (picked != null) Checkbox(checked = picked, onCheckedChange = { onPick() })
+                else if (awake) Box(Modifier.size(8.dp).background(if (n in s.loading) MaterialTheme.colorScheme.tertiary else Color(0xFF2EB872), CircleShape))
             }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                 DropdownMenuItem(text = { Text(if (n in s.pinned) "Unpin" else "Pin") }, onClick = { menu = false; hub.setPinned(n, n !in s.pinned) })
@@ -256,6 +272,7 @@ private fun ProfileCard(hub: Hub, s: HubState, n: String, site: String, onOpen: 
                 DropdownMenuItem(text = { Text("Network") }, onClick = { menu = false; network = true })
                 DropdownMenuItem(text = { Text("Identity") }, onClick = { menu = false; identity = true })
                 DropdownMenuItem(text = { Text("Share profile") }, onClick = { menu = false; hub.sharing.start(n) })
+                if (s.all.size > 1) DropdownMenuItem(text = { Text("Share several") }, onClick = { menu = false; onSelect() })
                 DropdownMenuItem(text = { Text("Import cookies") }, onClick = { menu = false; cookies = true })
                 DropdownMenuItem(text = { Text("Export to a file") }, onClick = { menu = false; onExport(n) })
                 DropdownMenuItem(text = { Text("Rename") }, onClick = { menu = false; renaming = true })

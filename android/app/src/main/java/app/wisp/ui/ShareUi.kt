@@ -38,6 +38,7 @@ import app.wisp.Hub
 import app.wisp.ProxyKind
 import app.wisp.ShareChoice
 import app.wisp.ShareIn
+import app.wisp.ShareMany
 import app.wisp.ShareOut
 import app.wisp.hostOf
 import app.wisp.plural
@@ -124,14 +125,75 @@ fun ShareDialog(hub: Hub, o: ShareOut, onCopy: (String) -> Unit, onSend: (String
     )
 }
 
+/** Share several profiles: what goes along, one warning, then a link for each as they are made. */
+@Composable
+fun ShareManyDialog(hub: Hub, m: ShareMany, onCopy: (String) -> Unit) {
+    var choice by remember { mutableStateOf(ShareChoice()) }
+    var trusted by remember { mutableStateOf(false) }
+    val busy = m.busy != null
+    val left = m.allLinks()
+    val ctx = LocalContext.current
+    AlertDialog(
+        onDismissRequest = { if (!m.started) hub.sharing.close() }, // links are not lost to a stray tap
+        title = { Text(if (!m.started) "Share ${m.names.size} profiles" else if (busy) "Making links" else "Your links") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (!m.started) {
+                    Warning(
+                        (if (choice.logins) "Whoever opens these links is signed in to your accounts as you, without needing your password, in " else "You are about to share ") +
+                            "these ${m.names.size} profiles: ${m.names.joinToString()}.",
+                    )
+                    Toggle("Logins", "Cookies and what sites saved in each profile", choice.logins, true) { choice = choice.copy(logins = it) }
+                    Toggle("History", "The last pages each profile visited", choice.history, true) { choice = choice.copy(history = it) }
+                    if (m.hasProxy) Toggle("Proxy", if (choice.proxy) "Each proxy's address, user name and password" else "Without it, a proxied copy loads nothing until they set a proxy", choice.proxy, true) { choice = choice.copy(proxy = it) }
+                    Text("The links work for", fontWeight = FontWeight.Medium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        for ((h, t) in listOf(1 to "1 hour", 24 to "1 day", 168 to "7 days")) FilterChip(selected = choice.hours == h, onClick = { choice = choice.copy(hours = h) }, label = { Text(t) })
+                    }
+                    Small("Each profile gets a link of its own. The server takes 5 new links a minute, so more than five takes a while.")
+                    Row(Modifier.clickable { trusted = !trusted }, verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = trusted, onCheckedChange = { trusted = it })
+                        Text("I trust the person who gets these links")
+                    }
+                } else {
+                    for (r in m.rows) Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(r.name, fontWeight = FontWeight.SemiBold)
+                        if (r.cancelled) Small("Link cancelled. Nobody can open it any more.")
+                        else r.link?.let { link ->
+                            SelectionContainer { Text(link, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace) }
+                            Small("Opens once, until ${DateUtils.formatDateTime(ctx, r.expires, DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_TIME or DateUtils.FORMAT_ABBREV_ALL)}." + if (r.summary.isNotEmpty()) " In it: ${r.summary}." else "")
+                        }
+                        r.error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+                    }
+                    if (!busy && left.isNotEmpty()) Small("Send them privately. You can cancel them while this window is open.")
+                }
+                m.busy?.let { Working(it) }
+                m.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            }
+        },
+        confirmButton = {
+            if (!m.started) TextButton(onClick = { hub.sharing.createMany(choice) }, enabled = trusted) { Text("Make links") }
+            else if (busy) TextButton(onClick = { hub.sharing.stopMany() }) { Text("Stop") }
+            else {
+                if (left.isNotEmpty()) TextButton(onClick = { onCopy(left) }) { Text("Copy all") }
+                TextButton(onClick = { hub.sharing.close() }) { Text("Done") }
+            }
+        },
+        dismissButton = {
+            if (!m.started) TextButton(onClick = { hub.sharing.close() }) { Text("Cancel") }
+            else if (!busy && left.isNotEmpty()) TextButton(onClick = { hub.sharing.cancelMany() }) { Text("Cancel links", color = MaterialTheme.colorScheme.error) }
+        },
+    )
+}
+
 /** A share link was opened: ask, fetch, show what is inside, and only then add it. */
 @Composable
 fun SharedDialog(hub: Hub, i: ShareIn) {
     val got = i.got
     val busy = i.busy != null
     AlertDialog(
-        onDismissRequest = { if (!busy && got == null) hub.sharing.dismiss() },
-        title = { Text(if (got != null) "Add the profile ${got.name}?" else if (i.error != null) "Could not open the link" else "Open a shared profile?") },
+        onDismissRequest = { if (!busy && got == null && i.of == 1) hub.sharing.dismiss() }, // with more to come, a stray tap skips none
+        title = { Text((if (got != null) "Add the profile ${got.name}?" else if (i.error != null) "Could not open the link" else "Open a shared profile?") + if (i.of > 1) " (${i.at} of ${i.of})" else "") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (got != null) {

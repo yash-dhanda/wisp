@@ -16,8 +16,26 @@ data class ShareOut(
     val summary: String = "", val error: String? = null, val cancelled: Boolean = false,
 )
 
-/** A share link someone sent. `got` is what was in it, waiting for the user's yes. */
-data class ShareIn(val busy: String? = null, val got: SharedProfile? = null, val error: String? = null)
+/** One profile of a share of several. No link and no error: not made yet. */
+data class ShareRow(
+    val name: String, val link: String? = null, val expires: Long = 0, val summary: String = "",
+    val error: String? = null, val cancelled: Boolean = false,
+)
+
+/** The Share sheet of several profiles. `started`: the user said yes, and `rows` fills up one profile at a time. */
+data class ShareMany(
+    val names: List<String>, val hasProxy: Boolean, val rows: List<ShareRow> = emptyList(),
+    val started: Boolean = false, val busy: String? = null, val error: String? = null,
+) {
+    /** "name: link" for every link that still works. */
+    fun allLinks() = rows.filter { it.link != null && !it.cancelled }.joinToString("\n") { "${it.name}: ${it.link}" }
+}
+
+/**
+ * A share link someone sent. `got` is what was in it, waiting for the user's yes. When several came in one paste, this is
+ * number `at` of `of`.
+ */
+data class ShareIn(val busy: String? = null, val got: SharedProfile? = null, val error: String? = null, val at: Int = 1, val of: Int = 1)
 
 /**
  * Sending a whole profile to someone, and taking one in. The profile is encrypted here; the site browser.yashnas.xyz holds the
@@ -29,14 +47,24 @@ class Sharing(private val app: Application, private val context: Context, privat
 
     private companion object {
         const val STORAGE_MAX = 4_000_000 // characters of site storage in one share
+        const val WAIT_MS = 10_000L // before a refused request is tried again: the server takes 5 new links a minute
+        const val TRIES = 30
     }
 
+    /** The server said 429: the same request works a little later. */
+    private class TooMany(why: String) : IOException(why)
+
     private val main = Handler(Looper.getMainLooper())
-    private var gen = 0 // a closed sheet must not be filled in by work that was still running
+    @Volatile private var sent = 0 // a closed Share sheet must not be filled in by work that was still running
+    private var gen = 0 // the same for the dialog of a link taken in
     private var revoke: Pair<String, String>? = null // the last share's id and the token that cancels it
+    private val revokes = HashMap<String, Pair<String, String>>() // the same per profile, for a share of several
     private var link: Pair<String, ByteArray>? = null // the link being taken in
+    private val waiting = ArrayDeque<Pair<String, ByteArray>>() // links of the same paste that come after it
+    private var total = 0
     private var via: String? = null // the profile the link was found in
     var out: ShareOut? = null; private set
+    var many: ShareMany? = null; private set
     var incoming: ShareIn? = null; private set
 
     private fun background(work: () -> Unit) = Thread(work).apply { isDaemon = true }.start()
@@ -45,42 +73,112 @@ class Sharing(private val app: Application, private val context: Context, privat
 
     fun start(name: String) {
         if (!hub.profiles.exists(name)) return
-        gen++; revoke = null
+        sent++; revoke = null; many = null
         out = ShareOut(name, hub.isProxied(name))
         hub.publish()
     }
 
-    fun close() { gen++; out = null; revoke = null; hub.publish() }
+    /** Several profiles get one sheet and one warning; a single one the usual sheet. */
+    fun startMany(names: List<String>) {
+        val here = names.filter { hub.profiles.exists(it) }.distinct()
+        if (here.size < 2) { here.firstOrNull()?.let(::start); return }
+        sent++; revoke = null; revokes.clear(); out = null
+        many = ShareMany(here, here.any { hub.isProxied(it) })
+        hub.publish()
+    }
+
+    fun close() { sent++; out = null; many = null; revoke = null; revokes.clear(); hub.publish() }
 
     fun create(choice: ShareChoice) {
         val o = out ?: return
         if (o.busy != null || o.link != null) return
-        val name = o.profile
-        val me = ++gen
-        fun step(text: String) { if (me == gen) { out = o.copy(busy = text, error = null); hub.publish() } }
-        fun fail(why: String) { if (me == gen) { out = o.copy(busy = null, error = why); hub.publish() } }
-        if (choice.logins && !ProfileData.canReadCookies()) return fail("This phone's Android System WebView cannot hand out cookies. Update it from the Play Store.")
-        step(if (choice.logins) "Collecting $name's logins..." else "Packing $name...")
+        val me = ++sent
+        make(o.profile, choice, me, wait = false, step = { out = o.copy(busy = it, error = null); hub.publish() }) { made ->
+            made.fold(
+                { revoke = it.id to it.revoke; out = o.copy(busy = null, error = null, link = it.link, expires = it.expires, summary = it.summary) },
+                { out = o.copy(busy = null, error = it.message) },
+            )
+            hub.publish()
+        }
+    }
+
+    /** One link per profile, one after another. One that fails says why, and the others go on. */
+    fun createMany(choice: ShareChoice) {
+        val start = many ?: return
+        if (start.started) return
+        if (choice.logins && !ProfileData.canReadCookies()) { many = start.copy(error = NO_COOKIES); hub.publish(); return }
+        val me = ++sent
+        val names = start.names
+        fun next(i: Int) {
+            val m = many ?: return
+            if (me != sent) return
+            if (i == names.size) { many = m.copy(busy = null); hub.publish(); return }
+            val name = names[i]
+            fun progress(doing: String) {
+                val now = many ?: return
+                many = now.copy(started = true, error = null, busy = "${now.rows.count { it.link != null }} of ${names.size} ready. $doing")
+                hub.publish()
+            }
+            fun row(r: ShareRow) {
+                val now = many ?: return
+                many = now.copy(rows = now.rows + r); hub.publish()
+                main.post { next(i + 1) }
+            }
+            progress("Packing $name...")
+            if (!hub.profiles.exists(name)) return row(ShareRow(name, error = "This profile is gone."))
+            make(name, choice, me, wait = true, step = ::progress) { made ->
+                made.fold(
+                    { revokes[name] = it.id to it.revoke; row(ShareRow(name, it.link, it.expires, it.summary)) },
+                    { row(ShareRow(name, error = it.message)) },
+                )
+            }
+        }
+        next(0)
+    }
+
+    /** Stop making links. The ones already made stay on screen. */
+    fun stopMany() {
+        val m = many ?: return
+        sent++
+        if (m.rows.none { it.link != null }) return close()
+        val done = m.rows.map { it.name }.toSet()
+        many = m.copy(busy = null, rows = m.rows + m.names.filter { it !in done }.map { ShareRow(it, error = "Stopped before its link was made.") })
+        hub.publish()
+    }
+
+    private class Made(val id: String, val revoke: String, val expires: Long, val link: String, val summary: String)
+
+    /**
+     * Collect, seal and upload profile `name`. `step` says what is happening, `done` gets the link or words for the user. Neither
+     * is called once `sent` is no longer `me`. `wait`: when the server has had too many, try again later instead of giving up.
+     */
+    private fun make(name: String, choice: ShareChoice, me: Int, wait: Boolean, step: (String) -> Unit, done: (Result<Made>) -> Unit) {
+        fun say(text: String) { if (me == sent) step(text) }
+        fun fail(why: String) { if (me == sent) done(Result.failure(IOException(why))) }
+        if (choice.logins && !ProfileData.canReadCookies()) return fail(NO_COOKIES)
+        say(if (choice.logins) "Collecting $name's logins..." else "Packing $name...")
         val history = hub.historyOf(name)
         val visited = history.map { it.url } + listOfNotNull(hub.profiles.lastUrl(name))
         val engine = hub.profiles.engineId(name)
         fun finish(cookies: List<WebCookie>, storage: Map<String, Map<String, String>>, dropped: Int, silent: List<String>) {
-            if (me != gen) return
+            if (me != sent) return
             val shared = try { pack(name, choice, cookies, storage, history) } catch (e: Exception) { return fail("Could not read the profile: ${e.message}") }
-            step("Encrypting and uploading...")
+            say("Encrypting and uploading...")
             background {
-                val result = runCatching { upload(name, shared, choice.hours) }
+                val result = runCatching {
+                    upload(name, shared, choice.hours) { call ->
+                        if (wait) patient({ me == sent }, { main.post { say("The server takes 5 new links a minute. Waiting to make $name's...") } }, call) else call()
+                    }
+                }
                 main.post {
                     val up = result.getOrElse { return@post fail("Could not make the link. ${explain(it, name)}") }
-                    if (me != gen) { cancel(up.id, up.revoke, name); return@post } // the sheet was closed meanwhile: nobody has this link
-                    revoke = up.id to up.revoke
+                    if (me != sent) { cancel(up.id, up.revoke, name); return@post } // the sheet was closed meanwhile: nobody has this link
                     val parts = listOfNotNull(
                         "${plural(cookies.size, "cookie")} from ${plural(shared.sites().size, "site")}".takeIf { choice.logins }, "${plural(history.size, "page")} of history".takeIf { choice.history },
                         "the proxy and its login".takeIf { shared.proxy.kind != ProxyKind.None }, "$dropped sites' saved data was too big and stayed out".takeIf { dropped > 0 },
                         "what ${silent.take(5).joinToString { hostOf(it) ?: it }} saved could not be read and stayed out".takeIf { silent.isNotEmpty() },
                     )
-                    out = o.copy(busy = null, error = null, link = up.link, expires = up.expires, summary = parts.joinToString(", "))
-                    hub.publish()
+                    done(Result.success(Made(up.id, up.revoke, up.expires, up.link, parts.joinToString(", "))))
                 }
             }
         }
@@ -90,9 +188,9 @@ class Sharing(private val app: Application, private val context: Context, privat
         background {
             val cookies = runCatching { ProfileData.cookies(app, cm, visited, System.currentTimeMillis() / 1000) }
             main.post {
-                if (me != gen) return@post
+                if (me != sent) return@post
                 val list = cookies.getOrElse { return@post fail("Could not read the cookies: ${it.message}") }
-                step("Collecting what sites saved...")
+                say("Collecting what sites saved...")
                 profile.webStorage.getOrigins { map ->
                     val sites = (visited.mapNotNull(::originOf) + map.orEmpty().keys.mapNotNull { originOf(it.toString()) }).distinct().take(100)
                     ProfileData.readStorage(context, engine, sites) { all, silent ->
@@ -101,6 +199,20 @@ class Sharing(private val app: Application, private val context: Context, privat
                         finish(list, fits, all.size - fits.size, silent)
                     }
                 }
+            }
+        }
+    }
+
+    /** Run `call`, and again every little while as long as the server answers 429. Never on the main thread. */
+    private fun <T> patient(alive: () -> Boolean, onWait: () -> Unit, call: () -> T): T {
+        var tries = 1
+        while (true) {
+            try { return call() } catch (e: TooMany) {
+                if (tries++ >= TRIES || !alive()) throw e
+                onWait()
+                var left = WAIT_MS
+                while (left > 0 && alive()) { Thread.sleep(250); left -= 250 }
+                if (!alive()) throw e
             }
         }
     }
@@ -119,20 +231,26 @@ class Sharing(private val app: Application, private val context: Context, privat
     private class Uploaded(val id: String, val revoke: String, val expires: Long, val link: String)
 
     /** A profile with a proxy sends its share through that proxy too, or not at all. */
-    private fun upload(name: String, shared: SharedProfile, hours: Int): Uploaded {
+    private fun upload(name: String, shared: SharedProfile, hours: Int, again: (() -> Uploaded) -> Uploaded): Uploaded {
         val key = SharedProfile.newKey()
         val sealed = SharedProfile.seal(shared, key)
         if (sealed.size > SharedProfile.MAX_BYTES) throw IOException("The profile is too big to share by link (${sealed.size / 1_000_000} MB). Share it without history, or clear some sites first.")
-        Http.send(hub.routeOf(name), "POST", api, listOf("X-Wisp-Hours" to "$hours", "Content-Type" to "application/octet-stream", "User-Agent" to "wisp"), sealed).use { r ->
-            val m = answer(r)
-            val id = m["id"] as? String ?: throw IOException("The server's answer made no sense.")
-            return Uploaded(id, m["revoke"] as? String ?: "", (m["expires"] as? Double)?.toLong() ?: 0, SharedProfile.link(id, key))
+        return again {
+            // The route is asked for every time: the proxy may have been changed while this waited.
+            Http.send(hub.routeOf(name), "POST", api, listOf("X-Wisp-Hours" to "$hours", "Content-Type" to "application/octet-stream", "User-Agent" to "wisp"), sealed).use { r ->
+                val m = answer(r)
+                val id = m["id"] as? String ?: throw IOException("The server's answer made no sense.")
+                Uploaded(id, m["revoke"] as? String ?: "", (m["expires"] as? Double)?.toLong() ?: 0, SharedProfile.link(id, key))
+            }
         }
     }
 
     private fun answer(r: Http.Reply): Map<*, *> {
         val m = runCatching { Json.read(String(r.bytes(65_536), Charsets.UTF_8)) as Map<*, *> }.getOrDefault(emptyMap<Any, Any>())
-        if (r.status !in 200..299) throw IOException(m["error"] as? String ?: "The server answered ${r.status}.")
+        if (r.status !in 200..299) {
+            val why = m["error"] as? String ?: "The server answered ${r.status}."
+            throw if (r.status == 429) TooMany(why) else IOException(why)
+        }
         return m
     }
 
@@ -140,15 +258,41 @@ class Sharing(private val app: Application, private val context: Context, privat
     fun cancelLink() {
         val o = out ?: return
         val (id, token) = revoke ?: return
-        val me = gen
+        val me = sent
         out = o.copy(busy = "Cancelling the link..."); hub.publish()
         cancel(id, token, o.profile) { why ->
-            if (me == gen) { out = if (why == null) o.copy(link = null, cancelled = true) else o.copy(error = "Could not cancel it: $why"); hub.publish() }
+            if (me == sent) { out = if (why == null) o.copy(link = null, cancelled = true) else o.copy(error = "Could not cancel it: $why"); hub.publish() }
         }
     }
 
+    /** The user cancels every link of the share of several. */
+    fun cancelMany() {
+        val start = many ?: return
+        if (start.busy != null) return
+        val todo = start.rows.filter { it.link != null && !it.cancelled }.mapNotNull { r -> revokes[r.name]?.let { r.name to it } }
+        if (todo.isEmpty()) return
+        val me = sent
+        fun next(i: Int) {
+            val m = many ?: return
+            if (me != sent) return
+            if (i == todo.size) { many = m.copy(busy = null); hub.publish(); return }
+            val (name, key) = todo[i]
+            many = m.copy(busy = "Cancelling link ${i + 1} of ${todo.size}..."); hub.publish()
+            cancel(key.first, key.second, name) { why ->
+                val now = many
+                if (me == sent && now != null) {
+                    many = now.copy(rows = now.rows.map { if (it.name != name) it else it.copy(cancelled = why == null, error = why?.let { w -> "Could not cancel it: $w" }) })
+                    next(i + 1)
+                }
+            }
+        }
+        next(0)
+    }
+
     private fun cancel(id: String, token: String, name: String, done: (String?) -> Unit = {}) = background {
-        val why = runCatching { Http.send(hub.routeOf(name), "DELETE", "$api/$id", listOf("X-Wisp-Revoke" to token, "User-Agent" to "wisp")).use { answer(it) } }.exceptionOrNull()?.let { explain(it, name) }
+        val why = runCatching {
+            patient({ true }, {}) { Http.send(hub.routeOf(name), "DELETE", "$api/$id", listOf("X-Wisp-Revoke" to token, "User-Agent" to "wisp")).use { answer(it) } }
+        }.exceptionOrNull()?.let { explain(it, name) }
         main.post { done(why) }
     }
 
@@ -164,23 +308,33 @@ class Sharing(private val app: Application, private val context: Context, privat
      * opening it uses it up, so the user is asked first.
      */
     fun offer(text: String, from: String? = null): Boolean {
-        link = SharedProfile.parseLink(text) ?: return false
+        val found = SharedProfile.parseLinks(text)
+        if (found.isEmpty()) return false
         via = from
-        gen++
-        incoming = ShareIn()
-        hub.publish()
+        waiting.clear(); waiting.addAll(found); total = found.size
+        following()
         return true
     }
 
-    fun dismiss() { gen++; incoming = null; link = null; hub.publish() }
+    /** Ask about the next link of the paste, or close the dialog when there is none. */
+    private fun following() {
+        gen++
+        link = waiting.removeFirstOrNull()
+        incoming = link?.let { ShareIn(at = total - waiting.size, of = total) }
+        hub.publish()
+    }
+
+    /** Not this one: on to the next, if there is one. */
+    fun dismiss() = following()
 
     /** The user said open: fetch the sealed profile (which deletes it from the server) and show what is in it. */
     fun fetch() {
         val (id, key) = link ?: return
         val from = via
-        if (incoming?.busy != null || incoming?.got != null) return
+        val asked = incoming ?: return
+        if (asked.busy != null || asked.got != null) return
         val me = ++gen
-        incoming = ShareIn(busy = "Opening..."); hub.publish()
+        incoming = asked.copy(busy = "Opening...", error = null); hub.publish()
         background {
             val got = runCatching {
                 // The way of the profile it was found in, so one with a proxy does not show the phone's own address here either.
@@ -191,7 +345,7 @@ class Sharing(private val app: Application, private val context: Context, privat
             }
             main.post {
                 if (me != gen) return@post
-                incoming = got.fold({ link = null; ShareIn(got = it) }, { ShareIn(error = explain(it, from)) })
+                incoming = got.fold({ link = null; asked.copy(got = it, error = null) }, { asked.copy(error = explain(it, from)) })
                 hub.publish()
             }
         }
@@ -199,12 +353,13 @@ class Sharing(private val app: Application, private val context: Context, privat
 
     /** The user said add it. Its logins are in place before any page of it loads. */
     fun accept() {
-        val got = incoming?.got ?: return
-        if (incoming?.busy != null) return
-        gen++
-        incoming = ShareIn(busy = "Adding ${got.name}...", got = got); hub.publish()
-        val name = try { hub.adopt(got) } catch (e: Exception) { incoming = ShareIn(got = got, error = "Could not add it: ${e.message}"); return hub.publish() }
-        fun end(note: String) { incoming = null; hub.open(name); hub.say(note) }
+        val asked = incoming ?: return
+        val got = asked.got ?: return
+        if (asked.busy != null) return
+        val me = ++gen
+        incoming = asked.copy(busy = "Adding ${got.name}...", error = null); hub.publish()
+        val name = try { hub.adopt(got) } catch (e: Exception) { incoming = asked.copy(error = "Could not add it: ${e.message}"); return hub.publish() }
+        fun end(note: String) { if (me == gen) following(); hub.open(name); hub.say(note) }
         try {
             val engine = hub.profiles.engineId(name)
             ProfileData.putCookies(ProfileStore.getInstance().getOrCreateProfile(engine).cookieManager, got.cookies) { n ->
@@ -216,6 +371,8 @@ class Sharing(private val app: Application, private val context: Context, privat
         } catch (e: Throwable) { end("Added $name, but its logins could not be put in place: ${e.message}") }
     }
 }
+
+private const val NO_COOKIES = "This phone's Android System WebView cannot hand out cookies. Update it from the Play Store."
 
 /** "https://host:port" of a page, or null when it is not a web page. */
 internal fun originOf(url: String): String? {
