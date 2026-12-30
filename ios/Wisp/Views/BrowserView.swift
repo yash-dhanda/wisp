@@ -16,6 +16,7 @@ struct BrowserView: View {
     let importCookies: (String) -> Void
     let shareProfile: (String) -> Void
     let openSettings: () -> Void
+    let openData: (String) -> Void
     @State private var editing = false
     @State private var text = ""
     @State private var prefill = ""   // what the box held when it opened; only typing filters the suggestions
@@ -104,6 +105,9 @@ struct BrowserView: View {
                         Button { editProxy(active) } label: { Label("Proxy for this profile…", systemImage: "network") }
                         Button { importCookies(active) } label: { Label("Import Cookies…", systemImage: "key") }
                         Button { shareProfile(active) } label: { Label("Share Profile…", systemImage: "square.and.arrow.up") }
+                        Button { openData(active) } label: {
+                            Label(s.counting ? "Data Used: \(formatBytes(s.dataSession[active] ?? 0))…" : "Data Used…", systemImage: "chart.bar")
+                        }
                         Button(action: openSettings) { Label("Settings…", systemImage: "gearshape") }
                         Button(role: .destructive) { hub.sleep(active) } label: { Label("Put to sleep", systemImage: "moon") }
                     }

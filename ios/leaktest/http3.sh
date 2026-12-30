@@ -27,4 +27,5 @@ kill -0 $server
 command -v xcodegen >/dev/null || PATH="$PATH:/opt/homebrew/bin"
 xcodegen generate >/dev/null
 TEST_RUNNER_WISP_LEAK_SITE="$name" TEST_RUNNER_WISP_LEAK_TLS=1 xcodebuild test -project Wisp.xcodeproj -scheme Wisp \
-  -destination "id=$sim" -only-testing:WispTests/ProxyLeakTests/testNoHTTP3GoesAroundTheProxy
+  -destination "id=$sim" -only-testing:WispTests/ProxyLeakTests/testNoHTTP3GoesAroundTheProxy \
+  -only-testing:WispTests/ProxyLeakHelperTests/testNoHTTP3GoesAroundTheProxy

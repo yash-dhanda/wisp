@@ -33,6 +33,7 @@ targets:
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
         NSCameraUsageDescription: Websites you allow can use the camera, only in the profile you are browsing.
+        NSLocalNetworkUsageDescription: Sites and proxies on your own network, like a router or a printer, are reached by wisp itself.
         NSLocationWhenInUseUsageDescription: Websites you allow can ask for your location, only in the profile you are browsing.
         NSMicrophoneUsageDescription: Websites you allow can use the microphone, only in the profile you are browsing.
         NSAppTransportSecurity:

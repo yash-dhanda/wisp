@@ -6,8 +6,11 @@ import XCTest
 /// Real pages in real WebKit views against `ios/leaktest/server.py`. Run them with `ios/leaktest/run.sh`;
 /// without it they are skipped. A connection is a leak when the target site got it from anywhere but the proxy.
 @MainActor
-final class ProxyLeakTests: XCTestCase {
-    private struct Seen: Decodable {
+class ProxyLeakTests: XCTestCase {
+    /// Whether every page goes through wisp's helper on its way: see ProxyLeakHelperTests.
+    var counting: Bool { false }
+
+    fileprivate struct Seen: Decodable {
         struct Connection: Decodable { var ip: String; var port: Int; var control: Bool; var agent: String }
         struct Request: Decodable { var path: String; var port: Int; var agent: String }
         struct Dial: Decodable { var kind: String; var host: String; var port: Int }
@@ -41,7 +44,7 @@ final class ProxyLeakTests: XCTestCase {
 
     private var site = ""
     private var root: URL!
-    private var hub: Hub!
+    fileprivate var hub: Hub!
     private var box: UIView!
 
     private let socks = ProxySpec(kind: .socks5, host: "127.0.0.1", port: 8933, user: "wisp", pass: "s3cret")
@@ -55,6 +58,7 @@ final class ProxyLeakTests: XCTestCase {
         site = name
         root = FileManager.default.temporaryDirectory.appendingPathComponent("wisp-leak-\(UUID().uuidString)")
         hub = Hub(profiles: Profiles(root: root), hostsText: "")
+        hub.setCounting(counting)
         box = UIView(frame: CGRect(x: 0, y: 0, width: 390, height: 700))
         let window = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first
         try XCTUnwrap(window).addSubview(box)
@@ -71,16 +75,16 @@ final class ProxyLeakTests: XCTestCase {
 
     // MARK: helpers
 
-    private func wait(_ seconds: Double) async throws { try await Task.sleep(for: .seconds(seconds)) }
+    fileprivate func wait(_ seconds: Double) async throws { try await Task.sleep(for: .seconds(seconds)) }
 
-    private func fetch(_ path: String) async throws -> Seen {
+    fileprivate func fetch(_ path: String) async throws -> Seen {
         let (data, _) = try await URLSession(configuration: .ephemeral).data(from: URL(string: "http://127.0.0.1:8931\(path)")!)
         return try JSONDecoder().decode(Seen.self, from: data)
     }
 
-    private func url(_ path: String) -> String { "http://\(site):8931\(path)" }
+    fileprivate func url(_ path: String) -> String { "http://\(site):8931\(path)" }
 
-    private func open(_ name: String, _ proxy: ProxySpec, at address: String) throws {
+    fileprivate func open(_ name: String, _ proxy: ProxySpec, at address: String) throws {
         try hub.profiles.create(name)
         hub.profiles.setLastUrl(name, address)
         XCTAssertNil(hub.setProxy(name, proxy))
@@ -88,7 +92,7 @@ final class ProxyLeakTests: XCTestCase {
         hub.mount(into: box)
     }
 
-    private func probe(_ proxy: ProxySpec) async throws -> Seen {
+    fileprivate func probe(_ proxy: ProxySpec) async throws -> Seen {
         try open("p", proxy, at: url("/probe?run=\(Int.random(in: 1...999_999))"))
         try await wait(4)
         // A script run by the app counts as the user's tap, so media may start.
@@ -138,7 +142,9 @@ final class ProxyLeakTests: XCTestCase {
             let ticks = seen.requests.filter { $0.path.hasPrefix("/secure-tick") }.count
             print("LEAKTEST http3 \(name): \(ticks) requests over TLS, \(seen.quic) UDP packets")
             XCTAssertGreaterThan(ticks, 0, "\(name): the secure page loaded")
-            if proxy.kind == .none {
+            if proxy.kind == .none && counting {
+                XCTAssertEqual(seen.quic, 0, "HTTP/3 went around the helper, so it was not counted")
+            } else if proxy.kind == .none {
                 XCTAssertGreaterThan(seen.quic, 0, "without a proxy the browser takes up the offer of HTTP/3, or this test shows nothing")
             } else {
                 XCTAssertEqual(seen.quic, 0, "HTTP/3 went around the proxy")
@@ -281,5 +287,61 @@ final class ProxyLeakTests: XCTestCase {
         XCTAssertTrue(seen.paths.contains("/file"), "\(seen.paths)")
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         try? FileManager.default.removeItem(at: docs.appendingPathComponent("leak.bin"))
+    }
+}
+
+/// The same again with "Count data" on: page, wisp's helper, proxy. And what the helper alone is there for.
+@MainActor
+final class ProxyLeakHelperTests: ProxyLeakTests {
+    override var counting: Bool { true }
+
+    override func tearDown() async throws {
+        if let hub, hub.data.helper != nil { print("LEAKTEST counted \(hub.data.traffic.sessionAll()) bytes") }
+        try await super.tearDown()
+        hub?.data.helper?.stop()
+    }
+
+    func testEverythingAProxiedPageMovesIsCounted() async throws {
+        _ = try await probe(ProxySpec(kind: .socks5, host: "127.0.0.1", port: 8933, user: "wisp", pass: "s3cret"))
+        XCTAssertGreaterThan(hub.data.traffic.session("p"), 20_000)
+        XCTAssertTrue(hub.data.traffic.top("p").contains { $0.site == "name.wisp-test" || $0.site == "wisp-test" }, "\(hub.data.traffic.top("p"))")
+    }
+
+    /// A lookup of wisp's own for a profile without a proxy: the phone never asks for a site's name, not even for a
+    /// dns-prefetch hint. Only `.local` names can be heard being asked for here.
+    func testWithALookupThePhoneIsNeverAsked() async throws {
+        for counted in [false, true] {
+            hub.setCounting(counted)
+            let lookup = FakeLookup { $0.hasPrefix("wisp-dns-") ? [] : ["127.0.0.1"] }
+            hub.lookup = lookup
+            let seen = try await probe(ProxySpec())
+            XCTAssertEqual(Set(seen.dns).sorted(), [], "asked the phone, counting \(counted)")
+            XCTAssertTrue(seen.paths.isSuperset(of: ["/probe", "/img", "/img-name", "/fetch", "/ws", "/report"]), "\(seen.paths)")
+            XCTAssertTrue(lookup.asked.contains { $0.hasPrefix("wisp-dns-img") }, "\(lookup.asked)")
+            print("LEAKTEST lookup asked=\(Set(lookup.asked).sorted()) prefetch=\(lookup.asked.contains { $0.contains("prefetch") })")
+            hub.delete("p")
+            try await wait(2)
+            _ = try await fetch("/_reset")
+        }
+    }
+
+    /// Switched on and off while the page is open: always through the proxy, and counted only while it is on.
+    func testSwitchingCountingLeavesNothingDirect() async throws {
+        hub.setCounting(false)
+        try open("p", ProxySpec(kind: .http, host: "127.0.0.1", port: 8932, user: "wisp", pass: "s3cret"), at: url("/tick.html"))
+        _ = try await fetch("/_reset")
+        for on in [true, false, true, false] {
+            try await wait(3)
+            hub.setCounting(on)
+        }
+        try await wait(3)
+        let seen = try await fetch("/_log")
+        XCTAssertEqual(seen.direct, [])
+        XCTAssertEqual(seen.carriers, ["http"])
+        XCTAssertEqual(Set(seen.dns), [])
+        let counted = hub.data.traffic.session("p")
+        XCTAssertGreaterThan(counted, 1_000)
+        try await wait(2)
+        XCTAssertEqual(hub.data.traffic.session("p"), counted)
     }
 }

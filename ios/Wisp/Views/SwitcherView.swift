@@ -10,6 +10,7 @@ struct SwitcherView: View {
     let onShare: ([String]) -> Void
     let onAddShared: () -> Void
     let onSettings: () -> Void
+    let onData: (String) -> Void
     @EnvironmentObject var sharing: Sharing
     /// Picking several profiles to share; nil when not picking.
     @State private var picked: Set<String>?
@@ -173,7 +174,7 @@ struct SwitcherView: View {
                             onOpen: { name in
                                 if picked == nil { onOpen(name) } else if picked?.remove(name) == nil { picked?.insert(name) }
                             }, onRename: { newName = n; renaming = n }, onDelete: { deleting = n },
-                            onProxy: { onProxy(ProxyTarget(name: n)) }, onCookies: { onCookies(n) })
+                            onProxy: { onProxy(ProxyTarget(name: n)) }, onCookies: { onCookies(n) }, onData: { onData(n) })
             }
         }
     }
@@ -190,6 +191,7 @@ struct ProfileCard: View {
     let onDelete: () -> Void
     let onProxy: () -> Void
     let onCookies: () -> Void
+    let onData: () -> Void
 
     var body: some View {
         let s = hub.state
@@ -246,6 +248,7 @@ struct ProfileCard: View {
             Button { hub.setLite(name, !s.lite.contains(name)) } label: { Label(s.lite.contains(name) ? "Lite mode off" : "Lite mode on", systemImage: "leaf") }
             Button(action: onProxy) { Label("Proxy…", systemImage: "network") }
             Button(action: onCookies) { Label("Import Cookies…", systemImage: "key") }
+            Button(action: onData) { Label("Data Used…", systemImage: "chart.bar") }
             Button(action: onShare) { Label("Share…", systemImage: "square.and.arrow.up") }
             if awake { Button { hub.sleep(name) } label: { Label("Put to sleep", systemImage: "moon") } }
             Button(action: onRename) { Label("Rename", systemImage: "pencil") }
