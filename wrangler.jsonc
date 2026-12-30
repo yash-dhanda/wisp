@@ -1,16 +1,19 @@
 {
-  // browser.yashnas.xyz: the folder site/build.py writes, plus a small Worker that holds shared profiles (site/worker).
+  // browser.yashnas.xyz: the folder site/build.py writes, plus a small Worker that holds shared profiles and accounts (site/worker).
   // Deploy with `wrangler deploy`.
   "name": "wisp-site",
   "main": "site/worker/index.js",
   "compatibility_date": "2026-12-01",
   "assets": { "directory": "./site/public", "binding": "ASSETS", "run_worker_first": ["/api/*"] },
-  "durable_objects": { "bindings": [{ "name": "SHARES", "class_name": "Share" }] },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Share"] }],
+  "durable_objects": { "bindings": [{ "name": "SHARES", "class_name": "Share" }, { "name": "ACCOUNTS", "class_name": "Account" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Share"] }, { "tag": "v2", "new_sqlite_classes": ["Account"] }],
   // Per address and minute: all requests, and new links, which can hold 6 MB each.
   "ratelimits": [
     { "name": "SHARE_LIMIT", "namespace_id": "4201", "simple": { "limit": 20, "period": 60 } },
-    { "name": "SHARE_MAKE_LIMIT", "namespace_id": "4202", "simple": { "limit": 5, "period": 60 } }
+    { "name": "SHARE_MAKE_LIMIT", "namespace_id": "4202", "simple": { "limit": 5, "period": 60 } },
+    // Accounts: logins and recoveries, and new accounts. A device that is logged in is limited by its account.
+    { "name": "ACCOUNT_LIMIT", "namespace_id": "4203", "simple": { "limit": 10, "period": 60 } },
+    { "name": "ACCOUNT_NEW_LIMIT", "namespace_id": "4204", "simple": { "limit": 3, "period": 60 } }
   ],
   "routes": [{ "pattern": "browser.yashnas.xyz", "custom_domain": true }]
 }

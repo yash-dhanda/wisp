@@ -6,6 +6,7 @@
 //   POST   /api/share/<id>/take -> the bytes, and the share is gone
 //   DELETE /api/share/<id>      X-Wisp-Revoke: the token the sender got
 import { DurableObject } from "cloudflare:workers";
+import { headers, json, readUpTo } from "./common.js";
 
 export const MAX_BYTES = 6 * 1024 * 1024;
 const CHUNK = 1024 * 1024; // a SQLite row in a Durable Object holds at most 2 MB
@@ -15,8 +16,6 @@ const ID = /^[A-Za-z0-9_-]{22}$/;
 
 const token = () => btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16)))).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
 const hash = async (text) => new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)));
-const headers = { "cache-control": "no-store", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer" };
-const json = (body, status = 200) => Response.json(body, { status, headers });
 const gone = () => json({ error: "This link was already used, was cancelled, or has expired." }, 404);
 
 /** One share. The object is named by the link's id; its storage is wiped on take, on cancel and at the expiry. */
@@ -85,21 +84,6 @@ export class Share extends DurableObject {
   async alarm() {
     await this.ctx.storage.deleteAll();
   }
-}
-
-/** The body, or null once it passes `max` bytes: a sender that lies about Content-Length is cut off too. */
-async function readUpTo(request, max) {
-  const parts = [];
-  let size = 0;
-  for await (const chunk of request.body ?? []) {
-    size += chunk.byteLength;
-    if (size > max) return null;
-    parts.push(chunk);
-  }
-  const all = new Uint8Array(size);
-  let at = 0;
-  for (const p of parts) { all.set(p, at); at += p.byteLength; }
-  return all;
 }
 
 export async function share(request, env) {

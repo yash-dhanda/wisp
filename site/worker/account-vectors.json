@@ -1,0 +1,24 @@
+{
+ "about": "Every value but the texts is hex; what goes over the network is the same bytes in base64url. Made by account-crypto.mjs.",
+ "user": "demo.user-1",
+ "password": "Café déjà vu 42",
+ "password_decomposed": "Café déjà vu 42",
+ "root": "18bee8e616a5985a4e85179233fab330a59dc3119ea90f38c1d0b88ff61e54cc",
+ "auth": "ee053fd026379661012b1fc58284eccc7672e946b49ca0f298b3da4cd08111a4",
+ "wrap": "c24d115efdbf595a79fdd521651484e5c2bcadd2d43f61635c04053997eda418",
+ "data": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+ "wrapped": "575341310102030405060708090a0b0c626cfcc981aa6a26c6ea298d85928851a9d48e0137e12bf4a6b82c1c9492e8761043ce693ad102bef782a197a5ad55e3",
+ "recovery": "6465666768696a6b6c6d6e6f7071727374757677",
+ "recovery_text": "CHJP-CSV8-D5N6-PV3D-DSQQ-0WBJ-EDT7-AXKQ",
+ "recovery_typed": "chjp csv8 d5n6 pv3d dsqq owbj edt7 axkq",
+ "recovery_auth": "221b07a36cdda5066b1a7d1e32abfbb82ac0416ec14480cfa31230389b43baf1",
+ "recovery_wrap": "a4ac4872e79226c82d79dcd20dd64d8615fdf52f3245ed2a7170dde164455cc9",
+ "wrapped_recovery": "5753413115161718191a1b1c1d1e1f20b51e491c033b4645d8ab396e7a884c5001c55218775dcd8dd1a76e1372be14307cc4b388033542ac4c78e34e997c96a3",
+ "record": {
+  "id": "00112233445566778899aabbccddeeff",
+  "version": 7,
+  "text": "{\"wisp\":\"1\",\"name\":\"work\"}",
+  "key": "0cbc4eaad33c85a1fdc1218bdc23d0e1bed1f5957fb7a677fba12287637729f8",
+  "sealed": "57534131292a2b2c2d2e2f3031323334864c9b41f8528124a482755ca0a82a64a1a07e78c7ba1a09b9e864b1fcb03a85a26a9b63353a1738024d"
+ }
+}

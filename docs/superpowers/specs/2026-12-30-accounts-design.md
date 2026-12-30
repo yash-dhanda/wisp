@@ -1,0 +1,141 @@
+# wisp accounts: design
+
+Yash's decisions, 2026-12-30: everyone needs an account; username, password and a recovery code, no email; all profiles
+belong to the account and arrive signed in on a new device; one device at a time; sync at login, at logout and with a Sync
+button; people who use wisp today are asked to make an account and their profiles move into it; a warning says that sharing
+the account hands over every profile. The server keeps the profiles; pages still open on the device.
+
+## What the user sees
+
+**First start, no profiles.** "Log in" and "Make an account". wisp does not open without one.
+
+**First start after the update, profiles already here.** "Make an account to keep using wisp. Your N profiles move into it, and
+you can log in with the same username and password on your other devices." Also "Log in" for someone who already made one
+elsewhere: the profiles here join that account; a name that is taken gets "-2". Nothing is deleted or changed on this device
+until the server has it.
+
+**Make an account.** Username (3 to 32 of a-z, 0-9, . _ -, starting with a letter or digit; capitals are made small), password
+(10 characters or more) typed twice, then the recovery code, shown once, with Copy, and a tick "I saved it" before going on.
+
+**The warning**, on both screens, not hidden behind a link: "Anyone who logs in to this account gets all your profiles, already
+signed in to your sites. Do not share it." To hand over one profile, use Share.
+
+**Settings, Account:** username, this device's name, when it last synced, Sync now, Change password, Log out, Delete account.
+
+**Log out:** syncs, then removes the profiles from this device. If the sync fails: "These profiles have changes that are not
+saved: ..." with Try again, Log out anyway, Cancel.
+
+**Logging in elsewhere** logs this device out. The new one says "Getting the latest from <device>…" for up to 40 seconds, with
+"Don't wait". The old one says "You logged in on <device>, so your profiles moved there." with Log in.
+
+**What does not travel**, said on the login and logout screens in one line: downloads, and sites that keep their login in
+IndexedDB (WhatsApp Web, for one); they ask to sign in again. Sites may also ask when a login appears on another kind of device.
+
+**No network, server down:** a device that is logged in keeps working and syncs later. Only making an account and logging in
+need the server.
+
+## Never lose or leak profiles
+
+- Local profiles are removed only after the user logs out, or after the server answers `GET /state`, over TLS, with status 200
+  and exactly `"state":"replaced"`. Never because of a 401, 404, 5xx, a timeout or an answer that cannot be read: then wisp
+  keeps everything, works on, and says it could not sync ("Log in again" for a 401).
+- Before removing, a replaced device sends profiles the server has never had (new record ids). The server takes those.
+- A profile that could not be sent (over 6 MB) is not removed silently: it is named, and log out needs a second yes.
+- Nothing about the account, a key, a cookie or a profile name goes in a log or an error message sent anywhere.
+- Account requests go straight from the device to browser.yashnas.xyz over TLS, not through any profile's proxy: they belong to
+  the device, not to a profile, and hold nothing readable. No site is contacted. A profile with a proxy arrives locked: it
+  loads nothing until its proxy is in place (the share format's "lock").
+
+## Keys
+
+All hashes are SHA-256. `HKDF(key, info)` is HKDF-SHA256 with an empty salt and 32 bytes out. Text is UTF-8.
+
+- `user` = the username, trimmed, lowercase.
+- `root` = PBKDF2-HMAC-SHA256(password in Unicode NFC, salt = "wisp account 1:" + user, 600,000 rounds, 32 bytes).
+- `auth` = HKDF(root, "wisp auth"), sent to the server to log in. `wrap` = HKDF(root, "wisp wrap"), never sent.
+- `data` = 32 random bytes, made with the account. Everything is locked with keys from it. A new password does not change it.
+- `recovery` = 20 random bytes, shown as 32 characters of Crockford base32 (0-9 A-Z without I L O U), in 8 groups of 4 with "-".
+  Reading it back: ignore case, spaces and dashes; I and L are 1, O is 0.
+- `recovery_auth` = HKDF(recovery, "wisp recovery auth"); `recovery_wrap` = HKDF(recovery, "wisp recovery wrap").
+- `wrapped` = seal(wrap, data, "wisp data key"); `wrapped_recovery` = seal(recovery_wrap, data, "wisp data key").
+- `seal(key, plain, extra)` = "WSA1" + 12 random bytes (nonce) + AES-256-GCM ciphertext and 16-byte tag, with
+  extra data "WSA1" + extra.
+- A record's key = HKDF(data, "wisp record " + id); its extra data = "record " + id + " " + version (decimal). So the server
+  cannot swap records or pass an old version off as a new one. A device refuses a version lower than one it has seen.
+
+`site/worker/account-vectors.json` has an example of each step. Every platform tests against it.
+
+The server stores SHA-256(auth) and SHA-256(recovery_auth). It can read the username, the device names, and the number, sizes
+and times of records. It cannot read a profile's name.
+
+## Records
+
+A record's id is 32 lowercase hex digits (16 random bytes), kept in the profile's folder as `account_id`, so a rename keeps it.
+Its content is the JSON of a shared profile ("WSP1", see `Share.kt`, `Share.swift`, `share.rs`), whole: logins, site storage,
+history, proxy with password, device look, flags, plus these when set (strings, like the others): `ads_on` (sites, one a line),
+`home` and other per-profile settings a platform has.
+
+**Unknown keys are kept.** A platform that reads a record must store the top-level keys it does not know and write them back
+unchanged, or a day on the iPhone would erase what Android knows about a profile.
+
+The record with id `00000000000000000000000000000001` holds what is not of one profile, as JSON: `{"wisp":"1","bookmarks":[[url,title],...],
+"home":"...","search":"..."}`, with the same rule for unknown keys. Things about the device itself (memory limits, DNS, data
+counts, update checks) are not synced.
+
+Limits: 6 MB a record, 2,000 records, 300 MB an account.
+
+## Server
+
+`site/worker/account.js`, under `https://browser.yashnas.xyz/api/account`. One Durable Object per username. Bodies and answers are JSON,
+binary values in it base64url without padding; a record's body is the sealed bytes. Errors: `{"error":"words for the user"}`, sometimes with
+`"code"`. Signed-in requests carry `X-Wisp-User: <user>` and `Authorization: Bearer <session>`. The username is never in an address.
+
+| Request | Body | Answer |
+|---|---|---|
+| `POST /new` | user, auth, recovery_auth, wrapped, wrapped_recovery, device | 201 `{session}`; 409 `code:"taken"` |
+| `POST /login` | user, auth, device | 200 `{session, wrapped, state, other}`; 403 `code:"wrong"`; 429 |
+| `POST /recover/open` | user, recovery_auth | 200 `{wrapped_recovery}`; 403 `code:"wrong"` |
+| `POST /recover` | user, recovery_auth, auth, wrapped, device | as login; the password is now the new one |
+| `GET /state` | | 200 `{state, other}` |
+| `POST /now` | | the waiting device takes over without waiting; as state |
+| `POST /release` | | 200; this device is done: it logged out or handed over |
+| `POST /password` | old_auth, auth, wrapped | 200; 403 `code:"wrong"` |
+| `GET /records` | | 200 `{records:[{id, version, size, at, gone}]}` |
+| `GET /records/<id>` | | the bytes, `X-Wisp-Version` |
+| `PUT /records/<id>` | sealed bytes, `X-Wisp-Version: <the new version>` | 200 `{version}`; 409 `{version}` when it is not one more than the server's; 413 |
+| `DELETE /records/<id>` | `X-Wisp-Version` as above | 200; the record stays listed as gone |
+| `DELETE /` | auth | 200; everything is erased at once |
+
+**States of a session.** `active`: the one device. `waiting`: logged in, but the other device was seen in the last 45 seconds and
+is still sending; it becomes active when that one releases, 40 seconds after login, or with `/now`. `handover`: the active
+device's state while another waits; it still may write; it must send its changes and `/release` at once. `replaced`: another
+device took over; `other` says which and when. Unknown sessions get 401. While waiting, records can be neither read nor written.
+A replaced session may only `GET /state` and `PUT` version 1 of an id the server never had.
+
+Ten wrong passwords or codes lock login for 15 minutes; devices that are logged in are not affected. Requests without a session are limited
+per address (10 a minute, 3 new accounts).
+
+## The device's side of a sync
+
+Per profile it keeps: `account_id`, the version it has, and a hash of the content at that version. Order of a sync:
+
+1. `GET /state`. replaced: see above. handover: do 2 and 3 for what changed here, then `/release`, then treat it as replaced.
+2. `GET /records`. For each one with a higher version than here: fetch, check, put in place. A gone one removes the profile here.
+   The server's version wins; a changed local profile whose content equals the server's just takes the version (a lost answer).
+3. Send every profile whose content hash differs, new ones as version 1, deleted ones as DELETE.
+
+When: at login, at logout, on Sync, every 3 minutes while something changed, when a profile goes to sleep, when the app goes to the
+background or quits (as far as the system allows). While in use, `GET /state` every 30 seconds. After failures wait longer each time, 5
+minutes at most.
+
+Reading a profile's storage can open hidden pages, so the quiet sync reads only profiles used since the last one. A fetched
+profile is put into its web view the first time it is opened; until then the sealed record waits in its folder, so logging in with
+hundreds of profiles is quick. A sync never closes or reloads the page on screen, unless its profile was changed elsewhere.
+
+The session and `data` are kept like the platform's other secrets (Keychain on iPhone and Mac, Keystore on Android, DPAPI on Windows),
+on this device only, never in a backup.
+
+## Order of work
+
+Server and vectors, then iPhone, desktop (Mac and Windows) and Android against a local server. Going live (deploying the
+Worker) and each release need Yash's yes. The Worker must be live before any app that needs an account is released.
