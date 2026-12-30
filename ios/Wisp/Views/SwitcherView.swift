@@ -9,6 +9,7 @@ struct SwitcherView: View {
     let onCookies: (String) -> Void
     let onShare: ([String]) -> Void
     let onAddShared: () -> Void
+    let onSettings: () -> Void
     @EnvironmentObject var sharing: Sharing
     /// Picking several profiles to share; nil when not picking.
     @State private var picked: Set<String>?
@@ -90,6 +91,9 @@ struct SwitcherView: View {
                     }
                     if picked == nil && raw.isEmpty {
                         Button("Add a shared profile…", action: onAddShared)
+                            .padding(.horizontal, 14)
+                            .padding(.top, 6)
+                        Button("Settings…", action: onSettings)
                             .padding(.horizontal, 14)
                             .padding(.top, 6)
                     }

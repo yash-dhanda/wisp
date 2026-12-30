@@ -7,6 +7,7 @@ struct RootView: View {
     @State private var switcher = false
     @State private var proxy: ProxyTarget?
     @State private var pages = false
+    @State private var settings = false
     @State private var cookies: CookieTarget?
 
     var body: some View {
@@ -16,7 +17,7 @@ struct RootView: View {
                 hub.snapshotActive()
                 switcher = true
             }, editProxy: { proxy = ProxyTarget(name: $0) }, openPages: { pages = true }, importCookies: { cookies = CookieTarget(name: $0) },
-               shareProfile: { sharing.start([$0]) })
+               shareProfile: { sharing.start([$0]) }, openSettings: { settings = true })
             if switcher || s.active == nil {
                 SwitcherView(
                     onOpen: { name in
@@ -27,7 +28,8 @@ struct RootView: View {
                     onProxy: { proxy = $0 },
                     onCookies: { cookies = CookieTarget(name: $0) },
                     onShare: { sharing.start($0) },
-                    onAddShared: { adding = true }
+                    onAddShared: { adding = true },
+                    onSettings: { settings = true }
                 )
                 .transition(.opacity)
             }
@@ -38,6 +40,7 @@ struct RootView: View {
             ProxyView(target: target, onSaved: { if target.isNew { switcher = false } })
         }
         .sheet(isPresented: $pages) { PagesView() }
+        .sheet(isPresented: $settings) { SettingsView() }
         .sheet(item: $cookies) { target in
             CookiesView(target: target, onDone: {
                 hub.open(target.name) // show the profile the cookies went into

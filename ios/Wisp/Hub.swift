@@ -44,6 +44,8 @@ final class Hub: NSObject, ObservableObject {
 
     let profiles: Profiles
     let proxies: ProxyStore
+    /// Who looks names up for profiles without a proxy; nil: the phone itself.
+    var lookup: NameLookup? { didSet { reroute() } }
     /// Asks the user about share links: the text they came in, and the profile it was in. False when there are none.
     var takeShareLink: ((_ text: String, _ from: String?) -> Bool)?
     @Published private(set) var state = HubState()
@@ -498,6 +500,9 @@ final class Hub: NSObject, ObservableObject {
         }
         if wasActive, active == nil { open(name) } else { try? wake(name); publish() }
     }
+
+    /// How pages reach the network has changed for every profile.
+    func reroute() {}
 
     private func relabel(_ name: String) {
         proxied[name] = proxies.isProxied(name) ? ((try? proxies.load(name))?.label ?? "proxy lost") : nil
