@@ -11,6 +11,7 @@
 //! dropped. Nothing here prints or logs a cookie.
 
 use crate::{
+    account::{b64, unb64},
     json::{self, Json},
     network::{self, Proxy},
     userscripts::js_string,
@@ -365,17 +366,8 @@ pub fn new_key() -> [u8; 32] {
     key
 }
 
-const URL64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-
 pub fn link(id: &str, key: &[u8; 32]) -> String {
-    let mut text = String::with_capacity(43);
-    for chunk in key.chunks(3) {
-        let n = chunk.iter().enumerate().fold(0u32, |n, (i, &b)| n | u32::from(b) << (16 - 8 * i));
-        for i in 0..=chunk.len() {
-            text.push(URL64[(n >> (18 - 6 * i) & 63) as usize] as char);
-        }
-    }
-    format!("{LINK}{id}.{text}")
+    format!("{LINK}{id}.{}", b64(key))
 }
 
 const LINK_START: &str = "https://browser.yashnas.xyz/p";
@@ -392,17 +384,7 @@ pub fn parse_link(text: &str) -> Option<(String, [u8; 32])> {
         if id.len() != 22 || key.len() != 43 {
             return None;
         }
-        let (mut out, mut bits, mut n) = (Vec::with_capacity(33), 0u32, 0u32);
-        for b in key.bytes() {
-            n = n << 6 | URL64.iter().position(|&c| c == b)? as u32;
-            bits += 6;
-            if bits >= 8 {
-                bits -= 8;
-                out.push((n >> bits) as u8);
-                n &= (1 << bits) - 1;
-            }
-        }
-        Some((id.to_string(), out.try_into().ok()?))
+        Some((id.to_string(), unb64(key)?.try_into().ok()?))
     })
 }
 

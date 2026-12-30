@@ -69,6 +69,7 @@ mod scripthub;
 mod sharing;
 mod http;
 mod share;
+mod account;
 #[cfg(any(windows, test))]
 mod relay;
 mod fingerprint;
