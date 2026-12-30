@@ -884,7 +884,8 @@ impl Lab {
             lab.within(Duration::from_secs(60), "the profiles", |app, _| (app.names() == ["brand-new", "far", "far-2", "office", "office-2"] && app.account.idle()).then_some(()))?;
             lab.shows("A.gate", "")?;
             let from = lab.site.seen().len();
-            lab.say("open:far-2")?;
+            let refused = lab.say("open:far-2"); // Windows says why at once; either way nothing may load
+            ensure(refused.as_ref().err().is_none_or(|why| why.contains(crate::network::LOCK_LOST)), &format!("another refusal: {refused:?}"))?;
             lab.idle(1500);
             ensure(lab.site.seen().len() == from && !lab.app.live.contains_key("far-2"), "a profile without its proxy opened")
         })?;
