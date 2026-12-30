@@ -7,21 +7,24 @@
 //! or not at all. Nothing is fetched or added before the user says so.
 //!
 //! **The porter.** Cookies and site storage can only be reached through a webview of the profile.
-//! `porter` makes one that is hidden, runs no page scripts, and on Windows has every request
-//! answered with an empty page by wisp itself (`win::blank`), so visiting `https://example.com`
-//! to read what that site stored never contacts it. Site storage is moved on Windows only.
+//! `porter` makes one that is hidden and runs no page scripts. Visiting `https://example.com` to
+//! read what that site stored never contacts it: on Windows every request is answered with an empty
+//! page by wisp itself (`win::blank`), on macOS the page is given to the view as text. On Linux only
+//! cookies are moved.
 
 use super::{App, Msg, Res};
 use crate::{
     http, json, network,
+    record::Logins,
+    syncing::Read,
     share::{self, Cookie, Shared, Storage},
     userscripts::js_string,
 };
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{BTreeSet, HashMap, VecDeque},
     fs,
     path::Path,
-    sync::{Arc, atomic::{AtomicU64, Ordering::SeqCst}},
+    sync::{Arc, atomic::{AtomicU64, Ordering::SeqCst}, mpsc::Sender},
     time::{Duration, Instant},
 };
 use wry::{PageLoadEvent, WebContext, WebView, WebViewBuilder};
@@ -53,7 +56,7 @@ const SETTLE_LIMIT: Duration = Duration::from_secs(4);
 
 /// Both scripts answer `[origin of the page, answer]`: a page that comes late must not be taken for
 /// the one asked for now.
-const READ_SITE: &str = "(()=>{const o=[];try{for(let i=0;i<localStorage.length;i++){const k=localStorage.key(i);o.push([k,localStorage.getItem(k)])}}catch(e){}\
+const READ_SITE: &str = "(()=>{const o=[];try{for(let i=0;i<localStorage.length;i++){const k=localStorage.key(i);o.push([k,localStorage.getItem(k)])}}catch(e){return JSON.stringify([location.origin,null])}\
                          return JSON.stringify([location.origin,o])})()";
 
 /// What came back from a background thread.
@@ -85,7 +88,7 @@ pub struct Made {
 
 /// What goes along when a profile is shared.
 #[derive(Clone)]
-struct Choice {
+pub struct Choice {
     logins: bool,
     place: bool,
     proxy: bool,
@@ -93,10 +96,14 @@ struct Choice {
 }
 
 /// What to do once the porter has been to every site.
-enum Then {
+pub enum Then {
     Send { choice: Choice, cookies: Vec<Cookie> },
     /// A shared profile is in place: open it and say so.
     Settle { note: String },
+    /// For the account: tell the sync's thread what the profile holds.
+    Read { cookies: Vec<Cookie>, reply: Sender<Read> },
+    /// A profile of the account has its logins now: open it.
+    Place { show: bool, url: Option<String> },
     /// (Windows) The profile's data was read from the folder it leaves; now write it to the other.
     #[cfg(windows)]
     Move { cookies: Vec<Cookie>, wake: bool, seen: bool },
@@ -110,6 +117,8 @@ struct Job {
     name: String,
     porter: Porter,
     round: Round,
+    /// (macOS) The browser is still being asked which sites saved something (`sites_found`).
+    asking: bool,
     /// The last sites that were given up have had their time to answer after all (`LATE_LIMIT`).
     waited: bool,
     limit: Instant,
@@ -128,6 +137,9 @@ struct Round {
     missed: Vec<String>,
     writing: bool,
     got: Storage,
+    /// Sites that said what they have, also when that is nothing. What the account has of all others,
+    /// asked or not, stays (`record::merge`).
+    asked: BTreeSet<String>,
 }
 
 impl Round {
@@ -168,7 +180,10 @@ impl Round {
             if said.str() != Some("ok") {
                 self.missed.push(from.to_string()); // the browser refused it; a second try would end the same
             }
+        } else if said.arr().is_none() {
+            self.missed.push(from.to_string()); // the browser did not let it look, which is not "nothing"
         } else {
+            self.asked.insert(from.to_string());
             let items = share::pairs(said);
             if !items.is_empty() && !self.got.iter().any(|(o, _)| o == from) {
                 self.got.push((from.to_string(), items));
@@ -178,8 +193,8 @@ impl Round {
     }
 }
 
-struct Porter {
-    view: WebView, // declared first so it drops before its context
+pub struct Porter {
+    pub view: WebView, // declared first so it drops before its context
     _ctx: WebContext,
 }
 
@@ -201,6 +216,8 @@ pub struct Sharing {
     /// Counts up with every start, close and cancel: an answer with an older number is stale.
     /// The upload thread watches it, to stop waiting for the server.
     turn: Arc<AtomicU64>,
+    /// Jobs of the account are counted apart (`quiet_id`).
+    pub quiet: u64,
     job: Option<Job>,
     /// The profile being sent, those still to be sent with `choice`, of `total` in all.
     out: Option<String>,
@@ -249,9 +266,36 @@ impl Sharing {
         self.job.as_ref().map(|j| j.limit)
     }
 
+    /// Whether the porter is at work.
+    pub fn busy(&self) -> bool {
+        self.job.is_some()
+    }
+
     /// Whether `name`'s site data is being moved right now, so it must not open yet.
     pub fn moving(&self, name: &str) -> bool {
-        self.job.as_ref().is_some_and(|j| j.name == name && !matches!(j.then, Then::Send { .. }))
+        self.job.as_ref().is_some_and(|j| j.name == name && !matches!(j.then, Then::Send { .. } | Then::Read { .. }))
+    }
+
+    /// Whether the porter puts the logins of a profile of the account in place.
+    pub fn placing(&self) -> bool {
+        self.job.as_ref().is_some_and(|j| matches!(j.then, Then::Place { .. }))
+    }
+
+    /// The profile whose logins are being put in place.
+    pub fn placed_now(&self) -> Option<&String> {
+        self.job.as_ref().filter(|j| matches!(j.then, Then::Place { .. })).map(|j| &j.name)
+    }
+
+    /// Whether the porter's job is `id`.
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    pub fn at_work(&self, id: u64) -> bool {
+        self.job.as_ref().is_some_and(|j| j.id == id)
+    }
+
+    /// The number of a job that does not belong to a sharing dialog, so that no upload is stopped by it.
+    pub fn quiet_id(&mut self) -> u64 {
+        self.quiet += 1;
+        1 << 63 | self.quiet
     }
 }
 
@@ -334,7 +378,7 @@ fn sites(place: Option<&str>, cookies: &[Cookie], data: &str) -> Vec<String> {
     }
     for c in cookies {
         all.push(format!("https://{}", c.domain));
-        if !c.host_only && !c.domain.starts_with("www.") {
+        if !c.host_only && !c.domain.starts_with("www.") && c.domain.parse::<std::net::IpAddr>().is_err() {
             all.push(format!("https://www.{}", c.domain));
         }
     }
@@ -378,8 +422,15 @@ impl App {
 
     /// A hidden webview of `name` that loads nothing from the network. `proxied` says which
     /// WebView2 folder to open it in (Windows): the one of profiles with a proxy, or of those without.
-    fn porter(&mut self, name: &str, id: u64, proxied: bool) -> Res<Porter> {
+    pub fn porter(&mut self, name: &str, id: u64, proxied: bool) -> Res<Porter> {
         let dir = self.root.join(name);
+        // It loads nothing, and if it ever did: a profile with a proxy only through it, and nowhere when
+        // that proxy cannot be read.
+        #[cfg(target_os = "macos")]
+        if !self.live.contains_key(name) {
+            let nowhere = network::Proxy { kind: network::Kind::Http, host: "127.0.0.1".into(), port: 1, ..network::Proxy::default() };
+            crate::mac::proxy::apply(&super::store_id(&dir)?, &network::load_checked(&dir).unwrap_or(nowhere))?;
+        }
         let _ = proxied;
         #[cfg(not(windows))]
         let mut ctx = WebContext::new(Some(dir.clone()));
@@ -472,11 +523,33 @@ impl App {
 
     /// Send the porter to `todo`, or finish at once when there is nowhere to go. The first site waits
     /// until the porter's own empty page is up (`porter_at`): one asked for before that can be lost.
-    fn begin(&mut self, id: u64, name: &str, porter: Porter, todo: Storage, writing: bool, then: Then) -> Res {
-        let todo: VecDeque<_> = if cfg!(windows) { todo.into() } else { VecDeque::new() };
-        let (idle, now) = (todo.is_empty(), Instant::now());
-        self.sharing.job = Some(Job { id, name: name.to_string(), porter, round: Round { todo, writing, ..Round::default() }, waited: false, limit: now + START_LIMIT, end: now + JOB_LIMIT, then });
+    pub fn begin(&mut self, id: u64, name: &str, porter: Porter, todo: Storage, writing: bool, then: Then) -> Res {
+        let todo: VecDeque<_> = if cfg!(any(windows, target_os = "macos")) { todo.into() } else { VecDeque::new() };
+        // macOS has no files to look into for the sites that saved something: WebKit is asked, and
+        // answers later.
+        let asking = cfg!(target_os = "macos") && !writing;
+        #[cfg(target_os = "macos")]
+        if asking {
+            let tx = self.proxy.clone();
+            crate::mac::storage::sites(&porter.view, move |sites| {
+                let _ = tx.send_event(Msg::PorterSites(id, sites));
+            });
+        }
+        let (idle, now) = (todo.is_empty() && !asking, Instant::now());
+        self.sharing.job = Some(Job { id, name: name.to_string(), porter, round: Round { todo, writing, ..Round::default() }, asking, waited: false, limit: now + START_LIMIT, end: now + JOB_LIMIT, then });
         if idle { self.share_step() } else { Ok(()) }
+    }
+
+    /// (macOS) The sites that saved something in the porter's profile.
+    #[cfg(target_os = "macos")]
+    pub fn sites_found(&mut self, id: u64, found: Vec<String>) -> Res {
+        let Some(job) = self.sharing.job.as_mut().filter(|j| j.id == id && j.asking) else { return Ok(()) };
+        for origin in found {
+            if share::valid_origin(&origin) && job.round.todo.len() < SITES_MAX && !job.round.todo.iter().any(|(o, _)| *o == origin) {
+                job.round.todo.push_back((origin, Vec::new()));
+            }
+        }
+        self.share_step()
     }
 
     /// On to the next site, or to what comes after the last. Also run at `Sharing::due`, when a site
@@ -484,6 +557,7 @@ impl App {
     pub fn share_step(&mut self) -> Res {
         while let Some(job) = &mut self.sharing.job {
             let now = Instant::now();
+            job.asking = false;
             job.round.next(now > job.end);
             // With no site left the porter goes back to its own page, once: that is when a late
             // answer of the last ones comes in.
@@ -496,7 +570,11 @@ impl App {
                 }
             };
             job.limit = now + limit;
-            if job.porter.view.load_url(&url).is_ok() {
+            #[cfg(target_os = "macos")]
+            let there = if job.round.at.is_some() { crate::mac::storage::blank(&job.porter.view, &url) } else { job.porter.view.load_url(&url).is_ok() };
+            #[cfg(not(target_os = "macos"))]
+            let there = job.porter.view.load_url(&url).is_ok();
+            if there {
                 return Ok(());
             }
         }
@@ -507,6 +585,9 @@ impl App {
     pub fn porter_at(&mut self, id: u64, url: &str) -> Res {
         let tx = self.proxy.clone();
         let Some(job) = self.sharing.job.as_mut().filter(|j| j.id == id) else { return Ok(()) };
+        if job.asking {
+            return Ok(());
+        }
         let round = &mut job.round;
         let Some((origin, items)) = &round.at else { return self.share_step() };
         match share::origin_of(url) {
@@ -547,7 +628,7 @@ impl App {
     /// Every site has been visited.
     fn share_done(&mut self) -> Res {
         let Some(job) = self.sharing.job.take() else { return Ok(()) };
-        let Job { id, name, porter, then, round: Round { got, missed, .. }, .. } = job;
+        let Job { id, name, porter, then, round: Round { got, missed, asked, .. }, .. } = job;
         self.leave(&name, porter);
         match then {
             Then::Send { choice, cookies } => {
@@ -563,6 +644,14 @@ impl App {
                 self.share_ui("sharein", &[("done", js_string(&note))]);
                 // One whose proxy stayed behind cannot open yet; the note says so.
                 if self.net.contains_key(&name) || !self.root.join(&name).join(network::LOCK).exists() { self.open(&name, None) } else { Ok(()) }
+            }
+            Then::Read { cookies, reply } => {
+                self.account_say(&name, Some(Logins { cookies, storage: got, asked }), &reply);
+                Ok(())
+            }
+            Then::Place { show, url } => {
+                let opened = self.placed(&name, show, url.as_deref(), &missed);
+                if missed.is_empty() { opened } else { opened.and_then(|()| Err(format!("What {} had saved in {name} could not be put in place.", some_sites(&missed)).into())) }
             }
             #[cfg(windows)]
             Then::Move { mut cookies, wake, seen } => {
@@ -593,6 +682,34 @@ impl App {
         }
     }
 
+    /// For the account: read all logins of `name`, and send them to `reply`.
+    pub fn read_logins(&mut self, name: &str, reply: Sender<Read>) -> Res {
+        let id = self.sharing.quiet_id();
+        let porter = self.porter(name, id, self.net.contains_key(name))?;
+        let cookies = cookies(&porter.view)?;
+        let todo = self.share_sites(name, &cookies);
+        self.begin(id, name, porter, todo, false, Then::Read { cookies, reply })
+    }
+
+    /// The user needs the porter: a sync that reads a profile starts on that one again later.
+    pub fn yield_read(&mut self) {
+        if let Some(job) = self.sharing.job.take_if(|j| matches!(j.then, Then::Read { .. })) {
+            if let Then::Read { reply, .. } = &job.then {
+                let _ = reply.send(Read::Busy);
+            }
+            self.leave(&job.name, job.porter);
+        }
+    }
+
+    /// The user logs out, or was moved: nothing is sent or taken in any more.
+    pub fn share_quit(&mut self) {
+        self.yield_read();
+        self.share_stop();
+        self.sharing.queue.clear();
+        (self.sharing.link, self.sharing.got) = (None, None);
+        self.sharing.links.clear();
+    }
+
     fn share_turn(&mut self) -> u64 {
         self.sharing.turn.fetch_add(1, SeqCst) + 1
     }
@@ -602,6 +719,7 @@ impl App {
     /// settings are saved already, so whatever happens here it cannot open the old way.
     #[cfg(windows)]
     pub fn share_move(&mut self, name: &str, was_proxied: bool, wake: bool, seen: bool) -> Res {
+        self.yield_read();
         let id = self.share_turn();
         let porter = self.porter(name, id, was_proxied)?;
         let list = cookies(&porter.view)?;
@@ -616,7 +734,16 @@ impl App {
         let data = fs::read_to_string(dir.join(crate::win::DATA_FILE)).unwrap_or_default();
         #[cfg(not(windows))]
         let data = String::new();
-        sites(Some(place.trim()), list, &data).into_iter().map(|o| (o, Vec::new())).collect()
+        let mut all = sites(Some(place.trim()), list, &data);
+        // Where it was since wisp started, and what the account knows of it: a site can have saved
+        // something without leaving a cookie.
+        let seen = self.account.seen.get(name).into_iter().flatten().cloned();
+        for origin in seen.chain(self.known_sites(name)) {
+            if all.len() < SITES_MAX && !all.contains(&origin) {
+                all.push(origin);
+            }
+        }
+        all.into_iter().map(|o| (o, Vec::new())).collect()
     }
 
     // ---- sending ----
@@ -629,6 +756,7 @@ impl App {
         if let Some(name) = names.iter().find(|n| !super::valid_name(n) || !self.root.join(n).is_dir()) {
             return Err(format!("There is no profile named {name}.").into());
         }
+        self.yield_read();
         if self.sharing.job.is_some() {
             return Err("wisp is still busy with another profile. Try again in a moment.".into());
         }
@@ -680,6 +808,9 @@ impl App {
         }
         if !choice.logins {
             return self.share_send(id, name, &choice, Vec::new(), Vec::new(), &[]);
+        }
+        if self.waits(name) {
+            return Err(format!("Open {name} once first: its logins are not in place yet.").into());
         }
         let count = self.share_count(name);
         self.share_busy("shareout", &if count.is_empty() { format!("Collecting {name}'s logins…") } else { format!("{count}collecting its logins…") });
@@ -880,6 +1011,7 @@ impl App {
 
     /// The user said add it. Its logins are in place before any page of it loads.
     fn share_accept(&mut self) -> Res {
+        self.yield_read();
         if self.sharing.job.is_some() {
             return Err("wisp is still busy with another profile. Try again in a moment.".into());
         }
@@ -928,6 +1060,7 @@ impl App {
             let _ = fs::remove_dir_all(&dir); // made a moment ago, nothing of the user's in it
             return Err(format!("Could not add the profile: {e}").into());
         }
+        self.ghosts.retain(|(ghost, _)| *ghost != name); // the name is a real profile's
         self.remember_net(&name);
         if got.pinned {
             self.mark(&name, Self::PINNED, true)?;
@@ -935,6 +1068,7 @@ impl App {
         if got.lite {
             self.mark(&name, Self::LITE, true)?;
         }
+        self.sync_soon(); // one without its proxy never loads a page, which would have asked for it
         Ok(name)
     }
 
@@ -958,7 +1092,10 @@ impl App {
                 p.view.reload()?;
                 kept
             }
+            // Its logins still wait in its record. They come first.
+            None if self.waits(name) => return Err(format!("Open {name} once first: its logins are not in place yet.").into()),
             None => {
+                self.yield_read();
                 if self.sharing.job.is_some() {
                     return Err("wisp is still busy with another profile. Try again in a moment.".into());
                 }
@@ -969,6 +1106,8 @@ impl App {
                 kept
             }
         };
+        self.touch(name, "l");
+        self.sync_soon();
         let note = if kept == list.len() { format!("Added {} to {name}.", plural(kept, "cookie")) } else { format!("Added {kept} of {} to {name}. The browser refused the others.", plural(list.len(), "cookie")) };
         self.share_ui("cookiesdone", &[("done", js_string(&note))]);
         Ok(())
@@ -1098,6 +1237,30 @@ mod tests {
         let mut r = round(false, &[a, b, "https://c.example"]);
         r.next(true);
         assert_eq!((at(&r), r.missed.len()), (None, 3));
+    }
+
+    #[test]
+    fn sites_there_was_no_room_or_time_to_ask_keep_what_the_account_had() {
+        let known: Vec<String> = (0..SITES_MAX + 50).map(|n| format!("s{n}.example")).collect();
+        let cookies: Vec<Cookie> = known.iter().map(|d| Cookie { name: "n".into(), value: "v".into(), domain: d.clone(), host_only: true, path: "/".into(), ..Cookie::default() }).collect();
+        let had: Vec<String> = known.iter().map(|d| format!(r#"["https://{d}",[["k","old"]]]"#)).collect();
+        let base = format!(r#"{{"wisp":"1","storage":[{}]}}"#, had.join(","));
+        let todo = sites(None, &cookies, "");
+        assert_eq!(todo.len(), SITES_MAX);
+        // The first ones answer, one of them that the browser does not let it look. Then time is over.
+        let mut r = round(false, &todo.iter().map(String::as_str).collect::<Vec<_>>());
+        for n in 0..20 {
+            let from = at(&r).unwrap().to_string();
+            assert!(r.said(&from, &json::parse(if n == 7 { "null" } else { "[]" }).unwrap()));
+            r.next(n == 19);
+        }
+        assert!(at(&r).is_none() && r.asked.len() == 19);
+        let local = crate::record::Local { name: "work".into(), ..Default::default() };
+        let text = crate::record::merge(Some(&base), &local, Some(&Logins { cookies, storage: r.got, asked: r.asked })).unwrap();
+        let left = Shared::from_json(&text).unwrap().storage;
+        assert_eq!(left.len(), known.len() - 19, "only those that said they have nothing are gone");
+        assert!(left.iter().any(|(o, i)| *o == todo[7] && i[0].1 == "old"));
+        assert!(r.missed.contains(&todo[7]));
     }
 
     #[test]

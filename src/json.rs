@@ -1,6 +1,8 @@
 //! A small JSON reader (std only) for the places wisp reads JSON it did not write: the release
 //! list (`update`), what a page hands back (`userscripts`, `sharing`), a shared profile and
-//! cookie files (`share`). Writing needs no code of its own: `userscripts::js_string` is valid JSON.
+//! cookie files (`share`), and the account's records (`record`). `userscripts::js_string` is valid JSON.
+
+use crate::userscripts::js_string;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Json {
@@ -55,6 +57,50 @@ pub fn parse(text: &str) -> Option<Json> {
     let v = p.value(0)?;
     p.ws();
     (p.i == p.s.len()).then_some(v)
+}
+
+/// The members of the JSON object in `text`, each value as the piece of text it is, so that one that
+/// is not understood can be written back unchanged.
+pub fn members(text: &str) -> Option<Vec<(String, &str)>> {
+    let mut p = Parser { s: text.as_bytes(), i: 0, text };
+    let mut all = Vec::new();
+    if !p.eat(b'{') {
+        return None;
+    }
+    if !p.eat(b'}') {
+        loop {
+            p.ws();
+            let key = p.string()?;
+            if !p.eat(b':') {
+                return None;
+            }
+            p.ws();
+            let start = p.i;
+            p.value(1)?;
+            all.push((key, &text[start..p.i]));
+            if p.eat(b'}') {
+                break;
+            }
+            if !p.eat(b',') {
+                return None;
+            }
+        }
+    }
+    p.ws();
+    (p.i == p.s.len()).then_some(all)
+}
+
+/// `value` as JSON text. Equal values give equal text.
+pub fn write(value: &Json) -> String {
+    let list = |items: Vec<String>| items.join(",");
+    match value {
+        Json::Str(s) => js_string(s),
+        Json::Obj(pairs) => format!("{{{}}}", list(pairs.iter().map(|(k, v)| format!("{}:{}", js_string(k), write(v))).collect())),
+        Json::Arr(items) => format!("[{}]", list(items.iter().map(write).collect())),
+        Json::Num(n) => n.to_string(),
+        Json::Bool(b) => b.to_string(),
+        Json::Null => "null".to_string(),
+    }
 }
 
 struct Parser<'a> {
@@ -209,6 +255,23 @@ mod tests {
         assert_eq!(v.get("b").unwrap().arr().unwrap()[2], Json::Null);
         assert!(v.get("zzz").is_none());
         assert_eq!(parse(r#""\ud83dx\ud83d\u0041""#).unwrap().str(), Some("\u{fffd}x\u{fffd}A"), "half a pair");
+    }
+
+    #[test]
+    fn members_keep_their_text_to_the_letter() {
+        let text = r#" { "a" : 12345678901234567890.10 , "b\u0041":{"x": [1, "é,}\"" ]} ,"c":null } "#;
+        assert_eq!(members(text).unwrap(), [("a".to_string(), "12345678901234567890.10"), ("bA".to_string(), r#"{"x": [1, "é,}\"" ]}"#), ("c".to_string(), "null")]);
+        assert_eq!(members("{}").unwrap(), []);
+        for bad in ["", "[]", "1", "{\"a\":1", "{\"a\":1}x", "{\"a\":1,}"] {
+            assert!(members(bad).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn what_is_written_reads_back() {
+        let v = parse(r#"{"a":[1,-2.5,true,null,"x\"<\n\u0001é"],"b":{},"c":[]}"#).unwrap();
+        assert_eq!(parse(&write(&v)), Some(v));
+        assert_eq!(write(&parse(r#"[ 1.0, "\/" ]"#).unwrap()), r#"[1,"/"]"#);
     }
 
     #[test]

@@ -42,6 +42,7 @@ pub fn run() -> Result<(), String> {
     // a webview still referenced keeps its data store from being removed below.
     let result = turn(|| match App::new(Host::new(window), event_loop.create_proxy(), root.clone()) {
         Ok(mut app) => {
+            app.account.free = true;
             let result = checks(&mut app, &site, &root);
             turn(|| app.close_all());
             settle(300); // let WebKit let go of the closed webviews
