@@ -315,7 +315,7 @@ class Account(private val app: Application, private val context: Context, privat
             "waiting" -> return emptyList()
             "handover" -> { val big = push(); request("POST", "/release"); replaced(other, big); return emptyList() }
             "active" -> { pull(); push() }
-            else -> throw IOException("The server's answer made no sense.")
+            else -> throw IOException(NONSENSE)
         }
         lastSync = System.currentTimeMillis()
         prefs.edit().putLong("synced", lastSync).commit()
@@ -347,10 +347,16 @@ class Account(private val app: Application, private val context: Context, privat
     private class Entry(val id: String, val version: Long, val gone: Boolean)
 
     private fun pull() {
-        val list = (request("GET", "/records").json["records"] as? List<*>).orEmpty().mapNotNull { r ->
-            val m = r as? Map<*, *> ?: return@mapNotNull null
-            Entry(m["id"] as? String ?: return@mapNotNull null, (m["version"] as? Double)?.toLong() ?: return@mapNotNull null, m["gone"] == true)
-        }.filter { it.id.matches(Regex("[0-9a-f]{32}")) }
+        // Whole or not at all: a profile missing from it counts as one the server never had.
+        val answer = request("GET", "/records")
+        val rows = answer.json["records"] as? List<*>
+        if (answer.status != 200 || rows == null) throw IOException(NONSENSE)
+        val list = rows.map { r ->
+            val m = r as? Map<*, *> ?: throw IOException(NONSENSE)
+            val id = (m["id"] as? String)?.takeIf { it.matches(Regex("[0-9a-f]{32}")) } ?: throw IOException(NONSENSE)
+            val version = (m["version"] as? Double)?.toLong()?.takeIf { it > 0 } ?: throw IOException(NONSENSE)
+            Entry(id, version, m["gone"] == true)
+        }
         val listed = list.map { it.id }.toSet()
         onMain {
             for (name in profiles.names()) if (text(name, "version") != null && text(name, "id") !in listed) forgetSaved(name)
@@ -368,7 +374,7 @@ class Account(private val app: Application, private val context: Context, privat
             if (e.version <= (here?.let { n -> text(n, "version")?.toLong() } ?: 0)) continue
             if (e.gone) { if (here != null) onMain { hub.forgetAccountProfiles(listOf(here)) }; continue }
             val sealed = request("GET", "/records/${e.id}")
-            val version = sealed.version ?: throw IOException("The server's answer made no sense.")
+            val version = sealed.version ?: throw IOException(NONSENSE)
             if (version < e.version) throw IOException("The server offered an older copy of a profile. Nothing was changed.")
             val plain = String(AccountCrypto.openRecord(data!!, e.id, version, sealed.body))
             onMain { take(e.id, version, sealed.body, plain, here) }
@@ -460,8 +466,9 @@ class Account(private val app: Application, private val context: Context, privat
             val sealed = AccountCrypto.sealRecord(data!!, id, before + 1, plain.toByteArray())
             if (sealed.size > MAX_RECORD) { onMain { unsent(name) }; return false }
             onMain { file(name, "sent").writeText(hash) }
-            try { request("PUT", "/records/$id", sealed, before + 1) }
-            catch (e: Refused) {
+            try { saved(request("PUT", "/records/$id", sealed, before + 1), before + 1) }
+            catch (e: IOException) {
+                if (e !is Refused) { onMain { unsent(name) }; throw e }
                 // 409: another version was saved first, which the next sync takes. Until then what is here is nowhere else.
                 if (e.status == 413 || e.status == 409) { onMain { unsent(name) }; return false }
                 throw e
@@ -475,6 +482,8 @@ class Account(private val app: Application, private val context: Context, privat
         } catch (e: Throwable) { onMain { touched(name) }; throw e }
     }
 
+    private fun saved(answer: Answer, version: Long) { if ((answer.json["version"] as? Double)?.toLong() != version) throw IOException(NONSENSE) }
+
     private fun unsent(name: String) { if (profiles.exists(name)) { touched(name); file(name, "unsent").createNewFile() } }
 
     private fun pushShared() {
@@ -485,7 +494,7 @@ class Account(private val app: Application, private val context: Context, privat
         val before = sharedFile("version").takeIf { it.isFile }?.readText()?.toLongOrNull() ?: 0
         val sealed = AccountCrypto.sealRecord(data!!, AccountRecord.SHARED_ID, before + 1, plain.toByteArray())
         sharedFile("sent").writeText(hash)
-        try { request("PUT", "/records/${AccountRecord.SHARED_ID}", sealed, before + 1) }
+        try { saved(request("PUT", "/records/${AccountRecord.SHARED_ID}", sealed, before + 1), before + 1) }
         catch (e: Refused) { if (e.status == 409) return else throw e }
         sharedFile("version").writeText("${before + 1}"); sharedFile("record").writeBytes(sealed); sharedFile("hash").writeText(hash)
     }
@@ -514,8 +523,9 @@ class Account(private val app: Application, private val context: Context, privat
 
     // ---- the wire ----
 
-    private class Answer(val body: ByteArray, val version: Long?) {
-        val json get() = runCatching { Json.read(String(body, Charsets.UTF_8)) as Map<*, *> }.getOrDefault(emptyMap<Any, Any>())
+    private class Answer(val status: Int, val body: ByteArray, val version: Long?) {
+        /** Throws when the answer is not the server's: a network's own page, or one that was cut off. */
+        val json get() = runCatching { Json.read(String(body, Charsets.UTF_8)) as Map<*, *> }.getOrNull() ?: throw IOException(NONSENSE)
     }
     private class Refused(val status: Int, why: String) : IOException(why)
 
@@ -525,11 +535,13 @@ class Account(private val app: Application, private val context: Context, privat
         session?.let { headers.add("Authorization" to "Bearer $it"); headers.add("X-Wisp-User" to (prefs.getString("user", null) ?: "")) }
         version?.let { headers.add("X-Wisp-Version" to "$it") }
         return Http.send(Route.Direct, method, api + path, headers, body).use { r ->
-            val got = Answer(r.bytes(MAX_RECORD + 1024), r.header("X-Wisp-Version")?.toLongOrNull())
+            val got = Answer(r.status, r.bytes(MAX_RECORD + 1024), r.header("X-Wisp-Version")?.toLongOrNull())
             if (r.status !in 200..299) {
                 if (r.status == 401) { keep("session", null); show { it.copy(active = false, again = true, waiting = null) } }
-                throw Refused(r.status, got.json["error"] as? String ?: "The server answered ${r.status}.")
+                throw Refused(r.status, runCatching { got.json["error"] as? String }.getOrNull() ?: "The server answered ${r.status}.")
             }
+            // Everything but a record's sealed bytes is a JSON object. Anything else means the server did not do it.
+            if (method != "GET" || !path.startsWith("/records/")) got.json
             got
         }
     }
@@ -537,7 +549,7 @@ class Account(private val app: Application, private val context: Context, privat
     private fun post(path: String, vararg body: Pair<String, String>) = request("POST", path, Json.write(mapOf(*body)).toString().toByteArray()).json
 
     private fun b64(b: ByteArray) = Base64.getUrlEncoder().withoutPadding().encodeToString(b)
-    private fun bytes(v: Any?) = Base64.getUrlDecoder().decode(v as? String ?: throw IOException("The server's answer made no sense."))
+    private fun bytes(v: Any?) = Base64.getUrlDecoder().decode(v as? String ?: throw IOException(NONSENSE))
 
     private fun words(e: Throwable): String = when (e) {
         is Refused -> e.message!!
@@ -570,6 +582,7 @@ class Account(private val app: Application, private val context: Context, privat
     private fun <T> onMain(work: () -> T): T = if (Looper.myLooper() == Looper.getMainLooper()) work() else await { done -> done(work()) }
 
     private companion object {
+        const val NONSENSE = "The server's answer made no sense."
         const val TICK_MS = 30_000L
         const val SYNC_MS = 180_000L
         const val MAX_WAIT_MS = 300_000L

@@ -237,6 +237,9 @@ class AccountTest {
     /** Stands between the phone and the server, and can answer every save of a record as if another had come first. */
     private inner class Clash : AutoCloseable {
         @Volatile var on = false
+        /** Answered with status 200 in the server's place, to the list of records or to a save. */
+        @Volatile var list: String? = null
+        @Volatile var save: String? = null
         private val socket = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
         val api = "http://127.0.0.1:${socket.localPort}/api/account"
 
@@ -258,6 +261,8 @@ class AccountTest {
                 c.getOutputStream().write("HTTP/1.1 $status x\r\nContent-Length: ${bytes.size}\r\n${more}Connection: close\r\n\r\n".toByteArray() + bytes)
                 c.getOutputStream().flush()
             }
+            list?.takeIf { method == "GET" && path.endsWith("/records") }?.let { return answer(200, null, it.toByteArray()) }
+            save?.takeIf { method == "PUT" }?.let { return answer(200, null, it.toByteArray()) }
             if (on && method == "PUT") return answer(409, null, """{"error":"Another version was saved first.","version":0}""".toByteArray())
             val pass = listOf("Authorization", "X-Wisp-User", "X-Wisp-Version", "Content-Type").mapNotNull { k -> head.header(k)?.let { k to it } }
             Http.send(Route.Direct, method, server.removeSuffix("/api/account") + path, pass, body.takeIf { it.isNotEmpty() }).use { r ->
@@ -380,6 +385,46 @@ class AccountTest {
             cleanUp()
         }
     }
+
+    /** A reply that is not the server's: nothing may change here, and the change made on this phone must still get there. */
+    private fun garbled(listReply: String) {
+        ready()
+        Clash().use { clash ->
+            main { hub.account.required = false; hub.account.api = clash.api; hub.profiles.create("work") }
+            signIn("work", "kept")
+            val user = someone("g")
+            makeAccount(user)
+
+            signIn("work", "changed")
+            main { hub.account.touched("work") }
+            clash.list = listReply
+            assertTrue("the sync says it failed", asked("a sync") { done -> hub.account.sync(done) } != null)
+            assertTrue("still known as saved", hub.profiles.fileOf("work", "account_version").isFile)
+            clash.list = null
+
+            // A save that only seems to succeed is not one either.
+            clash.save = listReply
+            main { hub.account.logOut() }
+            waitFor("the answer to log out") { hub.account.state.busy == null && (hub.account.state.unsaved.isNotEmpty() || !hub.account.state.active) }
+            assertEquals(listOf("work"), hub.account.state.unsaved)
+            assertEquals(listOf("work"), hub.profiles.names())
+            clash.save = null
+            main { hub.account.keepProfiles() }
+
+            sync()
+            loggedOut()
+            val other = Device(user)
+            other.logIn()
+            assertEquals(listOf("sid=changed"), cookies(other.read(other.named("work"))))
+            other.call("POST", "/release")
+            loggedIn { hub.account.logIn(user, password) }
+            cleanUp()
+        }
+    }
+
+    @Test fun aWebPageInPlaceOfTheListChangesNothing() = garbled("<html><body>Log in to this network</body></html>")
+
+    @Test fun aCutOffListChangesNothing() = garbled("{\"records\":[{\"id\":\"00")
 
     @Test fun profilesFollowTheAccountBetweenTwoDevices() {
         assumeTrue("no local account server", runCatching { Http.send(Route.Direct, "GET", "$server/state").use { it.status } }.isSuccess)
