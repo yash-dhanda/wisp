@@ -1,7 +1,8 @@
 # Putting accounts online
 
 The same Worker (`wisp-site`) at the same address gets one new Durable Object (`Account`, migration `v2`), two rate limits
-and `/api/account`. Share links keep their code, their storage (`Share`, migration `v1`) and their limits.
+and `/api/account`. Share links keep their storage (`Share`, migration `v1`) and their limits; the one change is that those limits now count
+an IPv6 network (/64) as one sender.
 **A deploy also replaces the whole website** with what is in `site/public`.
 
 Nothing here has been run against Cloudflare. It was tried with `wrangler` 4.177.0 on this computer only.

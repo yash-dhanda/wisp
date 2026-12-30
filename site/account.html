@@ -43,8 +43,8 @@
     </ul>
     <p>To hand over one profile, use Share. And wisp stays logged in on your device, so whoever can use it unlocked can use your profiles.</p>
     <h3>If someone may know your password</h3>
-    <p>Log in yourself, which logs them out, and wait for your profiles to arrive. Changing the password then stops them logging in again, but the key to your profiles and your recovery code stay the same. The clean way is to delete the account and make a new one. What they have already copied stays copied, so also use "sign out of all devices" on the sites themselves.</p>
-    <p>A device that has been logged out can read nothing more from the account. It can still add new profiles to it, even after you change the password. If a profile you do not know turns up, do not type anything into it.</p>
+    <p>Log in yourself, which logs them out, and wait for your profiles to arrive. Changing the password then logs out every other device and stops them logging in again, but the key to your profiles and your recovery code stay the same. The clean way is to delete the account and make a new one. What they have already copied stays copied, so also use "sign out of all devices" on the sites themselves.</p>
+    <p>A device that has been logged out can read nothing more from the account. It can still add new profiles to it, until you change the password. If a profile you do not know turns up, do not type anything into it.</p>
   </section>
 
   <section aria-labelledby="h-server">
@@ -76,7 +76,7 @@
     <p>Account traffic goes straight from your device, <b>not through any profile's proxy</b>. So the server sees your own internet address even if every profile has a proxy. wisp's server code uses the address to slow down guessing and does not store it. The server runs at Cloudflare, which handles the requests under its own rules.</p>
     <h3>A weak password can be guessed</h3>
     <p>Whoever runs the server, or steals what is on it, could try passwords against your locked key on their own computers. wisp makes each try slow (600,000 rounds of PBKDF2) and asks for 10 characters or more, but a common password can still be found, and then they can read everything. Use a long one that you use nowhere else.</p>
-    <p>Ten wrong passwords or codes lock logging in for 15 minutes. Someone who knows your username can do that to you on purpose. Devices that are already logged in keep syncing.</p>
+    <p>Ten wrong passwords lock logging in for 15 minutes. Someone who knows your username can do that to you on purpose. Your recovery code still works then, and devices that are already logged in keep syncing.</p>
     <h3>An account is not a backup</h3>
     <p>The server keeps only the newest copy of each profile. It cannot make up a profile or change what is in one, because your device would not open it. But whoever controls it could delete your account, hold changes back, or tell your devices that a profile was deleted or that another device took over, and they would remove profiles.</p>
   </section>
