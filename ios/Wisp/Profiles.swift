@@ -84,6 +84,11 @@ final class Profiles {
         return seed
     }
 
+    /// The seed of a profile that was shared, so that its copy looks to sites as it did.
+    func setFingerprintSeed(_ name: String, _ seed: [UInt8]) throws {
+        try Data(seed).write(to: dir(name).appendingPathComponent("fp_seed"), options: .atomic)
+    }
+
     func lastUrl(_ name: String) -> String? {
         guard let d = try? dir(name),
               let s = try? String(contentsOf: d.appendingPathComponent("last_url"), encoding: .utf8) else { return nil }

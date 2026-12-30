@@ -7,6 +7,11 @@ struct SwitcherView: View {
     let onClose: (() -> Void)?
     let onProxy: (ProxyTarget) -> Void
     let onCookies: (String) -> Void
+    let onShare: ([String]) -> Void
+    let onAddShared: () -> Void
+    @EnvironmentObject var sharing: Sharing
+    /// Picking several profiles to share; nil when not picking.
+    @State private var picked: Set<String>?
     @State private var query = ""
     @State private var renaming: String?
     @State private var newName = ""
@@ -23,12 +28,17 @@ struct SwitcherView: View {
         VStack(spacing: 0) {
             HStack(alignment: .firstTextBaseline) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(s.all.isEmpty ? "Welcome to wisp" : "Profiles").font(.largeTitle.bold())
-                    Text("\(s.live.count) awake").font(.subheadline).foregroundStyle(.secondary)
+                    Text(s.all.isEmpty ? "Welcome to wisp" : picked.map { "\($0.count) chosen" } ?? "Profiles").font(.largeTitle.bold())
+                    Text(picked == nil ? "\(s.live.count) awake" : "Tap the profiles to share").font(.subheadline).foregroundStyle(.secondary)
                 }
                 Spacer()
-                if s.live.count > 1 { Button("Sleep all") { hub.sleepAll() } }
-                if let onClose {
+                if picked != nil {
+                    Button("Cancel") { picked = nil }
+                } else {
+                    if s.live.count > 1 { Button("Sleep all") { hub.sleepAll() } }
+                    if !s.all.isEmpty { Button("Select") { picked = [] }.padding(.leading, 8) }
+                }
+                if picked == nil, let onClose {
                     Button(action: onClose) { Image(systemName: "xmark.circle.fill").font(.title2) }
                         .tint(.secondary)
                         .accessibilityLabel("Back to the page")
@@ -52,7 +62,11 @@ struct SwitcherView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
-                    if !raw.isEmpty && !s.all.contains(raw) {
+                    if !parseLinks(raw).isEmpty {
+                        Button("Open the shared profile link") { openLinks(raw) }
+                            .font(.body.weight(.semibold))
+                            .padding(.horizontal, 14)
+                    } else if !raw.isEmpty && !s.all.contains(raw) {
                         if validName(raw) {
                             Button { query = ""; onOpen(raw) } label: {
                                 Label("Create “\(raw)”", systemImage: "plus").font(.body.weight(.semibold))
@@ -74,12 +88,33 @@ struct SwitcherView: View {
                         Text("A profile is a browser of its own: its own logins, cookies and history. Type a name above, like work or personal, and press Go.")
                             .foregroundStyle(.secondary)
                     }
+                    if picked == nil && raw.isEmpty {
+                        Button("Add a shared profile…", action: onAddShared)
+                            .padding(.horizontal, 14)
+                            .padding(.top, 6)
+                    }
                 }
                 .padding(.horizontal)
                 .padding(.bottom, 24)
             }
         }
         .background(Color(.systemGroupedBackground).ignoresSafeArea())
+        .safeAreaInset(edge: .bottom) {
+            if let chosen = picked {
+                Button {
+                    onShare(s.all.filter(chosen.contains))
+                    picked = nil
+                } label: {
+                    Text("Share \(chosen.count) \(chosen.count == 1 ? "Profile" : "Profiles")…").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .disabled(chosen.isEmpty)
+                .padding(.horizontal)
+                .padding(.vertical, 8)
+                .background(.bar)
+            }
+        }
         .alert("Rename \(renaming ?? "")", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
             TextField("New name", text: $newName)
                 .textInputAutocapitalization(.never)
@@ -105,8 +140,13 @@ struct SwitcherView: View {
         return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
     }
 
+    private func openLinks(_ text: String) {
+        if sharing.offer(text, from: nil) { query = "" }
+    }
+
     private func submit(_ s: HubState, awake: [String], asleep: [String]) {
         let raw = query.trimmingCharacters(in: .whitespaces)
+        if !parseLinks(raw).isEmpty { return openLinks(raw) }
         let target: String
         // Go opens a profile whose name matches; a new name makes a profile even when some page's site matches it.
         let q = raw.lowercased()
@@ -124,7 +164,10 @@ struct SwitcherView: View {
         (Text(title).font(.headline) + Text(" \(names.count)").foregroundColor(.secondary)).padding(.top, 6)
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 12)], spacing: 12) {
             ForEach(names, id: \.self) { n in
-                ProfileCard(name: n, onOpen: onOpen, onRename: { newName = n; renaming = n }, onDelete: { deleting = n },
+                ProfileCard(name: n, chosen: picked.map { $0.contains(n) }, onShare: { onShare([n]) },
+                            onOpen: { name in
+                                if picked == nil { onOpen(name) } else if picked?.remove(name) == nil { picked?.insert(name) }
+                            }, onRename: { newName = n; renaming = n }, onDelete: { deleting = n },
                             onProxy: { onProxy(ProxyTarget(name: n)) }, onCookies: { onCookies(n) })
             }
         }
@@ -134,6 +177,9 @@ struct SwitcherView: View {
 struct ProfileCard: View {
     @EnvironmentObject var hub: Hub
     let name: String
+    /// While picking profiles: whether this one is picked.
+    var chosen: Bool? = nil
+    let onShare: () -> Void
     let onOpen: (String) -> Void
     let onRename: () -> Void
     let onDelete: () -> Void
@@ -169,8 +215,17 @@ struct ProfileCard: View {
             .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(name == s.active ? Color.accentColor : .clear, lineWidth: 2))
         }
         .buttonStyle(.plain)
+        .accessibilityIdentifier("card-\(name)")
+        .accessibilityAddTraits(chosen == true ? .isSelected : [])
         .overlay(alignment: .topLeading) {
-            if awake {
+            if let chosen {
+                Image(systemName: chosen ? "checkmark.circle.fill" : "circle")
+                    .symbolRenderingMode(.palette)
+                    .foregroundStyle(.white, chosen ? Color.accentColor : .black.opacity(0.55))
+                    .font(.title2)
+                    .padding(6)
+                    .allowsHitTesting(false)
+            } else if awake {
                 Button { hub.sleep(name) } label: {
                     Image(systemName: "xmark.circle.fill")
                         .symbolRenderingMode(.palette)
@@ -186,6 +241,7 @@ struct ProfileCard: View {
             Button { hub.setLite(name, !s.lite.contains(name)) } label: { Label(s.lite.contains(name) ? "Lite mode off" : "Lite mode on", systemImage: "leaf") }
             Button(action: onProxy) { Label("Proxy…", systemImage: "network") }
             Button(action: onCookies) { Label("Import Cookies…", systemImage: "key") }
+            Button(action: onShare) { Label("Share…", systemImage: "square.and.arrow.up") }
             if awake { Button { hub.sleep(name) } label: { Label("Put to sleep", systemImage: "moon") } }
             Button(action: onRename) { Label("Rename", systemImage: "pencil") }
             Button(role: .destructive, action: onDelete) { Label("Delete", systemImage: "trash") }

@@ -5,10 +5,13 @@ import XCTest
 @MainActor
 final class ScreensTests: XCTestCase {
     private var app: XCUIApplication!
+    private var shares: ShareServer!
 
     override func setUp() async throws {
         continueAfterFailure = true
         app = XCUIApplication()
+        shares = try ShareServer() // share links are made and opened here, never on the real server
+        app.launchEnvironment["WISP_SHARE_API"] = "http://127.0.0.1:\(shares.port)/api/share"
         XCUIDevice.shared.orientation = .portrait
         app.launch()
     }
@@ -153,5 +156,69 @@ final class ScreensTests: XCTestCase {
         check(app.buttons["Sleep all"], "profiles: Sleep all")
         check(button(containing: "work"), "profiles: a card")
         picture("8-profiles")
+
+        // one profile: a link for it, then take it in
+        app.buttons["card-work"].press(forDuration: 1.2)
+        app.buttons["Share…"].tap()
+        check(app.navigationBars.buttons["Cancel"], "share: Cancel")
+        check(app.navigationBars.buttons["Make Link"], "share: Make Link")
+        XCTAssertFalse(app.navigationBars.buttons["Make Link"].firstMatch.isEnabled, "no link before the trust tick")
+        picture("9-share")
+        trust()
+        app.navigationBars.buttons["Make Link"].firstMatch.tap()
+        let link = app.staticTexts["link-work"]
+        check(link, "link ready: the link")
+        check(app.navigationBars.buttons["Done"], "link ready: Done")
+        picture("10-link")
+        let text = link.label
+        app.navigationBars.buttons["Done"].firstMatch.tap()
+
+        app.buttons["Add a shared profile…"].tap()
+        let paste = app.textViews["shareText"]
+        check(paste, "adding: the box")
+        paste.tap()
+        paste.typeText(text)
+        check(app.navigationBars.buttons["Open"], "adding: Open")
+        app.navigationBars.buttons["Open"].firstMatch.tap()
+        check(app.buttons["Open the Link"], "asked: Open the Link")
+        check(app.buttons["Not Now"], "asked: Not Now")
+        picture("11-open")
+        app.buttons["Open the Link"].tap()
+        check(app.buttons["Add Profile"], "inside: Add Profile")
+        check(app.buttons["Throw Away"], "inside: Throw Away")
+        picture("12-inside")
+        app.buttons["Add Profile"].tap()
+        let added = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Added work-"))
+        XCTAssertTrue(added.firstMatch.waitForExistence(timeout: 10), "the shared profile was not added")
+
+        // several at once
+        app.buttons["Select"].tap()
+        // two cards that are wholly in view: the list may be scrolled part way
+        let cards = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "card-")).allElementsBoundByIndex
+        let shown = cards.filter { $0.isHittable }.prefix(2)
+        XCTAssertEqual(shown.count, 2, "two profile cards")
+        let names = shown.map { String($0.identifier.dropFirst(5)) }
+        shown.forEach { $0.tap() }
+        check(app.buttons["Share 2 Profiles…"], "choosing: the share button")
+        check(app.buttons["Cancel"], "choosing: Cancel")
+        picture("13-choosing")
+        app.buttons["Share 2 Profiles…"].tap()
+        check(app.navigationBars.buttons["Make Links"], "several: Make Links")
+        trust()
+        app.navigationBars.buttons["Make Links"].firstMatch.tap()
+        for name in names {
+            XCTAssertTrue(app.staticTexts["link-\(name)"].waitForExistence(timeout: 10), "several: no link for \(name)")
+        }
+        check(app.staticTexts["link-\(names.first ?? "")"], "several: the first link")
+        picture("14-links")
+        app.navigationBars.buttons["Done"].firstMatch.tap()
+    }
+
+    /// Scroll to the trust switch and turn it on.
+    private func trust() {
+        let toggle = app.switches["trust"].firstMatch
+        for _ in 0..<4 where !(toggle.exists && toggle.isHittable) { app.swipeUp() }
+        check(toggle, "share: the trust switch")
+        toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
     }
 }

@@ -43,10 +43,11 @@ previous one, Escape to close.
 
 ## Share a profile, import cookies
 
-The share button on a profile's row (Windows; "Share" in a profile's menu on Android) makes a link to a
+The share button on a profile's row (Windows and macOS; "Share" in a profile's menu on Android and
+iPhone) makes a link to a
 copy of that profile: its cookies, so whoever opens it is signed in to the same accounts without a
 password, and if you leave them ticked the page it is on and its proxy with the proxy's login. On
-Windows and Android what sites keep in localStorage goes along too; IndexedDB does not, so a site that
+Windows, Android and iPhone what sites keep in localStorage goes along too; IndexedDB does not, so a site that
 keeps its login there asks again. wisp says all this first and makes no link until you tick that you
 trust the person.
 
@@ -56,6 +57,12 @@ after 1 hour, 1 day or 7 days, and can be cancelled until then. It cannot be tak
 opened: sign out of all devices on the sites themselves. To open one, paste it in the address box or in
 "Add a shared profile...". wisp shows what is inside before it adds anything. If the owner's proxy was
 left out, the copy opens nothing until it has a proxy of its own or is told to go without.
+
+**Several profiles at once** get a link each, after one warning that names them and one tick. Start with
+"Share several profiles…" in the share dialog (Windows, macOS), "Share several" in a card's long-press
+menu (Android) or "Select" in the profile list (iPhone). The server takes 5 new links a minute, so wisp
+waits when it has to. "Stop" keeps the links already made, and "Copy all" copies them with their names.
+Paste several links together and wisp offers them one at a time; none is opened before you say so.
 
 "Import cookies" in the same place takes what cookie extensions export (JSON), a `cookies.txt` file, or
 `name=value; name=value` with the site they belong to.
@@ -76,7 +83,8 @@ On macOS use the command in the macOS section.
 
 On macOS and Windows: opens the real app and clicks through its sidebar against a site, a share server
 and proxies on this PC. It proves that a shared profile arrives signed in, that a link opens once, that
-cookies import, and that a profile with a proxy never reaches a site any other way. Takes about 10 s.
+cookies import, that several profiles can be shared and taken in at once, and that a profile with a proxy
+never reaches a site any other way. Takes under a minute.
 
 The macOS code can be type-checked from Linux (`rustup target add aarch64-apple-darwin` once);
 `DOCS_RS=1` skips a small Objective-C helper that only Apple's compiler builds:
@@ -168,6 +176,11 @@ search, swipe a line away or clear the profile's history. The files are the same
 **Import cookies.** "Import Cookies…" in the menu or on a profile's card takes a cookie extension's JSON
 export, a `cookies.txt` file, or `name=value;` pairs with the site they belong to, pasted or chosen as a
 file. They sign that profile in and no other. WebKit keeps a cookie at most 400 days.
+
+**Share a profile.** "Share Profile…" in the menu, "Share…" on a card, or "Select" for several: see
+"Share a profile, import cookies" above. The links are the same as on the other systems. Take one in with
+"Add a shared profile…" in the profile list, by pasting it in the address bar, or by tapping it on a page
+in wisp. Tapping a link in another app does not open wisp.
 
 **Proxy per profile.** HTTP or SOCKS5, with or without a login: "Proxy for this profile…" in the menu,
 "Proxy…" on a profile's card, or "Create … with a proxy…". A proxied profile loads through its proxy or

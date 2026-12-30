@@ -2,6 +2,8 @@ import SwiftUI
 
 struct RootView: View {
     @EnvironmentObject var hub: Hub
+    @EnvironmentObject var sharing: Sharing
+    @State private var adding = false
     @State private var switcher = false
     @State private var proxy: ProxyTarget?
     @State private var pages = false
@@ -13,7 +15,8 @@ struct RootView: View {
             BrowserView(openSwitcher: {
                 hub.snapshotActive()
                 switcher = true
-            }, editProxy: { proxy = ProxyTarget(name: $0) }, openPages: { pages = true }, importCookies: { cookies = CookieTarget(name: $0) })
+            }, editProxy: { proxy = ProxyTarget(name: $0) }, openPages: { pages = true }, importCookies: { cookies = CookieTarget(name: $0) },
+               shareProfile: { sharing.start([$0]) })
             if switcher || s.active == nil {
                 SwitcherView(
                     onOpen: { name in
@@ -22,7 +25,9 @@ struct RootView: View {
                     },
                     onClose: s.active == nil ? nil : { switcher = false },
                     onProxy: { proxy = $0 },
-                    onCookies: { cookies = CookieTarget(name: $0) }
+                    onCookies: { cookies = CookieTarget(name: $0) },
+                    onShare: { sharing.start($0) },
+                    onAddShared: { adding = true }
                 )
                 .transition(.opacity)
             }
@@ -39,11 +44,21 @@ struct RootView: View {
                 if hub.state.active == target.name { switcher = false }
             })
         }
+        .sheet(isPresented: Binding(get: { sharing.out != nil }, set: { if !$0 { sharing.close() } })) { ShareView() }
+        .sheet(isPresented: Binding(get: { adding || sharing.incoming != nil }, set: { if !$0 { closeIncoming() } })) {
+            IncomingView(done: closeIncoming)
+        }
+        .onChange(of: sharing.incoming == nil) { _, gone in if gone { adding = false } } // the last one was added
         .alert("Open another app?", isPresented: Binding(get: { s.leaving != nil }, set: { if !$0 { hub.stay() } })) {
             Button("Open") { hub.goOut() }
             Button("Cancel", role: .cancel) { hub.stay() }
         } message: {
             Text("This link leaves wisp. The other app uses the phone's own connection, not \(s.leaving?.profile ?? "this profile")'s proxy, and sees the whole link.")
         }
+    }
+
+    private func closeIncoming() {
+        adding = false
+        sharing.dismiss()
     }
 }

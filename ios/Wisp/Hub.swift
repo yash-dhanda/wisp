@@ -44,6 +44,8 @@ final class Hub: NSObject, ObservableObject {
 
     let profiles: Profiles
     let proxies: ProxyStore
+    /// Asks the user about share links: the text they came in, and the profile it was in. False when there are none.
+    var takeShareLink: ((_ text: String, _ from: String?) -> Bool)?
     @Published private(set) var state = HubState()
 
     private var live: [String: Live] = [:]
@@ -359,6 +361,37 @@ final class Hub: NSObject, ObservableObject {
         setHistory(owner[ObjectIdentifier(view)]) { retitle($0, url, title) }
     }
 
+    // MARK: for sharing
+
+    func say(_ text: String) {
+        message = text
+        publish()
+    }
+
+    /// A profile's data store, for reading and writing what it holds, awake or not. A store that is new here gets
+    /// the profile's proxy; one that is in use is left as it is.
+    func dataStore(for name: String) throws -> WKWebsiteDataStore {
+        if let view = live[name]?.view { return view.configuration.websiteDataStore }
+        let id = try profiles.storeID(name)
+        if let store = sessions[id]?.store { return store }
+        let store = WKWebsiteDataStore(forIdentifier: id)
+        if let proxy = (try? proxies.load(name)).flatMap(proxyConfiguration) { store.proxyConfigurations = [proxy] }
+        return store
+    }
+
+    func historyNow(_ name: String) -> [Page] { live[name]?.history ?? profiles.history(name) }
+
+    /// The web page an awake profile shows.
+    func addressNow(_ name: String) -> String? { live[name].flatMap { address($0.view) } }
+
+    /// A profile made outside this class: show its marks and settings.
+    func noticeNew(_ name: String) {
+        if profiles.flag(name, Profiles.pinned) { pinned.insert(name) }
+        if profiles.flag(name, Profiles.lite) { lite.insert(name) }
+        relabel(name)
+        publish()
+    }
+
     // MARK: cookies
 
     /// Put pasted cookies into a profile: from a cookie extension, a cookies.txt, or a plain "a=1; b=2" line for
@@ -503,6 +536,7 @@ final class Hub: NSObject, ObservableObject {
     private func current() -> WKWebView? { active.flatMap { live[$0]?.view } }
 
     func go(_ input: String) {
+        if !parseLinks(input).isEmpty, takeShareLink?(input, active) == true { return }
         guard let s = addressOf(input), let url = URL(string: s) else { return }
         if let a = active { live[a]?.seen = nil } // asked for by hand: list it, even straight after forgetting it
         current()?.load(URLRequest(url: url))
@@ -672,6 +706,9 @@ extension Hub: WKNavigationDelegate {
         let tapped = navigationAction.navigationType == .linkActivated && (navigationAction.targetFrame?.isMainFrame ?? true)
         let name = owner[ObjectIdentifier(webView)]
         if scheme == "http" || scheme == "https" {
+            // A share link is for wisp to open, not a page to load.
+            if navigationAction.targetFrame?.isMainFrame ?? true, url.host() == "browser.yashnas.xyz",
+               takeShareLink?(url.absoluteString, name) == true { return .cancel }
             // A tapped link to another site can open that site's app, which would use the normal connection.
             // A load that wisp makes itself never opens an app.
             if tapped, let name, proxies.isProxied(name), url.host() != webView.url?.host() {
