@@ -1,6 +1,12 @@
 # Release notes: Android, accounts release
 
-Draft, not published. What is still needed to release is in `docs/release-checklist.md`. No version number chosen yet. Before publishing: the accounts build has not been run on a real phone, and check that the signing key is at hand (`docs/HANDOFF.md`, Open points): without it an update does not install over the current app.
+Draft, not published. For version **0.4.0** (versionCode 18), tag `android-0.4.0`, asset `wisp-android.apk`. What is still
+needed to release is the Android part of `docs/release-checklist.md`.
+
+**The "To update" line below is true only with the old signing key.** With any other key Android refuses the update, and
+uninstalling deletes every profile. If the key is not found and you decide to release with a new one, do not publish this
+text as it is: the way over (share each profile to yourself before uninstalling) has not been tried, and IndexedDB logins
+would not come along.
 
 ---
 
@@ -27,4 +33,6 @@ Draft, not published. What is still needed to release is in `docs/release-checkl
 - A profile over 6 MB is not backed up; wisp names it. An account holds up to 2,000 profiles.
 - A profile with a proxy needs a System WebView that supports proxies. On a phone without it, such a profile stays in the account and wisp says why.
 
-**To update**, open the new file over the old app. Your profiles stay.
+**To update**, open the new file over the old app. Your profiles stay, and join your account.
+
+**If you have 0.2.0 or older:** the Update button in the app downloads this version but does not open the installer. Get the file from browser.yashnas.xyz and open it over the old app.

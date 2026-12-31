@@ -30,12 +30,24 @@ Nothing is deployed or published without your yes. Each numbered step below is a
 - Build with `scripts/build-windows.ps1`. Release with tag `v0.5.0`, asset `wisp-windows-x64.zip`. The file is unsigned.
 
 ### Android
-- **The signing key.** It has not been found since the Linux laptop was moved to Windows (HANDOFF, Open points). Without
-  it the update does not install over the released app, and people would have to uninstall, which deletes their profiles.
-  Do not release before this is settled.
-- Raise `versionName` from 0.3.1 (released) to 0.4.0 and `versionCode` from 17 to 18 in `android/app/build.gradle.kts`.
-- On the Windows PC: unit and device tests, and what [android-to-check.md](android-to-check.md) leaves open. Try a real phone.
-- Release with a tag `android-0.4.0`, asset `wisp-android.apk`.
+In this order. Nothing here is published until step 7.
+
+1. **The signing key.** It has not been found since the Linux laptop was moved to Windows (HANDOFF, Open points). Without
+   it the update does not install over the released app, and people would have to uninstall, which deletes their profiles.
+   Do not release before this is settled.
+2. The account server the app talks to is the one that is deployed (step 1 of "What you approve").
+3. Raise `versionName` from 0.3.1 (released) to 0.4.0 and `versionCode` from 17 to 18 in `android/app/build.gradle.kts`.
+4. Unit tests (`testReleaseUnitTest`) and device tests on Android 14 and on Android 16. `MeetTest` with
+   `wisp --apptest iphone` on a computer: one account both ways.
+5. Build the signed file with `scripts/build-android.sh` (`dist/wisp-android.apk`); note its sha256. `scripts/test-android.sh`
+   also starts the signed, shrunk app on an emulator.
+6. **On a real phone**, with a test account, the signed file installed over 0.3.1 that has a signed-in profile and a proxied
+   one: it asks for an account, both profiles move in still signed in, the proxied one shows the proxy's address, and with
+   the proxy stopped its page fails. Sleep all profiles, sign in nowhere new, change a bookmark, leave wisp at once, wait a
+   minute: the other device has the change (Android may freeze an app with nothing awake before the backup ends).
+7. Release with tag `android-0.4.0`, asset `wisp-android.apk`, the text under `---` in
+   [drafts/release-notes-android.md](drafts/release-notes-android.md). Then build and deploy the website (step 4 above),
+   and check on the phone that the update is offered.
 
 ### Mac
 - 0.4.0 is published (2026-12-31); see HANDOFF. For the next one: a version above it (the number comes from `Cargo.toml`, shared with Windows).
