@@ -38,6 +38,8 @@ struct HubState {
     var dataSession: [String: Int] = [:]
     var dataAll = 0
     var counting = false
+    /// The console under the page on screen, or nil when it has none.
+    var console: ConsoleLog?
 }
 
 /// Every awake profile's page. Each is a WKWebView with a WKWebsiteDataStore of its own (iOS 17), so
@@ -53,6 +55,7 @@ final class Hub: NSObject, ObservableObject {
         var filling = false // its logins from the account are on their way into its store: nothing may load yet
         var wanted: URL?    // the address asked for meanwhile
         var asked: URL?     // the address wisp or the user asked for, until a page comes: shown meanwhile
+        var console: ConsoleLog?
         init(view: WKWebView, used: Int) { self.view = view; self.used = used }
     }
 
@@ -848,7 +851,8 @@ final class Hub: NSObject, ObservableObject {
             adsStopped: adsStopped,
             dataSession: data.traffic.all(),
             dataAll: dataAll,
-            counting: data.counting
+            counting: data.counting,
+            console: active.flatMap { live[$0]?.console }
         )
     }
 }

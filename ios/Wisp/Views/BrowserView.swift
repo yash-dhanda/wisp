@@ -21,14 +21,24 @@ struct BrowserView: View {
     @State private var text = ""
     @State private var prefill = ""   // what the box held when it opened; only typing filters the suggestions
     @FocusState private var focused: Bool
+    @State private var consoleHeight: CGFloat = 260
 
     var body: some View {
         let s = hub.state
         let active = s.active
         VStack(spacing: 0) {
-            WebHost(hub: hub)
-            if let active, s.loading.contains(active) {
-                Rectangle().fill(Color.accentColor).frame(height: 2)
+            GeometryReader { room in
+                VStack(spacing: 0) {
+                    WebHost(hub: hub)
+                    if let active, s.loading.contains(active) {
+                        Rectangle().fill(Color.accentColor).frame(height: 2)
+                    }
+                    if let log = s.console, !editing {
+                        ConsoleView(log: log, height: $consoleHeight, most: room.size.height - 100,
+                                    run: hub.runInConsole, close: hub.closeConsole)
+                            .id(ObjectIdentifier(log)) // the line being typed belongs to this page's console
+                    }
+                }
             }
             if let m = s.message, active != nil {
                 Banner(text: m) { hub.dismissMessage() }
@@ -122,6 +132,11 @@ struct BrowserView: View {
                         Menu("Page Settings") {
                             TextSizeMenu(profile: active)
                             Button("Identity…") { hub.scripting.identityOf = IdentityTarget(profile: active) }
+                            if s.console == nil {
+                                Button { hub.openConsole() } label: { Label("Console", systemImage: "terminal") }
+                            } else {
+                                Button { hub.closeConsole() } label: { Label("Close Console", systemImage: "terminal") }
+                            }
                         }
                         Button(action: openSettings) { Label("Settings…", systemImage: "gearshape") }
                         Button(role: .destructive) { hub.sleep(active) } label: { Label("Put to sleep", systemImage: "moon") }

@@ -72,6 +72,40 @@ final class FeatureScreens: XCTestCase {
         tap(app.buttons["Settings…"], "Settings")
     }
 
+    func testTheConsoleOpensUnderThePageRunsCodeAndCloses() {
+        create("work")
+        go(site.base + "one")
+        XCTAssertTrue(shows("/one"))
+        tap(app.buttons["Menu"], "Menu")
+        tap(app.buttons["Page Settings"], "Page Settings")
+        picture("menu")
+        tap(app.buttons["Console"], "Console")
+        let line = app.textFields["consoleCode"]
+        tap(line, "the line to run code")
+        let intro = app.buttons["Continue"]
+        if intro.waitForExistence(timeout: 1) { intro.tap() }
+        line.typeText("console.warn('from ' + \"here\"); 6 * 7\n")
+        XCTAssertTrue(app.staticTexts["from here"].waitForExistence(timeout: 8), "what the page said is not shown")
+        XCTAssertTrue(app.staticTexts["42"].exists, "the result is not shown")
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Error")).firstMatch.exists, "an error that is not the page's")
+        XCTAssertTrue(shows("/one"), "the page is hidden")
+        XCTAssertTrue(app.webViews.staticTexts["/one"].isHittable, "the page is covered")
+        picture("console with keyboard")
+        let close = app.buttons["Close Console"]
+        XCTAssertTrue(close.isHittable, "close is out of reach")
+        app.swipeDown()
+        let handle = app.otherElements["Console height"]
+        XCTAssertTrue(handle.waitForExistence(timeout: 5), "nothing to size it with")
+        let before = handle.frame.minY
+        handle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            .press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.05)))
+        XCTAssertLessThan(handle.frame.minY, before - 40, "it did not grow")
+        XCTAssertTrue(app.webViews.staticTexts["/one"].isHittable, "the page is covered when the console is tall")
+        picture("console tall")
+        tap(close, "Close Console")
+        XCTAssertFalse(line.exists)
+    }
+
     func testAUserscriptIsInstalledRunsAndCanBeTurnedOff() {
         create("work")
         go(site.base + "one")
