@@ -134,13 +134,16 @@ extension Hub {
         let (awake, shown) = (mine.map { live[$0] != nil } ?? false, mine != nil && state.active == mine)
         // The text size is this phone's: the record is not written with it, so it must not undo it.
         try made.setTextSize(p.name, mine.map(profiles.textSize) ?? got.textSize)
+        var off: [String] = []
         if let mine {
+            off = keepLocal(of: mine, into: made.root.appendingPathComponent(p.name))
             made.setDataTotal(p.name, dataTotal(mine))
             remove(mine)
             try step("removed the older one")
         }
         try FileManager.default.moveItem(at: made.root.appendingPathComponent(p.name), to: profiles.root.appendingPathComponent(name))
         noticeNew(name)
+        off.forEach { scripting.setOff($0, name, true) }
         if name == p.name { account?.untouch(name) } // it is as the account has it
         if shown { open(name) } else if awake { openBehind(name) }
         return name
@@ -176,8 +179,13 @@ extension Hub {
             // The profile's own way out is on the store before anything touches it, or one that leads nowhere.
             let store = try await cookieStore(for: name)
             let locked = proxies.isProxied(name)
-            for cookie in got.profile.cookies.compactMap(httpCookie) { await store.httpCookieStore.setCookie(cookie) }
+            let cookies = got.profile.cookies.compactMap(httpCookie)
+            for cookie in cookies { await store.httpCookieStore.setCookie(cookie) }
             await sessionCookies.keep(store) // before it stops counting as waiting
+            if cookies.contains(where: { !SessionCookies.endsWithTheSession($0) }) {
+                // WebKit acknowledges the cookie before its persistent store writes it.
+                try await Task.sleep(for: .seconds(1))
+            }
             let sites = got.profile.storage.filter { !$0.value.isEmpty }
             let put = "for (const [k, v] of Object.entries(items)) { try { localStorage.setItem(k, v) } catch (e) {} } return 1"
             let done = try await severalAtOnce(sites.keys.sorted()) { origin in

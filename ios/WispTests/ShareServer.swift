@@ -6,6 +6,8 @@ final class ShareServer {
     private let listener: NWListener
     private let lock = NSLock()
     private var held: [String: (bytes: Data, revoke: String)] = [:]
+    private var reserved: [String: String] = [:]
+    private var finished: [String: String] = [:]
     private var made = 0, asked = 0, allow = Int.max, refuse = 0
     private var lifetimes: [String] = []
 
@@ -75,9 +77,28 @@ final class ShareServer {
                 held[id] = (body, revoke)
                 return json(201, ["id": id, "revoke": revoke, "expires": Int(Date().timeIntervalSince1970 * 1000) + 3_600_000])
             }
-            guard parts.count >= 3, let share = held[parts[2]] else { return gone }
+            guard parts.count >= 3 else { return gone }
+            let id = parts[2], token = headers["x-wisp-claim"] ?? ""
+            if method == "POST", parts.last == "finish", finished[id] == token { return json(200, ["taken": true]) }
+            guard let share = held[id] else { return gone }
+            if method == "POST", parts.last == "reserve" {
+                guard reserved[id] == nil || reserved[id] == token else { return json(409, ["error": "Someone is adding this profile."]) }
+                reserved[id] = token
+                return (200, share.bytes, "application/octet-stream")
+            }
+            if method == "POST", parts.last == "release" {
+                if reserved[id] == token { reserved[id] = nil }
+                return json(200, ["released": true])
+            }
+            if method == "POST", parts.last == "finish", reserved[id] == token {
+                finished[id] = token
+                reserved[id] = nil
+                held[id] = nil
+                return json(200, ["taken": true])
+            }
             if method == "POST" && parts.last == "take" {
-                held[parts[2]] = nil
+                guard reserved[id] == nil else { return json(409, ["error": "Someone is adding this profile."]) }
+                held[id] = nil
                 return (200, share.bytes, "application/octet-stream")
             }
             if method == "DELETE" && headers["x-wisp-revoke"] == share.revoke {

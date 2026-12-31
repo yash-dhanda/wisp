@@ -32,6 +32,7 @@ struct IncomingView: View {
                 Text("Paste the share link someone sent you, or several at once.")
             }
             if bad { Text("There is no whole wisp share link in that. Copy all of it, the part after # too.").foregroundStyle(.red) }
+            ImportFileSection(done: done)
         }
         .onChange(of: text) { bad = false }
         .navigationTitle("Add a Shared Profile")
@@ -54,7 +55,7 @@ struct IncomingView: View {
                 Section {
                     Text("Someone sent you a wisp profile. You see what is in it before anything is added.")
                 } footer: {
-                    Text("The link works once, and opening it uses it up.")
+                    Text("Adding the profile uses the link.")
                 }
             }
             if let problem = i.problem { Text(problem).foregroundStyle(.red) }
@@ -65,8 +66,8 @@ struct IncomingView: View {
                         Text(i.got == nil ? "Opening..." : "Adding...")
                     }
                 } else if i.got != nil {
-                    Button("Add Profile") { sharing.accept() }
-                    Button("Throw Away", role: .destructive) { skip() }
+                    Button(i.added == nil ? "Add Profile" : "Try Again") { sharing.accept() }
+                    Button(i.added == nil ? "Not Now" : "Done") { skip() }
                 } else {
                     Button(i.problem == nil ? "Open the Link" : "Try Again") { sharing.fetch() }
                     Button("Not Now", role: .cancel) { skip() }

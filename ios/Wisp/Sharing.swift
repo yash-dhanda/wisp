@@ -28,6 +28,7 @@ final class Sharing: ObservableObject {
         var number: Int
         var total: Int
         var got: SharedProfile?
+        var added: String?
         var problem: String?
         var busy = false
     }
@@ -55,6 +56,12 @@ final class Sharing: ObservableObject {
         let went: ProxySpec
     }
     private var waitingLinks: [Waiting] = []
+    private struct Claim {
+        let link: ShareLinkParts
+        let route: ProxySpec
+        let token = UUID().uuidString.replacingOccurrences(of: "-", with: "")
+    }
+    private var claim: Claim?
 
     init(hub: Hub) { self.hub = hub }
 
@@ -255,52 +262,80 @@ final class Sharing: ObservableObject {
         return true
     }
 
-    /// The user said open: fetch the sealed profile (which deletes it from the server) and show what is in it.
+    private func ask(_ claim: Claim, _ action: String) async throws -> Data {
+        let network = try session(through: nil, else: claim.route)
+        defer { network.finishTasksAndInvalidate() }
+        var request = URLRequest(url: api.appendingPathComponent(claim.link.id).appendingPathComponent(action))
+        request.httpMethod = "POST"
+        request.setValue(claim.token, forHTTPHeaderField: "X-Wisp-Claim")
+        return try await send(request, on: network)
+    }
+
+    private func dropClaim() {
+        if let claim, incoming?.added == nil { Task { _ = try? await ask(claim, "release") } }
+        claim = nil
+    }
+
+    /// The preview reserves the link while the receiver decides whether to add the profile.
     @discardableResult
     func fetch() -> Task<Void, Never>? {
         guard let i = incoming, !i.busy, i.got == nil, waitingLinks.indices.contains(i.number - 1) else { return nil }
         let waiting = waitingLinks[i.number - 1], me = taking
-        let link = waiting.link
-        // Under the name it has now: its proxy may be newer than the link.
         let via = hub.profiles.names().first { waiting.store != nil && hub.profiles.existingStoreID($0) == waiting.store } ?? waiting.via
         incoming?.busy = true
         incoming?.problem = nil
         return Task {
-            var got: SharedProfile?
-            var problem: String?
+            var reserved: Claim?
             do {
-                let session = try session(through: via, else: waiting.went)
-                defer { session.finishTasksAndInvalidate() }
-                var request = URLRequest(url: api.appendingPathComponent(link.id).appendingPathComponent("take"))
-                request.httpMethod = "POST"
-                got = try SharedProfile.open(try await send(request, on: session), key: link.key)
+                let route = try via.flatMap { hub.profiles.exists($0) ? try hub.proxies.load($0) : nil }
+                let held = Claim(link: waiting.link, route: route.flatMap { $0.kind == .none ? nil : $0 } ?? waiting.went)
+                reserved = held
+                let got = try SharedProfile.open(try await ask(held, "reserve"), key: held.link.key)
+                guard me == taking, incoming?.number == i.number else {
+                    _ = try? await ask(held, "release")
+                    return
+                }
+                claim = held
+                incoming?.busy = false
+                incoming?.got = got
             } catch {
-                problem = explain(error, via)
+                if let reserved { _ = try? await ask(reserved, "release") }
+                guard me == taking, incoming?.number == i.number else { return }
+                incoming?.busy = false
+                incoming?.problem = explain(error, via)
             }
-            guard me == taking, incoming?.number == i.number else { return }
-            incoming?.busy = false
-            incoming?.got = got
-            incoming?.problem = problem
         }
     }
 
-    /// The user said add it. Its logins are in place before any page of it loads.
     @discardableResult
     func accept() -> Task<Void, Never>? {
-        guard let i = incoming, !i.busy, let got = i.got else { return nil }
+        guard let i = incoming, !i.busy, let got = i.got, let claim else { return nil }
         incoming?.busy = true
         let me = taking
         return Task {
             do {
-                let name = try await hub.adopt(got)
-                hub.say(got.locked && got.proxy.kind == .none
-                    ? "Added \(name). It loads nothing until you set a proxy for it, or choose None."
-                    : "Added \(name).")
-                if me == taking && incoming?.number == i.number { skip() }
+                let name: String
+                if let added = i.added { name = added } else { name = try await hub.adopt(got) }
+                guard me == taking, incoming?.number == i.number else { return }
+                incoming?.added = name
+                let reply = try await ask(claim, "finish")
+                guard (try? JSONSerialization.jsonObject(with: reply) as? [String: Bool])?["taken"] == true else {
+                    throw ShareProblem("The server did not confirm the link was used.")
+                }
+                if me == taking && incoming?.number == i.number {
+                    self.claim = nil
+                    hub.say(got.locked && got.proxy.kind == .none
+                        ? "Added \(name). It loads nothing until you set a proxy for it, or choose None."
+                        : "Added \(name).")
+                    incoming?.busy = false
+                    skip()
+                }
             } catch {
                 guard me == taking else { return }
                 incoming?.busy = false
-                incoming?.problem = "Could not add it: \(error.localizedDescription)"
+                incoming?.problem = incoming?.added == nil
+                    ? "Could not add it: \(error.localizedDescription)"
+                    : "The profile is here. Could not confirm the link was used: \(error.localizedDescription)"
             }
         }
     }
@@ -308,13 +343,15 @@ final class Sharing: ObservableObject {
     /// Drop every link still waiting.
     func dismiss() {
         taking += 1
+        dropClaim()
         incoming = nil
         waitingLinks = []
     }
 
     /// Leave this one and go on to the next link, if there is one.
     func skip() {
-        guard let i = incoming else { return }
+        guard let i = incoming, !i.busy else { return }
+        dropClaim()
         if i.number < i.total { incoming = In(number: i.number + 1, total: i.total) } else { dismiss() }
     }
 }

@@ -42,7 +42,7 @@ struct ProxyView: View {
                     Picker("Kind", selection: $pick) { ForEach(Pick.allCases, id: \.self) { Text($0.rawValue) } }
                         .pickerStyle(.segmented)
                 } footer: {
-                    Text("Only this profile uses it. Pages and downloads go through the proxy or do not load at all, never through your own connection. WebRTC, WebTransport and Safe Browsing warnings are off in it, so video calls do not work. Sites still see this iPhone's time zone and language.")
+                    Text("Pages and downloads use this profile’s proxy. iOS can still fetch a certificate’s missing issuer over your connection. WebRTC, WebTransport and Safe Browsing are off.")
                 }
                 if pick != .none {
                     Section {
@@ -59,8 +59,11 @@ struct ProxyView: View {
                     Section {
                         Button(busy ? "Testing…" : "Test") { go(save: false) }.disabled(busy)
                     } footer: {
-                        Text("Test loads example.com through the proxy once.")
+                        Text("Test checks the connection and looks up its exit address through the proxy.")
                     }
+                }
+                if let exit = hub.proxyCheck(target.name)?.exit {
+                    LabeledContent("Exit address", value: exit.ip)
                 }
                 if let result {
                     Text(result.message).foregroundStyle(result.ok ? Color.green : Color.red)
@@ -120,6 +123,10 @@ struct ProxyView: View {
                     full.kind = kind
                     answer = await testProxy(full)
                     if answer.ok { found = kind; break }
+                }
+                if let found, !save {
+                    full.kind = found
+                    if let exit = await ProxyExit.lookup(full) { answer.message += ". Exit address: \(exit.ip)." }
                 }
                 busy = false
                 if save {

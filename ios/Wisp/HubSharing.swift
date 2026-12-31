@@ -78,8 +78,8 @@ extension Hub {
             name = "\(got.name.prefix(60))-\(n)"
             n += 1
         }
+        try profiles.create(name)
         do {
-            try profiles.create(name)
             if got.locked { profiles.setFlag(name, ProxyStore.lock, true) }
             if let seed = got.seed { try profiles.setFingerprintSeed(name, seed) }
             if let url = got.lastURL { profiles.setLastUrl(name, url) }
@@ -87,20 +87,27 @@ extension Hub {
             profiles.setFlag(name, Profiles.lite, got.lite)
             profiles.saveHistory(name, got.history)
             if got.proxy.kind != .none { try proxies.save(name, got.proxy) }
+            try await placeLogins(got, in: name, allowUnavailableStorage: true)
         } catch {
-            delete(name)
+            remove(name)
             throw error
         }
         noticeNew(name)
+        account?.touch(name) // all of it is here now
+        return name
+    }
+
+    /// Restore logins on the profile's data store before making it available.
+    func placeLogins(_ got: SharedProfile, in name: String, allowUnavailableStorage: Bool = false) async throws {
+        guard !got.cookies.isEmpty || !got.storage.isEmpty else { return }
         let store = try await cookieStore(for: name)
         for cookie in got.cookies.compactMap(httpCookie) { await store.httpCookieStore.setCookie(cookie) }
         await sessionCookies.keep(store)
         for (origin, items) in got.storage {
-            _ = try await inEmptyPage(of: origin, store: store, proxied: got.locked,
-                                      "for (const [k, v] of Object.entries(items)) { try { localStorage.setItem(k, v) } catch (e) {} }", ["items": items])
+            let stored = try await inEmptyPage(of: origin, store: store, proxied: proxies.isProxied(name),
+                "for (const [k, v] of Object.entries(items)) { localStorage.setItem(k, v) } return true", ["items": items])
+            guard allowUnavailableStorage || stored as? Bool == true else { throw ShareProblem("The browser could not restore site storage.") }
         }
-        account?.touch(name) // all of it is here now
-        return name
     }
 
     /// Run `js` as `origin` would, in an empty page of our own: nothing is asked of the site.

@@ -23,6 +23,7 @@ struct HubState {
     var snapshots = 0
     /// Proxied profiles: "socks5 host:port", or "proxy lost" when the settings cannot be read.
     var proxied: [String: String] = [:]
+    var proxyDown: Set<String> = []
     var leaving: Leaving?
     var bookmarks: [Page] = []
     /// The pages the profile on screen visited, newest first.
@@ -60,6 +61,8 @@ final class Hub: NSObject, ObservableObject {
     let data: DataUse
     /// The cookies that would be gone with a sleeping profile's store.
     let sessionCookies: SessionCookies
+    var proxyChecks: [String: ProxyCheck] = [:]
+    private(set) lazy var scripting = Scripting(self)
     /// Who looks names up for profiles without a proxy; nil: the phone itself.
     var lookup: NameLookup? { didSet { reroute() } }
     /// Asks the user about share links: the text they came in, and the profile it was in. False when there are none.
@@ -216,11 +219,18 @@ final class Hub: NSObject, ObservableObject {
         config.preferences.isElementFullscreenEnabled = true
         config.mediaTypesRequiringUserActionForPlayback = .all
         // Each profile gets its own core count, memory and rendering noise; the screen is left alone on iPhone.
-        config.userContentController.addUserScript(Fingerprint.userScript(try profiles.fingerprintSeed(name), desktop: false))
+        let seed = try profiles.fingerprintSeed(name), identity = identity(of: name)
+        config.userContentController.addUserScript(Fingerprint.userScript(seed, desktop: false))
+        try wear(identity, config, seed: seed)
+        if identity.followsProxy, proxy.kind != .none {
+            config.userContentController.addUserScript(ProxyExit.script(proxyCheck(name)?.exit))
+        }
         if lite.contains(name), let liteList { config.userContentController.add(liteList) }
         let view = WKWebView(frame: .zero, configuration: config)
         view.navigationDelegate = self
         view.uiDelegate = self
+        view.customUserAgent = identity.userAgent
+        scripting.install(into: view, profile: name)
         view.allowsBackForwardNavigationGestures = true
         view.allowsLinkPreview = proxy.kind == .none // a preview is a page load of its own
         view.isFindInteractionEnabled = true
@@ -313,8 +323,10 @@ final class Hub: NSObject, ObservableObject {
         proxied.removeValue(forKey: name)
         if leaving?.profile == name { leaving = nil }
         waiting.removeValue(forKey: name)
+        proxyChecks[name] = nil
         proxies.forget(name)
         forgetData(name)
+        scripting.forget(name)
         if let id { sessionCookies.forget(id) }
         profiles.delete(name)
         if let id { removeStore(id, tries: 3) }
@@ -356,8 +368,10 @@ final class Hub: NSObject, ObservableObject {
         if previous == old { previous = new }
         if let cookies = waiting.removeValue(forKey: old) { waiting[new] = cookies } // pasted, and not in its store yet
         for (k, r) in downloads where r.profile == old { downloads[k]?.profile = new }
+        proxyChecks[old] = nil
         proxied.removeValue(forKey: old)
         renameData(old, new)
+        scripting.renamed(old, new)
         account?.renamed(old, new)
         relabel(new)
         if wasActive { open(new) } else if wasAwake { try? wake(new); publish() } else { publish() }
@@ -521,6 +535,7 @@ final class Hub: NSObject, ObservableObject {
     /// Save `spec` as the profile's proxy and, if it is awake, open its page again with it. Returns why not.
     func setProxy(_ name: String, _ typed: ProxySpec) -> String? {
         let spec = withSavedPass(name, typed)
+        if proxy(of: name) != spec { proxyChecks[name] = nil }
         do { try proxies.save(name, spec) } catch {
             relabel(name)
             // Half saved, it counts as proxied from now on: a page that went direct must not stay.
@@ -772,6 +787,7 @@ final class Hub: NSObject, ObservableObject {
             if !view.isLoading, let url = address(view), live[name]?.seen != url {
                 live[name]?.seen = url
                 setHistory(name) { visit($0, url, view.title ?? "") }
+                scripting.pageShown(name, view)
             }
         }
         publish()
@@ -795,6 +811,7 @@ final class Hub: NSObject, ObservableObject {
             message: message,
             snapshots: snapshots,
             proxied: proxied,
+            proxyDown: Set(proxyChecks.keys.filter { proxyCheck($0)?.reachable == false }),
             leaving: leaving,
             bookmarks: bookmarks,
             history: active.flatMap { live[$0]?.history } ?? [],

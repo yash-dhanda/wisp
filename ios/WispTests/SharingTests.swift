@@ -78,7 +78,7 @@ final class SharingTests: XCTestCase {
         sharing.skip()
         XCTAssertNil(sharing.incoming)
         XCTAssertFalse(hub.profiles.exists("b-2"))
-        XCTAssertEqual(server.count, 0)
+        XCTAssertEqual(server.count, 1, "a preview alone does not spend a link")
     }
 
     func testTheServersLimitIsWaitedFor() async throws {
@@ -139,6 +139,33 @@ final class SharingTests: XCTestCase {
         XCTAssertEqual(server.count, 0)
         XCTAssertEqual(sharing.out?.cancelled, true)
         XCTAssertEqual(sharing.out?.links.compactMap(\.link), [])
+    }
+
+    func testAFailedImportDoesNotUseTheLink() async throws {
+        try await profile("a")
+        await make(["a"])
+        let link = try XCTUnwrap(sharing.out?.links.first?.link)
+        XCTAssertTrue(sharing.offer(link, from: nil))
+        await sharing.fetch()?.value
+        // All candidate names can be taken; an unwriteable root also keeps the source intact.
+        let root = hub.profiles.root
+        let saved = root.appendingPathExtension("saved")
+        try FileManager.default.moveItem(at: root, to: saved)
+        do {
+            try Data().write(to: root)
+            await sharing.accept()?.value
+            try FileManager.default.removeItem(at: root)
+            try FileManager.default.moveItem(at: saved, to: root)
+        } catch {
+            try? FileManager.default.removeItem(at: root)
+            try? FileManager.default.moveItem(at: saved, to: root)
+            throw error
+        }
+        XCTAssertEqual(server.count, 1)
+        XCTAssertFalse(hub.profiles.exists("a-2"))
+        await sharing.accept()?.value
+        XCTAssertTrue(hub.profiles.exists("a-2"))
+        XCTAssertEqual(server.count, 0)
     }
 
     func testAUsedLinkSaysSo() async throws {

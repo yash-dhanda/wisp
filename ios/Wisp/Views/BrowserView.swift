@@ -33,6 +33,10 @@ struct BrowserView: View {
             if let m = s.message, active != nil {
                 Banner(text: m) { hub.dismissMessage() }
             }
+            if let active, s.proxyDown.contains(active) {
+                Text("Proxy down for \(active)").font(.footnote).foregroundStyle(.red)
+                    .frame(maxWidth: .infinity).padding(6)
+            }
             if !editing { UpdateNotice(updates: hub.updates) }
             if editing, active != nil {
                 SuggestionList(typed: text == prefill ? "" : text) { url in
@@ -115,7 +119,10 @@ struct BrowserView: View {
                         Button { openData(active) } label: {
                             Label(s.counting ? "Data Used: \(formatBytes(s.dataSession[active] ?? 0))…" : "Data Used…", systemImage: "chart.bar")
                         }
-                        TextSizeMenu(profile: active)
+                        Menu("Page Settings") {
+                            TextSizeMenu(profile: active)
+                            Button("Identity…") { hub.scripting.identityOf = IdentityTarget(profile: active) }
+                        }
                         Button(action: openSettings) { Label("Settings…", systemImage: "gearshape") }
                         Button(role: .destructive) { hub.sleep(active) } label: { Label("Put to sleep", systemImage: "moon") }
                     }

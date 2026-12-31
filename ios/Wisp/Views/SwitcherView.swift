@@ -192,6 +192,7 @@ struct ProfileCard: View {
     let onProxy: () -> Void
     let onCookies: () -> Void
     let onData: () -> Void
+    @State private var exporting = false
 
     var body: some View {
         let s = hub.state
@@ -251,10 +252,12 @@ struct ProfileCard: View {
             Button(action: onCookies) { Label("Import Cookies…", systemImage: "key") }
             Button(action: onData) { Label("Data Used…", systemImage: "chart.bar") }
             Button(action: onShare) { Label("Share…", systemImage: "square.and.arrow.up") }
+            Button { exporting = true } label: { Label("Export to a File…", systemImage: "arrow.down.doc") }
             if awake { Button { hub.sleep(name) } label: { Label("Put to sleep", systemImage: "moon") } }
             Button(action: onRename) { Label("Rename", systemImage: "pencil") }
             Button(role: .destructive, action: onDelete) { Label("Delete", systemImage: "trash") }
         }
+        .modifier(ExportProfile(name: name, asking: $exporting))
     }
 
     @ViewBuilder
@@ -272,7 +275,7 @@ struct ProfileCard: View {
 
     @ViewBuilder
     private func marks(_ s: HubState) -> some View {
-        let proxy = s.proxied[name].map { $0 == "proxy lost" ? "PROXY LOST" : "PROXY" }
+        let proxy = s.proxied[name].map { $0 == "proxy lost" ? "PROXY LOST" : s.proxyDown.contains(name) ? "PROXY DOWN" : "PROXY" }
         let tags = [proxy, s.pinned.contains(name) ? "PIN" : nil, s.lite.contains(name) ? "LITE" : nil].compactMap { $0 }
         if !tags.isEmpty {
             Text(tags.joined(separator: " · "))

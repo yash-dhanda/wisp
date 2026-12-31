@@ -36,6 +36,8 @@ struct RootView: View {
                 .transition(.opacity)
             }
         }
+        .modifier(ScriptSheets(scripts: hub.scripting))
+        .task { await hub.monitorProxies() }
         .animation(.easeOut(duration: 0.18), value: switcher)
         .onAppear { hub.restore() }
         .sheet(item: $proxy) { target in
