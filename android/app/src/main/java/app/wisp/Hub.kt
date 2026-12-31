@@ -558,7 +558,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
      * Put a record's settings on profile `name`, a new one or one that was changed on another device. An existing one loses its
      * page and its old logins first. A profile with a proxy is locked before the proxy is tried, so it never goes direct.
      */
-    internal fun applyRecord(name: String, got: SharedProfile, adsOn: Set<String>, isNew: Boolean) {
+    internal fun applyRecord(name: String, got: SharedProfile, adsOn: Set<String>, isNew: Boolean, keepProxy: Boolean = false) {
         val wasActive = active == name
         val lock = got.locked || got.proxy.kind != ProxyKind.None
         if (isNew) { if (lock) profiles.createLocked(name, PROXY_LOCK) else profiles.create(name) } else {
@@ -574,7 +574,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
         looks.remove(name); lastUrls.remove(name); pinned.remove(name); lite.remove(name)
         noticeNew(name)
         if (got.proxy.kind != ProxyKind.None) setProxy(name, got.proxy)?.let { message = "$name: its proxy could not be set, so it loads nothing. $it" }
-        else if (!lock && (proxies.containsKey(name) || name in locked)) setProxy(name, ProxySpec())
+        else if (!lock && !keepProxy && (proxies.containsKey(name) || name in locked)) setProxy(name, ProxySpec())
         if (wasActive) message = "$name was changed on another device. Open it again."
         publish()
     }

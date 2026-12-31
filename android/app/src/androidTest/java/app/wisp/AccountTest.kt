@@ -358,6 +358,35 @@ class AccountTest {
         }
     }
 
+    @Test fun aProxyNotYetBackedUpStaysWhenTheProfileChangedElsewhere() {
+        ready()
+        assumeTrue("this device's WebView cannot use a proxy", ProxyNet.supported())
+        main { hub.account.required = false; hub.account.api = server; hub.profiles.create("work") }
+        signIn("work", "kept")
+        val user = someone("h")
+        makeAccount(user)
+        val proxy = ProxySpec(ProxyKind.Http, "127.0.0.1", 9)
+        main { assertNull(hub.setProxy("work", proxy)) }
+        val other = takenOver(user)
+        assertEquals(listOf("work"), hub.profiles.names())
+        val id = other.named("work")
+        val theirs = LinkedHashMap<Any?, Any?>(other.read(id))
+        theirs["history"] = listOf(listOf("$site/elsewhere", "Elsewhere"))
+        other.write(id, other.records().getValue(id) + 1, theirs)
+        other.call("POST", "/release")
+        loggedIn { hub.account.logIn(user, password) }
+        assertEquals(listOf("work"), hub.profiles.names())
+        assertEquals(proxy, main { hub.secretProxyOf("work") })
+        assertTrue("locked", hub.profiles.flag("work", PROXY_LOCK))
+        sync()
+        val check = Device(user)
+        check.logIn()
+        assertTrue("the account has the proxy too", check.read(id)["proxy"] != null)
+        check.call("POST", "/release")
+        loggedIn { hub.account.logIn(user, password) }
+        cleanUp()
+    }
+
     private fun text(name: String, f: String) = hub.profiles.fileOf(name, "account_$f").takeIf { it.isFile }?.readText()
 
     @Test fun aRecoveryCodeNotYetSavedIsShownAgainAfterARestart() {

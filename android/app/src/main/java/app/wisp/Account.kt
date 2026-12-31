@@ -510,7 +510,9 @@ class Account(private val app: Application, private val context: Context, privat
                 }
             }
             onMain {
-                take(e.id, version, sealed.body, plain, here)
+                // A proxy given here and not backed up yet is never taken off by a copy that knows nothing of it.
+                val keepProxy = here?.let { mine -> hub.isProxied(mine) && (!clean(mine) || hub.isAwake(mine)) && SharedProfile.fromJson(plain).let { !it.locked && it.proxy.kind == ProxyKind.None } } ?: false
+                take(e.id, version, sealed.body, plain, here, keepProxy)
                 if (lock) profiles.names().firstOrNull { text(it, "id") == e.id }?.let { hub.lockProxy(it) }
             }
         }
@@ -519,7 +521,7 @@ class Account(private val app: Application, private val context: Context, privat
     }
 
     /** A newer profile from the server. Its settings go in now, its logins when it is first opened. Main thread. */
-    private fun take(id: String, version: Long, sealed: ByteArray, plain: String, here: String?) {
+    private fun take(id: String, version: Long, sealed: ByteArray, plain: String, here: String?, keepProxy: Boolean) {
         val got = SharedProfile.fromJson(plain)
         val hash = AccountRecord.hash(plain)
         fun note(name: String) {
@@ -541,10 +543,11 @@ class Account(private val app: Application, private val context: Context, privat
         var name = here ?: ProfileBundle.freeName(profiles, got.name)
         val renamed = here != null && text(here, "name").let { it != null && it != got.name }
         if (renamed) ProfileBundle.freeName(profiles, got.name).let { if (hub.rename(name, it)) name = it }
-        hub.applyRecord(name, got, AccountRecord.adsOn(plain), isNew = here == null)
+        hub.applyRecord(name, got, AccountRecord.adsOn(plain), isNew = here == null, keepProxy = keepProxy)
         // Before the version is written down: stopped in between, the profile must not look complete with an empty browser.
         file(name, "pending").createNewFile()
         note(name)
+        if (keepProxy) touched(name) // the account has yet to hear of the proxy
         noted(name)
         if (got.cookies.isEmpty() && got.storage.isEmpty()) file(name, "pending").delete()
     }
