@@ -67,6 +67,8 @@ impl Lab {
         self.check("a script that cannot be read is not installed, and wisp says why", |lab| {
             let count = lab.app.hub.library.scripts.len();
             for (file, why) in [("gone.user.js", "404"), ("lacking.user.js", "404"), ("words.user.js", "not a userscript"), ("twice.user.js", "syntax error")] {
+                // Or what the one before was told passes for this one's answer, while this one is still read.
+                lab.click("for (const e of ['err', 's-err', 's-inst-err']) $(e).textContent = ''")?;
                 lab.say(&format!("go:{base}/us/{file}"))?;
                 if file == "twice.user.js" {
                     lab.shows("$('s-inst-view').hidden + ''", "false")?;
@@ -89,10 +91,12 @@ impl Lab {
                 lab.say(&format!("go:http://{FAR}/us/boxed.user.js"))?;
                 lab.shows("$('s-inst-view').hidden ? 'no panel: ' + $('err').textContent + $('s-err').textContent : 'panel'", "panel")?;
                 lab.click("$('s-inst-cancel').click();$('s-close').click()")?;
-                // An address the Mac could reach without the proxy (Windows has its own checks of the relay).
-                #[cfg(target_os = "macos")]
+                // An address this computer could reach without the proxy.
                 {
+                    #[cfg(target_os = "macos")]
                     let ear = downloads::Outside::start()?;
+                    #[cfg(windows)]
+                    let ear = Loopback::start()?;
                     lab.say(&format!("go:{}/us/boxed.user.js", ear.base))?;
                     lab.shows("$('s-inst-view').hidden ? 'no panel: ' + $('err').textContent + $('s-err').textContent : 'panel'", "panel")?;
                     lab.click("$('s-inst-cancel').click();$('s-close').click()")?;
@@ -101,7 +105,9 @@ impl Lab {
                     lab.until("the profile to wake", |app, _| app.live.contains_key(name).then_some(()))?;
                     lab.idle(500);
                     lab.say(&format!("go:{}/us/plain.user.js", ear.base))?;
-                    lab.shows("$('err').textContent.startsWith('Could not read the script') + ''", "true")?;
+// Windows may say what is wrong with the proxy instead: that line takes the place of this one.
+                    lab.shows("/^Could not read the script|proxy is not working/.test($('err').textContent) + ''", "true")?;
+                    lab.until("the read to be over", |app, _| app.hub.fetch_due().is_none().then_some(()))?;
                     ensure(ear.heard() == 0 && lab.app.hub.pending.is_none(), "a script came round the dead proxy")?;
                     lab.say(&format!("netset:{name}\tnone\t\t\t\t"))?;
                     lab.until("the profile to wake", |app, _| app.live.contains_key(name).then_some(()))?;
@@ -112,6 +118,34 @@ impl Lab {
             }
             Ok(())
         })
+    }
+}
+
+/// Windows: a proxied profile takes 127.0.0.1 to its proxy too, and the test proxies take everything to the
+/// test site, so what is heard here went round them.
+#[cfg(windows)]
+struct Loopback {
+    base: String,
+    heard: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+#[cfg(windows)]
+impl Loopback {
+    fn start() -> Result<Loopback, String> {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+        let base = format!("http://{}", listener.local_addr().map_err(|e| e.to_string())?);
+        let heard = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = heard.clone();
+        thread::spawn(move || {
+            for _ in listener.incoming() {
+                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        });
+        Ok(Loopback { base, heard })
+    }
+
+    fn heard(&self) -> usize {
+        self.heard.load(std::sync::atomic::Ordering::SeqCst)
     }
 }
 
