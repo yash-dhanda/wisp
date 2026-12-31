@@ -75,6 +75,8 @@ fn checks(app: &mut App, site: &Site, root: &Path) -> Result<(), String> {
     proxy::checks(app, site)?;
     #[cfg(target_os = "macos")]
     check("a profile with a proxy sends no UDP past it", || udp_past_the_proxy(app))?;
+    #[cfg(target_os = "macos")]
+    check("a proxy given to a used profile holds also when wisp ends while its logins move", || proxy_while_moving(app, root))?;
 
     check("three profiles load", || {
         // Only the cap decides who sleeps here, not the free-RAM floor of whatever machine runs this.
@@ -314,6 +316,32 @@ fn udp_past_the_proxy(app: &mut App) -> Result<(), String> {
     settle(3000);
     ensure(heard.load(Ordering::Relaxed) > 0, || format!("a profile without a proxy was not heard ({had})"))?;
     ui(app, "del:udp-bare")
+}
+
+/// macOS gives the profile a new data store first and saves the proxy then, which takes a while. What
+/// is on disk meanwhile is all a next start has.
+#[cfg(target_os = "macos")]
+fn proxy_while_moving(app: &mut App, root: &Path) -> Result<(), String> {
+    use crate::network;
+    let kept = std::mem::replace(&mut app.keeps_store, false);
+    ui(app, "newprofile:moving\tnone\t\t\t\t")?;
+    settle(500);
+    ui(app, "netset:moving\thttp\t127.0.0.1\t1\t\t")?;
+    let dir = root.join("moving");
+    let (moving, then) = (app.sharing.busy(), network::load_checked(&dir));
+    // No events arrive here: each step gives up on one site, until the move is done.
+    for _ in 0..500 {
+        if !app.sharing.busy() {
+            break;
+        }
+        let _ = turn(|| app.share_step()); // it says what could not be brought along, which is not asked about here
+        settle(20);
+    }
+    app.keeps_store = kept;
+    ensure(moving, || "nothing was moved, so this shows nothing".into())?;
+    ensure(!then.as_ref().is_ok_and(|p| !p.is_on()), || "a start now would open it without the proxy".into())?;
+    ensure(network::load_checked(&dir).is_ok_and(|p| p.is_on()), || "the proxy was not saved in the end".into())?;
+    ui(app, "del:moving")
 }
 
 /// Evaluate `js` in `view` and return its JSON result, running the main loop until it arrives.

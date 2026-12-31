@@ -1645,6 +1645,8 @@ impl App {
                         self.shut(&name);
                         self.sharing.keep(&name, list, true);
                     }
+                    // From here on it does not open without a proxy, also when the move fails or wisp ends in it.
+                    network::write_atomic(&dir.join(network::LOCK), b"", false)?;
                     return self.share_move(&name, false, wake, seen, Some(net));
                 }
                 network::save(&dir, &net)?; // a password of `network::KEEP` leaves the stored one
