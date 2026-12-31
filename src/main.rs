@@ -714,6 +714,14 @@ impl App {
         self.ghosts.push((name.to_string(), Instant::now() + Self::GHOST_WINDOW));
     }
 
+    /// Only a folder listed under exactly `name`: on a disk that takes "Work" for "work", the profile
+    /// that was renamed to that must not go as the ghost of its old name.
+    fn sweep_ghost(root: &Path, name: &str) {
+        if fs::read_dir(root).is_ok_and(|all| all.flatten().any(|e| e.file_name() == name)) {
+            let _ = fs::remove_dir_all(root.join(name));
+        }
+    }
+
     /// Remove what WebKit wrote back under a name that was just renamed away or deleted. Only
     /// while the name is watched and asleep: making a profile under that name again goes through
     /// `load`, which stops the watch first, so a folder found here was not made by the user.
@@ -726,7 +734,7 @@ impl App {
         }
         for (name, until) in &self.ghosts {
             if Instant::now() < *until && !self.live.contains_key(name) {
-                let _ = fs::remove_dir_all(self.root.join(name));
+                Self::sweep_ghost(&self.root, name);
             }
         }
     }
@@ -1691,7 +1699,8 @@ impl App {
                         self.sharing.keep(&name, list, true);
                     }
                     // From here on it does not open without a proxy, also when the move fails or wisp ends in it.
-                    network::write_atomic(&dir.join(network::LOCK), b"", false)?;
+                    self.account.files.lock(&name)?;
+                    self.touch(&name, "s");
                     return self.share_move(&name, false, wake, seen, Some(net));
                 }
                 network::save(&dir, &net)?; // a password of `network::KEEP` leaves the stored one
@@ -2515,6 +2524,19 @@ fn may_work(event: &Event<Msg>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::valid_name;
+
+    #[test]
+    fn what_is_swept_after_a_rename_is_not_the_profile_under_its_new_case() {
+        let root = std::env::temp_dir().join(format!("wisp-ghost-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("Work")).unwrap();
+        std::fs::write(root.join("Work/cookies"), "signed in").unwrap();
+        super::App::sweep_ghost(&root, "work");
+        let stays = root.join("Work/cookies").is_file();
+        super::App::sweep_ghost(&root, "Work");
+        let gone = !root.join("Work").exists();
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(stays && gone);
+    }
 
     #[test]
     fn profile_names_cannot_escape_the_profile_folder() {
