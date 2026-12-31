@@ -192,6 +192,11 @@ impl Syncing {
     /// What logging out now would lose, by name.
     fn left_behind(&self) -> Vec<String> {
         let mut names = self.files.unsaved();
+        // The server does not know this device any more, or did not say: the account may be deleted, so what was once
+        // backed up may be nowhere but here.
+        if self.logged_out || self.fails > 0 {
+            names.extend(self.files.names());
+        }
         names.extend(self.troubles.iter().map(|t| t.name.clone()).filter(|n| !n.is_empty()));
         names.sort();
         names.dedup();
@@ -868,14 +873,7 @@ impl App {
     /// Everything was tried to be sent. Log out, or say what would be lost.
     fn account_leave_or_ask(&mut self) {
         let a = &mut self.account;
-        let mut names = a.left_behind();
-        // The server does not know this device any more: the account may be deleted, so what was once
-        // backed up may be nowhere but here.
-        if a.logged_out {
-            names.extend(a.files.names());
-            names.sort();
-            names.dedup();
-        }
+        let names = a.left_behind();
         if names.is_empty() {
             return self.account_leave(false);
         }
@@ -1053,6 +1051,7 @@ impl App {
                 self.account.fails = 0;
                 if !self.account_sync(Goal::Full) {
                     self.account.problem = "The server does not know this device any more. Log in again to save them.".to_string();
+                    self.account.fails = 1;
                     self.account_leave_or_ask();
                 }
                 Ok(())
@@ -1061,6 +1060,7 @@ impl App {
                 self.account.leave = Leave::Syncing;
                 self.account.fails = 0;
                 if !self.account_sync(Goal::Full) {
+                    self.account.fails = 1; // nothing was heard from the server
                     self.account_leave_or_ask();
                 }
                 Ok(())
@@ -1272,6 +1272,17 @@ mod tests {
         s.files.deleting("one").unwrap();
         s.files.discard(Some("one")).unwrap();
         assert_eq!(s.left_behind(), ["Deleted profiles"], "it would come back at the next login");
+    }
+
+    #[test]
+    fn logging_out_asks_when_the_server_did_not_say_it_still_has_the_account() {
+        let (_dir, mut s) = device();
+        waiting(&s, "one", &[1; 32]);
+        assert!(s.left_behind().is_empty());
+        s.fails = 1; // the sync before logging out did not get through: the account may be deleted
+        assert_eq!(s.left_behind(), ["one"]);
+        (s.fails, s.logged_out) = (0, true);
+        assert_eq!(s.left_behind(), ["one"]);
     }
 
     #[test]

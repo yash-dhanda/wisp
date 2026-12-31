@@ -91,6 +91,120 @@ final class AccountKeeperTests: XCTestCase {
         XCTAssertEqual(p.hub.profiles.bookmarks(), [a])
     }
 
+    func testAProxyWhosePasswordCannotBeReadIsNotCalledSaved() async throws {
+        let p = phone()
+        try p.make("work", url: "https://one.example/")
+        await p.signUp("yash-1")
+        await p.keeper.sync(.full)
+        let had = server.account("yash-1")?.records.mapValues(\.version)
+        XCTAssertNil(p.hub.setProxy("work", proxy))
+        p.hub.proxies.forgetPassword("work") // the Keychain does not hand it over
+        try p.make("new")
+        XCTAssertNil(p.hub.setProxy("new", proxy))
+        p.hub.proxies.forgetPassword("new")
+        let all = await p.keeper.sync(.full)
+        XCTAssertFalse(all)
+        XCTAssertEqual(p.keeper.unsynced.map(\.name).sorted(), ["new", "work"])
+        XCTAssertEqual(server.account("yash-1")?.records.mapValues(\.version), had, "neither goes without its proxy")
+        XCTAssertTrue(p.hub.profiles.flag("work", Profiles.used))
+        // The password can be read again: both go.
+        XCTAssertNil(p.hub.setProxy("work", proxy))
+        XCTAssertNil(p.hub.setProxy("new", proxy))
+        let now = await p.keeper.sync(.full)
+        XCTAssertTrue(now)
+    }
+
+    func testAProxyWhosePasswordCannotBeReadStaysWhenAnotherDeviceTakesOver() async throws {
+        let p = phone(), q = phone("Two")
+        try p.make("work", url: "https://one.example/")
+        XCTAssertNil(p.hub.setProxy("work", proxy))
+        await p.signUp("yash-1")
+        await p.keeper.sync(.full)
+        var other = proxy
+        other.port = 2 // the account has the one before
+        XCTAssertNil(p.hub.setProxy("work", other))
+        p.hub.proxies.forgetPassword("work")
+        server.pass(60)
+        await q.logIn("yash-1")
+        await p.keeper.sync(.look)
+        XCTAssertEqual(p.keeper.phase, .moved)
+        XCTAssertEqual(p.names, ["work"])
+        XCTAssertTrue(p.hub.proxies.isProxied("work"))
+    }
+
+    /// The account has this proxy already, so what else changed can go: it keeps the proxy.
+    func testAPasswordThatCannotBeReadDoesNotHoldBackWhatTheAccountHasAProxyFor() async throws {
+        let p = phone()
+        try p.make("work", url: "https://one.example/")
+        XCTAssertNil(p.hub.setProxy("work", proxy))
+        await p.signUp("yash-1")
+        await p.keeper.sync(.full)
+        p.hub.proxies.forgetPassword("work")
+        p.hub.profiles.setLastUrl("work", "https://two.example/")
+        p.keeper.touch("work")
+        let all = await p.keeper.sync(.full)
+        XCTAssertTrue(all)
+    }
+
+    func testARenameWhileAProfileIsReadForSendingSendsItAndNotTheOneThatTookItsName() async throws {
+        let p = phone(), q = phone("Two")
+        try p.make("work", url: "https://one.example/")
+        await p.signUp("yash-1")
+        await p.keeper.sync(.full)
+        p.keeper.touch("work")
+        p.hub.profiles.setLastUrl("work", "https://two.example/")
+        var done = false
+        p.keeper.fuse = { at in
+            guard at == "reading", !done else { return }
+            done = true
+            XCTAssertTrue(p.hub.rename("work", "job"))
+            try p.make("work", url: "https://other.example/")
+        }
+        let all = await p.keeper.sync(.full)
+        XCTAssertTrue(done)
+        XCTAssertTrue(all, p.keeper.problem ?? "")
+        p.keeper.fuse = { _ in }
+        server.pass(60)
+        await q.logIn("yash-1")
+        await q.keeper.sync(.full)
+        XCTAssertEqual(q.hub.profiles.lastUrl("job"), "https://two.example/")
+    }
+
+    func testADeleteWhileOneDeletedElsewhereIsReadDoesNotFailTheSync() async throws {
+        let p = phone()
+        try p.make("work", url: "https://one.example/")
+        await p.signUp("yash-1")
+        await p.keeper.sync(.full)
+        server.change("yash-1") { a in
+            for (id, r) in a!.records where id != RecordFile.common { a!.records[id] = AccountServer.Record(version: r.version + 1, bytes: Data(), gone: true) }
+        }
+        p.keeper.touch("work")
+        var done = false
+        p.keeper.fuse = { at in
+            guard at == "reading", !done else { return }
+            done = true
+            p.hub.delete("work")
+        }
+        let all = await p.keeper.sync(.full)
+        XCTAssertTrue(done)
+        XCTAssertTrue(all, p.keeper.problem ?? "")
+        XCTAssertEqual(p.names, [])
+    }
+
+    /// Another device deleted the account, and this one cannot hear of it.
+    func testLoggingOutOfflineAsksEvenWhenEverythingWasBackedUp() async throws {
+        let p = phone()
+        try p.make("work", url: "https://one.example/")
+        await p.signUp("yash-1")
+        await p.keeper.sync(.full)
+        server.change("yash-1") { $0 = nil }
+        server.play { _ in .breakBefore }
+        let end = await p.keeper.logOut()
+        guard case .unsaved(let names, _) = end else { return XCTFail("\(end)") }
+        XCTAssertEqual(names, ["work"])
+        XCTAssertEqual(p.names, ["work"])
+    }
+
     private func signIn(_ p: Phone, _ name: String, _ value: String) async throws {
         let c = try XCTUnwrap(HTTPCookie(properties: [.domain: "s.example", .path: "/", .name: "sid", .value: value, .expires: Date().addingTimeInterval(3600)]))
         await (try p.hub.dataStore(for: name)).httpCookieStore.setCookie(c)

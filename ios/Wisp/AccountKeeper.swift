@@ -58,6 +58,8 @@ final class AccountKeeper: ObservableObject {
     private var touched: Set<String>
     private var touches: [String: Int] = [:]
     private var failures = 0
+    /// The server has said, since this was cleared, that it still has this account and this device.
+    private var heard = false
     /// A PUT was answered 409 in this round.
     private var conflicts = false
     /// Records the server would not hand over: they are asked for again.
@@ -317,6 +319,7 @@ final class AccountKeeper: ObservableObject {
         guard let me else { return }
         let standing = try await api.state(me)
         needsLogin = false
+        heard = true
         try fuse("asked the state")
         if note.sorting, let data = secrets?.data { try await sort(data) }
         switch standing.state {
@@ -460,9 +463,15 @@ final class AccountKeeper: ObservableObject {
         let unanswered = profiles.version(name) == 0
         guard !profiles.flag(name, Profiles.waiting),
               unanswered || profiles.flag(name, Profiles.used) || profiles.flag(name, Profiles.awake) || hub.live[name] != nil else { return false }
-        var base = await base(of: name)
-        if unanswered, let sent = profiles.record(name, sending: true) { base = await open(sent) }
-        let now = try await hub.now(name, known: base?.profile)
+        guard let id = profiles.accountID(name) else { return false }
+        let read = try await reading(id, name) { name -> (base: ProfileRecord?, now: ProfileNow) in
+            var base = await self.base(of: name)
+            if unanswered, let sent = self.profiles.record(name, sending: true) { base = await self.open(sent) }
+            try self.fuse("reading")
+            return (base, try await self.hub.now(name, known: base?.profile))
+        }
+        guard let read else { return false } // deleted meanwhile: nothing to set apart
+        let (name, base, now) = (read.name, read.got.base, read.got.now)
         let mine = signedIn(try (base?.with(now) ?? ProfileRecord(new: now)).profile)
         if let base, mine == signedIn(base.profile) { return false }
         if let theirs, mine == signedIn(theirs) { return false }
@@ -530,6 +539,24 @@ final class AccountKeeper: ObservableObject {
     /// The profile with this id now: it may have been renamed or deleted while something was awaited.
     private func find(_ id: String, _ likely: String) -> String? { profiles.accountID(likely) == id ? likely : profiles.named(id) }
 
+    /// Read the profile with this id under the name it has. It may be renamed while it is read, and another may take its
+    /// old name: then it is read again. Nil once it is deleted.
+    private func reading<T>(_ id: String, _ likely: String, _ work: (String) async throws -> T) async throws -> (name: String, got: T)? {
+        var likely = likely
+        while let name = find(id, likely) {
+            do {
+                let got = try await work(name)
+                if find(id, name) == name { return (name, got) }
+            } catch {
+                if find(id, name) == name { throw error }
+            }
+            likely = name
+        }
+        return nil
+    }
+
+    private static let lostPassword = "Its proxy password cannot be read on this iPhone. Set its proxy again."
+
     /// Send one profile if its content is not what the server has. Returns why it cannot be sent, when trying again is no help.
     private func send(_ name: String, _ me: AccountAPI.Me, _ data: Data, _ remote: RemoteRecord?) async throws -> Unsynced? {
         let id = try profiles.needAccountID(name)
@@ -541,15 +568,25 @@ final class AccountKeeper: ObservableObject {
         do {
             let resent = try await sendAgain(name, id, next, me)
             if resent { (here, next) = (next, next + 1) }
-            guard let name = find(id, name) else { return nil }
-            let held = profiles.record(name)
-            var base: ProfileRecord?
-            if let held { base = await open(held) }
-            if held != nil, base == nil {
-                if profiles.flag(name, Profiles.waiting) { return Unsynced(name: name, why: "Its logins are locked with the key of another account.") }
-                if let remote, remote.version == here { base = await open(try await api.get(me, id)) }
+            let read = try await reading(id, name) { name -> (base: ProfileRecord?, now: ProfileNow)? in
+                let held = self.profiles.record(name)
+                var base: ProfileRecord?
+                if let held { base = await self.open(held) }
+                if held != nil, base == nil {
+                    if self.profiles.flag(name, Profiles.waiting) { return nil }
+                    if let remote, remote.version == here { base = await self.open(try await self.api.get(me, id)) }
+                }
+                try self.fuse("reading")
+                return (base, try await self.hub.now(name, known: base?.profile))
             }
-            let now = try await hub.now(name, known: base?.profile)
+            guard let read else { return nil } // deleted meanwhile
+            guard let (base, now) = read.got else { return Unsynced(name: read.name, why: "Its logins are locked with the key of another account.") }
+            // Sent now, the account would not have the proxy that was given here, and it would be called saved.
+            if !hub.proxies.kept(read.name, by: base?.profile.proxy) {
+                touched.insert(read.name)
+                profiles.setFlag(read.name, Profiles.used, true)
+                return Unsynced(name: read.name, why: Self.lostPassword)
+            }
             if now.profile.cookies.count > cookiesMax, let there = find(id, name) {
                 touched.insert(there)
                 profiles.setFlag(there, Profiles.used, true)
@@ -671,7 +708,7 @@ final class AccountKeeper: ObservableObject {
         for name in profiles.names() where profiles.version(name) > 0 && !profiles.flag(name, Profiles.big)
             && (profiles.flag(name, Profiles.used) || profiles.flag(name, Profiles.awake) || hub.live[name] != nil) {
             let base = await base(of: name), now = try await hub.now(name, known: base?.profile)
-            if let base, try await aside({ base.with(now).mark == base.mark }) { untouch(name) } else { kept.append(Unsynced(name: name, why: Self.late)) }
+            if let base, hub.proxies.kept(name, by: base.profile.proxy), try await aside({ base.with(now).mark == base.mark }) { untouch(name) } else { kept.append(Unsynced(name: name, why: Self.late)) }
         }
         let new = profiles.names().filter { profiles.version($0) == 0 }
         for (n, name) in new.enumerated() {
@@ -911,6 +948,7 @@ final class AccountKeeper: ObservableObject {
             guard self.phase == .open else { return .done }
             if !anyway {
                 self.touched.formUnion(self.profiles.names().filter { self.profiles.flag($0, Profiles.used) })
+                self.heard = false
                 var sent = await self.round(.full)
                 // What changed while it was sending goes too.
                 if sent, !self.unsaved(known: true).isEmpty { sent = await self.round(.full) }
@@ -932,8 +970,9 @@ final class AccountKeeper: ObservableObject {
     /// What the account does not have, by name. `known`: the last sync got through, so only what changed since it was read.
     /// Otherwise everything that the account may not have, awake pages too.
     private func unsaved(known: Bool) -> [String] {
-        // The server does not know this phone any more: the account may be deleted, so nothing may be anywhere but here.
-        if needsLogin { return profiles.names() + (note.marks || !profiles.bookmarks().isEmpty ? ["bookmarks"] : []) }
+        // The server does not know this phone any more, or did not say: the account may be deleted, so nothing may be
+        // anywhere but here.
+        if needsLogin || !heard { return profiles.names() + (note.marks || !profiles.bookmarks().isEmpty ? ["bookmarks"] : []) }
         let flags = known ? [Profiles.used, Profiles.big] : [Profiles.used, Profiles.awake, Profiles.big]
         let names = profiles.names().filter { name in profiles.version(name) == 0 || flags.contains { profiles.flag(name, $0) } || (!known && hub.live[name] != nil) }
         let deleted = note.deleted.count

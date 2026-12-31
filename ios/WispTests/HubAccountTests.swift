@@ -963,7 +963,7 @@ final class HubAccountTests: XCTestCase {
         server.play { _ in .breakBefore }
         let end = await p.keeper.logOut()
         guard case .unsaved(let names, let why) = end else { return XCTFail() }
-        XCTAssertEqual(names, ["work"])
+        XCTAssertEqual(names, ["home", "work"], "nobody can say that the account is still there")
         XCTAssertEqual(why, AccountFault.offline.errorDescription)
         XCTAssertEqual(p.names.count, 2)
         let anyway = await p.keeper.logOut(anyway: true)
