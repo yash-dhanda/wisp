@@ -1171,6 +1171,7 @@ impl App {
     /// Sidebar commands of this file. False for a command that is not one of them. What goes wrong
     /// is shown in the dialog that asked.
     pub fn share_cmd(&mut self, cmd: &str, arg: &str) -> bool {
+        let before = self.sharing.turn.load(SeqCst);
         let (dialog, done) = match cmd {
             "share_make" => ("shareout", self.share_make(arg)),
             "share_revoke" => {
@@ -1213,13 +1214,19 @@ impl App {
         };
         if let Err(e) = done {
             let turn = self.sharing.turn.load(SeqCst);
-            if let Some(job) = self.sharing.job.take_if(|j| j.id == turn) {
+            if let Some(job) = self.sharing.job.take_if(|j| goes_with_it(j.id, before, turn)) {
                 self.leave(&job.name, job.porter);
             }
             self.share_ui(dialog, &[("error", js_string(&e.to_string()))]);
         }
         true
     }
+}
+
+/// Whether a command that failed takes the porter's job `id` with it. `before` and `now` are the turns
+/// from before and after the command.
+fn goes_with_it(id: u64, before: u64, now: u64) -> bool {
+    id == now && now != before
 }
 
 #[cfg(test)]
@@ -1242,6 +1249,15 @@ mod tests {
         let new_store = Fake::default();
         assert_eq!(put_cookies(&new_store, &many).unwrap(), many.len(), "all that were put in are there");
         assert_eq!(cookies(&new_store).unwrap().len(), many.len(), "a move reads them all");
+    }
+
+    #[test]
+    fn a_command_that_fails_leaves_the_move_that_was_already_under_way() {
+        // Turn 4 moves a profile's logins. "Still busy", or a pasted half link, starts no turn of its own.
+        assert!(!goes_with_it(4, 4, 4));
+        // What the failed command started itself does go.
+        assert!(goes_with_it(5, 4, 5));
+        assert!(!goes_with_it(4, 4, 5));
     }
 
     #[test]
