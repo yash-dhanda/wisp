@@ -1,4 +1,5 @@
 // Checks accounts against a running site/worker/dev.sh, as two devices would use them: node site/worker/account-test.mjs [http://127.0.0.1:8799]
+// What cannot be timed or seen from outside is checked without a server, by account-unit-test.mjs.
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import fs from "node:fs";
