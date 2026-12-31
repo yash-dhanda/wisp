@@ -1,3 +1,13 @@
+# Release notes: Mac 0.4.1
+
+Built from c651c56 and packed as `site/mac/wisp-macos-arm64.zip`. Not released: the website has it only after a deploy, which needs Yash's yes. The shorter form is `MAC` in `site/build.py`. Not notarized; tested with `--selftest` and `--apptest`, not by hand as the normal app.
+
+- **If you use a proxy, please update.** In 0.4.0 and older, a click on an ad link made for Apple's click measurement made macOS ask that site for a key outside the proxy, which showed it your network address. The measurement is now off in a profile with a proxy, and pages there cannot open the share sheet.
+- Files a site offers can be saved. They go to the Downloads folder, through the profile's proxy if it has one.
+- Userscripts keep the values they save, can use `@resource` files and have their menu. One broken script no longer stops the others, and scripts install from GitHub too.
+
+---
+
 # Release notes: Mac, accounts release
 
 Version 0.4.0, built from b0067f6. The website shows a shorter form, `MAC` in `site/build.py`. The app is not notarized, and was tested with `--apptest` and `--selftest` but not by hand as the normal app.

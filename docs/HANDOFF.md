@@ -281,7 +281,7 @@ e0b46e92-4a7b-4106-9481-09ed562963a7 (before it 2b4574cb, which can be rolled ba
 `/api/account/state` answers 401, and there is no iPhone file. Nobody has tried 0.4.0 by hand as the normal app. After a deploy the old
 zip can be served for up to 5 minutes (cache), while the page already shows the new checksum.
 
-**Leak in the published Mac 0.4.0, fixed on `next`, needs a release:** with a proxy, a click on a link with `attributionsourceid` and
+**Leak in the published Mac 0.4.0, fixed in 0.4.1 (built from c651c56, on `next`, not deployed yet):** with a proxy, a click on a link with `attributionsourceid` and
 `attributionsourcenonce` made WebKit connect to the page's site on port 443 around the proxy (heard twice by `--apptest outside`, not
 after the fix). WebKit's `PrivateClickMeasurementEnabled` is now off with a proxy, and so is `WebShareEnabled`. The iPhone app had the
 same default and has the same fix; the Simulator has no such service, so the leak itself was not seen there. Once a fixed Mac

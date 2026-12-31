@@ -93,7 +93,8 @@ for ipa in (True, False):
     check(f"{when}: a button for the Mac at the top", 'data-for="macos" href="#download"' in page)
     check(f"{when}: Mac no longer called left behind", "Still on a Mac" not in text)
     check(f"{when}: the camera is not promised on the Mac", "camera and microphone do not work" in text)
-    check(f"{when}: says that Mac 0.4.0 cannot download", "0.4.0 cannot save files" in text)
+    fixed = build.newer(build.MAC["version"], "0.4.0")
+    check(f"{when}: says that a Mac app up to 0.4.0 cannot download, and only of that", ("cannot save files" in text) != fixed)
     if ipa:
         check("card: links the file", 'href="/downloads/wisp-ios.ipa"' in page)
         check("card: proxy exception on the iPhone", "iOS itself" in text)
@@ -123,7 +124,7 @@ for name, mine in (("no-accounts", ""), ("all-accounts", "wam"), ("all-accounts-
                    ("mac-accounts", "m"), ("mac-iphone-accounts", "mi"), ("windows-android-accounts", "wa"), ("iphone-accounts", "i")):
     windows, mac, iphone = "w" in mine, "m" in mine, "i" in mine
     versions = {"v": (NEW if windows else OLD)["v"], "android-": (NEW if "a" in mine else OLD)["android-"]}
-    build.MAC = MAC | {"version": "0.4.0" if mac else "0.3.2"}
+    build.MAC = MAC | {"version": "0.4.1" if mac else "0.3.2"}
     text, page = site(iphone, name)
     note = text_of((build.OUT / "account" / "index.html").read_text())
     chips = {fn: apps for apps, fn in re.findall(r'<li data-on="([wma]+)"><b>([^<]+)</b>', page)}
@@ -143,9 +144,9 @@ for name, mine in (("no-accounts", ""), ("all-accounts", "wam"), ("all-accounts-
     check(f"{name}: Android is not said to report another screen by itself", "processor, memory and screen" not in text and "processor count, memory and screen" not in text)
     check(f"{name}: the update check can be turned off on both", "turn the check off on Windows" not in text)
     check(f"{name}: names the service that is asked where a proxy comes out", "ipwho.is" in text)
-    check(f"{name}: Mac users are told which version to leave", "do not use 0.3.1" in text)
+    check(f"{name}: Mac users are told which version to leave", ("do not use 0.4.0 or older" if mac else "do not use 0.3.1") in text)
     check(f"{name}: certificate exception stays", "macOS itself" in text and "On Mac and iPhone, a proxy does not cover everything" in text)
-    check(f"{name}: says that click measurement goes round a proxy on Mac 0.4.0", "do not count on a proxy to hide your address in wisp for Mac" in text)
+    check(f"{name}: says that click measurement goes round a proxy up to Mac 0.4.0", ("do not count on a proxy to hide your address in wisp for Mac" in text) != mac)
     check(f"{name}: Mac answer", ("It has no accounts" in text) != mac)
     check(f"{name}: Mac version in the answer", f"Version {build.MAC['version']} for Apple Silicon" in text)
     have = [app for app in APPS if app[0].lower() in mine]

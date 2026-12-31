@@ -73,8 +73,13 @@ def size_label(n):
 
 # The last Mac build. Kept here (site/mac) and served as it is.
 # "notes" is this version's entry under "What changed": change it with the version.
-MAC = {"file": "wisp-macos-arm64.zip", "version": "0.4.0", "date": "2026-12-31",
-       "notes": """<p>One account for your profiles, sharing, cookie import, userscripts, bookmarks and history. wisp now needs an account: a username and a password, no email. Your profiles go into the one you make.</p>
+MAC = {"file": "wisp-macos-arm64.zip", "version": "0.4.1", "date": "2026-12-31",
+       "notes": """<p><strong>If you use a proxy, please update.</strong> In 0.4.0 and older, a click on an ad link made for Apple's click measurement made macOS ask that site for a key outside the proxy, which showed it your network address. That measurement is now off in a profile with a proxy, and pages there cannot open the share sheet.</p>
+<ul><li>Files a site offers can be saved. They go to your Downloads folder, through the profile's proxy if it has one, and a box shows how far they are.</li>
+<li>Userscripts keep the values they save, can use files that come with them (@resource) and have their menu. One broken script no longer stops the others, and scripts install from GitHub too.</li></ul>
+<p>To update, quit wisp and replace the old app. Your profiles and sign-ins stay.</p>"""}
+# Earlier ones, for the list of changes: date, version, notes.
+MAC_BEFORE = [("2026-12-31", "0.4.0", """<p>One account for your profiles, sharing, cookie import, userscripts, bookmarks and history. wisp now needs an account: a username and a password, no email. Your profiles go into the one you make.</p>
 <ul><li><strong>Save the recovery code</strong> that wisp shows when you make the account. Without your password or this code nobody can open it.</li>
 <li>An account is on one device at a time: logging in on another moves your profiles there, as of the last backup. Anyone who logs in to it gets all your profiles, signed in, so do not share it.</li>
 <li>Share a profile, or several, with its logins by a link that opens once. If the connection drops while you open one, wisp can try again as long as it stays open.</li>
@@ -83,7 +88,7 @@ MAC = {"file": "wisp-macos-arm64.zip", "version": "0.4.0", "date": "2026-12-31",
 <li>A new or changed proxy works at once, without quitting wisp. The profile's cookies and local storage go along; other data a site saved, such as IndexedDB, does not.</li>
 <li>Frames inside a page now see the profile's own device look too, and links and forms in them that ask for a new window open.</li>
 <li>A site has to ask before it uses the camera or microphone. macOS gives this app neither yet, so for now they do not work.</li></ul>
-<p>One gap stays: a site can make macOS itself fetch a certificate's missing issuer outside the profile's proxy, and so learn your network address. Only a system-wide VPN covers that.</p>"""}
+<p>One gap stays: a site can make macOS itself fetch a certificate's missing issuer outside the profile's proxy, and so learn your network address. Only a system-wide VPN covers that.</p>""")]
 
 
 # Written by ios/build-ipa.sh. Until it exists there is no iPhone entry, and the iPhone app says so.
@@ -131,7 +136,11 @@ STEPS = {
 IPHONE_LIMITS = """<p class="small">A proxy does not cover everything on the iPhone. A site can make iOS itself fetch a certificate's missing issuer outside the proxy, and so learn your network address; only a system-wide VPN covers that. "Open in" another app uses the normal connection. In a profile with a proxy, video calls do not work. The list of functions further down is for Windows and Android, and the iPhone app does not do all of it yet.</p>"""
 
 
-MAC_LIMITS = """<p class="req">Not for Intel Macs. This app does not look for updates, so come back here for them. Version 0.4.0 cannot save files a site offers to download, and the camera and microphone do not work in it. With a proxy, read the note above first.</p>"""
+def mac_limits(version):
+    files = "The camera and microphone do not work in it."
+    if not newer(version, "0.4.0"):
+        files = f"Version {version} cannot save files a site offers to download, and the camera and microphone do not work in it."
+    return f"""<p class="req">Not for Intel Macs. This app does not look for updates, so come back here for them. {files} With a proxy, read the note above first.</p>"""
 
 
 def card(pid, title, req, entry, note=""):
@@ -291,7 +300,7 @@ def release_name(tag):
 
 def changelog():
     """Every release's notes, the newest four in view."""
-    entries = [(MAC["date"], f"Mac {MAC['version']}", MAC["notes"])]
+    entries = [(MAC["date"], f"Mac {MAC['version']}", MAC["notes"])] + [(date, f"Mac {version}", notes) for date, version, notes in MAC_BEFORE]
     rows = json.loads(run(gh(), "release", "list", *PUBLIC, "--repo", REPO, "--limit", "40", "--json", "tagName,publishedAt,name"))
     with concurrent.futures.ThreadPoolExecutor(8) as pool:
         bodies = list(pool.map(lambda r: run(gh(), "release", "view", r["tagName"], "--repo", REPO, "--json", "body", "--jq", ".body"), rows))
@@ -335,7 +344,7 @@ def main():
         entry["sha256"] = digest(path)
 
     win, droid, mac = releases["windows"], releases["android"], releases["macos"]
-    cards = [card("windows", "Windows", "Windows 10 or 11, 64-bit", win), card("macos", "Mac", "macOS 14 or newer, Apple Silicon", mac, "\n          " + MAC_LIMITS), card("android", "Android", "Android 8 or newer", droid)]
+    cards = [card("windows", "Windows", "Windows 10 or 11, 64-bit", win), card("macos", "Mac", "macOS 14 or newer, Apple Silicon", mac, "\n          " + mac_limits(mac["version"])), card("android", "Android", "Android 8 or newer", droid)]
     if "ios" in releases:
         cards.append(card("ios", "iPhone", "iOS 17 or newer, installed by hand", releases["ios"], "\n          " + IPHONE_LIMITS))
     accounts, account_words = about_accounts(releases)
@@ -343,6 +352,9 @@ def main():
         "CARDS": "\n".join(cards),
         "SMALL": f"About {max(round(app['bytes'] / 1_000_000) for app in (win, mac, droid))} MB on Windows, Mac and Android.",
         "WINDOWS_META": f'Version {win["version"]}, {win["size"]}',
+        "MAC_LEAVE": "0.4.0 or older" if newer(mac["version"], "0.4.0") else "0.3.1",
+        "MAC_LEAKED": "In those versions a profile with a proxy could show sites your own network address: up to 0.3.1 through in-page video calls or a connection left open from before the proxy was set, up to 0.4.0 also through a click on an ad link made for Apple's click measurement. Newer versions close all of these."
+        if newer(mac["version"], "0.4.0") else "In that version a profile with a proxy could show sites your own network address, through in-page video calls or a connection left open from before the proxy was set. Later versions close both.",
         "MAC_CLICKS": "" if newer(mac["version"], "0.4.0") else f"<p>A second one is open in {mac['version']}: a click on an ad link made for Apple's click measurement makes macOS ask that site for a key outside the proxy, which shows it your network address. The next version closes it. Until then, do not count on a proxy to hide your address in wisp for Mac.</p>",
         "MAC_META": f'Version {mac["version"]}, {mac["size"]}',
         "ANDROID_META": f'Version {droid["version"]}, {droid["size"]}',
