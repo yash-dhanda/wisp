@@ -70,6 +70,12 @@ Paste several links together and wisp offers them one at a time; none is opened 
 A profile is one page: a link or script that asks for a new window opens in that same page.
 Sign-in popups that report back to the page that opened them may not finish.
 
+## Bookmarks (Windows, macOS, Linux)
+
+The star by the page's controls adds the page you are on, or takes it off (Cmd+D on macOS). "Bookmarks…" (Cmd+Y)
+lists them; click one to go there in the profile you are on. One list for every profile, the same one the account
+keeps for the iPhone and Android apps.
+
 ## Accounts
 
 This is in the code and in no published version yet: the account server is not online.

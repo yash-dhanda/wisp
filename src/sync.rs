@@ -15,6 +15,9 @@
 //! - `account_missed`: sites whose saved data could not be put into the web view.
 //! - `account_seen`: sites it was on, to be asked for their saved data.
 //!
+//! The record of what belongs to no profile is in `.account/common`, with the bookmarks as they are
+//! now beside it (`bookmarks`). Its letter `e`: they were edited while they were being sent.
+//!
 //! Every write replaces a whole file, and they are in such an order that wisp can be killed between
 //! any two. **A profile is removed only by `remove`, and only for what the server said in full.**
 
@@ -22,7 +25,7 @@ use crate::{
     account::{self, COMMON, Fault, Key, Other, Remote, Session, State},
     json::{self, Json},
     network,
-    record::{self, Local, Logins},
+    record::{self, Local, Logins, Page},
     share::{self, Shared},
     userscripts::js_string,
 };
@@ -41,6 +44,7 @@ const CHANGED: &str = "account_changed";
 const SENDING: &str = "account_sending";
 const MISSED: &str = "account_missed";
 const SEEN: &str = "account_seen";
+const MARKS: &str = "bookmarks";
 /// Sites remembered for a profile; as many as are asked for their saved data.
 const SEEN_MAX: usize = 200;
 /// Records fetched at the same time.
@@ -226,7 +230,7 @@ impl Files {
 
     pub fn items(&self) -> Vec<Item> {
         let mut all: Vec<Item> = self.names().into_iter().map(|name| self.item(Some(name))).collect();
-        if self.dir(None).join(RECORD).exists() {
+        if self.has_common() {
             all.push(self.item(None));
         }
         all
@@ -286,9 +290,93 @@ impl Files {
         self.jot(&file, now.as_bytes())
     }
 
+    /// Whether there are bookmarks or settings of the account here.
+    pub fn has_common(&self) -> bool {
+        let dir = self.dir(None);
+        dir.join(RECORD).exists() || dir.join(MARKS).exists()
+    }
+
+    /// The text of the shared record as it was last agreed on, if it opens with `data`.
+    fn common_base(&self, data: &Key) -> Option<String> {
+        let held = self.held(None).filter(|h| !h.sealed.is_empty())?;
+        account::open_record(data, COMMON, held.version, &held.sealed)
+    }
+
+    /// The bookmarks as they are now.
+    pub fn bookmarks(&self, data: Option<&Key>) -> Vec<Page> {
+        let text = fs::read_to_string(self.dir(None).join(MARKS)).ok().or_else(|| self.common_base(data?));
+        text.map(|t| record::bookmarks(&t)).unwrap_or_default()
+    }
+
+    fn write_marks(&self, pages: &[Page]) -> io::Result<()> {
+        fs::create_dir_all(self.dir(None))?;
+        let text = record::with_bookmarks(None, pages).ok_or_else(|| io::Error::other("The bookmarks could not be written."))?;
+        self.write(&self.dir(None).join(MARKS), text.as_bytes())
+    }
+
+    /// The user added or removed one.
+    pub fn set_bookmarks(&self, pages: &[Page]) -> io::Result<()> {
+        fs::create_dir_all(self.dir(None))?;
+        self.note(None, "se")?; // first: written and not noted, it would never be sent
+        self.write_marks(pages)
+    }
+
+    /// The shared record as it should be sent now. None: what it is built on cannot be read.
+    fn common_now(&self, data: &Key) -> io::Result<Option<String>> {
+        let file = self.dir(None).join(CHANGED);
+        let letters = fs::read_to_string(&file).unwrap_or_default();
+        if letters.contains('e') {
+            self.jot(&file, letters.replace('e', "").as_bytes())?;
+        }
+        let base = self.common_base(data);
+        if base.is_none() && self.held(None).is_some_and(|h| !h.sealed.is_empty()) {
+            return Ok(None);
+        }
+        let marks = fs::read_to_string(self.dir(None).join(MARKS)).ok();
+        Ok(match marks {
+            Some(marks) => record::with_bookmarks(base.as_deref(), &record::bookmarks(&marks)),
+            None => base,
+        })
+    }
+
+    /// The server's shared record `theirs`, as `held`: what was added or removed here since the one
+    /// before stays on top of it.
+    fn take_common(&self, mut held: Held, theirs: &str, data: &Key) -> io::Result<()> {
+        let item = self.item(None);
+        // This device's own, whose answer got lost: what was done here since is still to be sent.
+        let own = item.sending.as_ref().is_some_and(|(version, tried)| *version == held.version && tried.contains(&held.mark));
+        let marks = if own {
+            None
+        } else if self.has_common() && item.version == 0 {
+            // Bookmarks that this account never had (`renew`: they came from another) join its own.
+            let ours = self.common_now(data)?;
+            match ours.and_then(|ours| record::join(theirs, &ours)) {
+                Some(both) => {
+                    self.note(None, "s")?; // to be sent: the mark stays the server's
+                    held.sealed = account::seal_record(data, COMMON, held.version, &both);
+                    Some(record::bookmarks(&both))
+                }
+                None => Some(record::bookmarks(theirs)),
+            }
+        } else if item.settings {
+            let base = self.common_base(data).map(|t| record::bookmarks(&t)).unwrap_or_default();
+            Some(record::three_way(&base, &self.bookmarks(Some(data)), &record::bookmarks(theirs)))
+        } else {
+            Some(record::bookmarks(theirs))
+        };
+        // The list first: cut short here, the next sync finds the record before and does it again.
+        if let Some(marks) = marks {
+            self.write_marks(&marks)?;
+        }
+        self.took(COMMON, &held)
+    }
+
     /// The server has all of record `id`. A profile that is `awake` may change again any moment.
     pub fn clean(&self, id: &str, awake: bool) -> io::Result<()> {
         let Some(dir) = self.dir_of(id) else { return Ok(()) };
+        if id == COMMON && fs::read_to_string(dir.join(CHANGED)).is_ok_and(|l| l.contains('e')) {
+            return Ok(()); // edited since it was read
+        }
         if awake { self.jot(&dir.join(CHANGED), b"a") } else { self.unlink(&dir.join(CHANGED)) }
     }
 
@@ -510,7 +598,10 @@ impl Files {
     pub fn discard(&self, name: Option<&str>) -> io::Result<()> {
         match name {
             Some(name) => self.rename(name, &format!(".gone-{}", account::random::<8>().iter().map(|b| format!("{b:02x}")).collect::<String>())),
-            None => self.unlink(&self.dir(None).join(RECORD)),
+            None => {
+                self.unlink(&self.dir(None).join(MARKS))?;
+                self.unlink(&self.dir(None).join(RECORD))
+            }
         }
     }
 
@@ -870,7 +961,7 @@ impl<D: Desk> Sync<'_, D> {
         let open = |held: Option<&Held>| held.filter(|h| !h.sealed.is_empty()).map(|h| account::open_record(&data, &item.id, h.version, &h.sealed));
         let mut waits = item.waits;
         let text = match &item.name {
-            None => open(self.desk.files(|f| Ok(f.held(None)))?.as_ref()).flatten(),
+            None => self.desk.files(move |f| f.common_now(&data))?,
             Some(name) => {
                 // As it is now: the user may have opened it, or signed in, since the list was made.
                 let there = name.clone();
@@ -958,30 +1049,20 @@ impl<D: Desk> Sync<'_, D> {
         if id == COMMON && !record::sound(&text, true) {
             return Ok(Some(DAMAGED));
         }
+        if id == COMMON {
+            let (held, data) = (Held { version: r.version, mark, waits: false, used: false, sealed }, self.data);
+            self.desk.files(move |f| f.take_common(held, &text, &data))?;
+            return Ok(None);
+        }
         // As it is now, not as the list was before the download: the user may have signed in meanwhile.
         let there = id.clone();
         let now = match mine {
-            Some(_) if id == COMMON => self.desk.files(|f| Ok(Some(f.item(None))))?,
             Some(_) => self.desk.files(move |f| Ok(f.find(&there).map(|name| f.item(Some(name)))))?,
             None => None,
         };
         // None also when it was deleted meanwhile.
         let mine = now.as_ref();
         let held = Held { version: r.version, mark, waits: mine.is_some_and(|i| i.waits), used: mine.is_some_and(|i| i.used), sealed };
-        if id == COMMON {
-            let (mut held, data) = (held, self.data);
-            // Bookmarks that this account never had (`renew`: they came from another) join its own.
-            let never = mine.is_some_and(|i| i.version == 0);
-            self.desk.files(move |f| {
-                let ours = f.held(None).filter(|_| never).and_then(|h| account::open_record(&data, COMMON, h.version, &h.sealed));
-                if let Some(both) = ours.and_then(|ours| record::join(&text, &ours)) {
-                    f.note(None, "s")?; // to be sent: the mark stays the server's
-                    held.sealed = account::seal_record(&data, COMMON, held.version, &both);
-                }
-                f.took(&id, &held)
-            })?;
-            return Ok(None);
-        }
         if Shared::from_json(&text).is_none() {
             return Ok(Some("A newer wisp made this. Update wisp."));
         }
@@ -1554,6 +1635,58 @@ mod tests {
     }
 
     /// A record that does not hold what a record holds is not taken: what is here stays, proxy lock too.
+    fn marks(d: &Device) -> Vec<String> {
+        d.files.bookmarks(Some(&d.data)).into_iter().map(|p| p.1).collect()
+    }
+
+    fn mark(d: &Device, titles: &[&str]) {
+        let pages: Vec<Page> = titles.iter().map(|t| (format!("https://{t}.example/"), t.to_string())).collect();
+        d.files.set_bookmarks(&pages).unwrap();
+    }
+
+    #[test]
+    fn bookmarks_go_from_one_device_to_the_next_and_changes_on_both_sides_are_kept() {
+        let (wire, data) = (Fake::default(), account::random());
+        let mut a = Device::new("a", data).with(&wire, "active");
+        synced(a.sync(&wire, Goal::Full));
+        assert!(wire.alive().is_empty(), "nothing to keep, so no record");
+        mark(&a, &["one", "two"]);
+        assert_eq!(a.files.unsaved(), [SHARED]);
+        synced(a.sync(&wire, Goal::Quiet));
+        assert!(a.files.unsaved().is_empty());
+        wire.set(&a.token, "replaced");
+        let mut b = Device::new("b", data).with(&wire, "active");
+        synced(b.sync(&wire, Goal::Full));
+        assert_eq!(marks(&b), ["one", "two"]);
+        // Changed here and not backed up, and changed over there.
+        mark(&a, &["three", "one", "two"]);
+        mark(&b, &["one"]);
+        synced(b.sync(&wire, Goal::Quiet));
+        wire.set(&b.token, "replaced");
+        wire.set(&a.token, "active");
+        synced(a.sync(&wire, Goal::Full));
+        assert_eq!(marks(&a), ["one", "three"], "two went over there, three came here");
+        synced(a.sync(&wire, Goal::Full));
+        assert!(a.files.unsaved().is_empty());
+        let puts = wire.kept.lock().unwrap().puts;
+        synced(a.sync(&wire, Goal::Full));
+        assert_eq!(wire.kept.lock().unwrap().puts, puts, "nothing more to say");
+    }
+
+    #[test]
+    fn a_bookmark_made_while_the_others_are_on_their_way_is_sent_later() {
+        let (wire, data) = (Fake::default(), account::random());
+        let mut a = Device::new("a", data).with(&wire, "active");
+        mark(&a, &["one"]);
+        a.meanwhile = Some(("Sending".into(), Box::new(|a| mark(a, &["two", "one"]))));
+        synced(a.sync(&wire, Goal::Quiet));
+        synced(a.sync(&wire, Goal::Quiet));
+        assert!(a.files.unsaved().is_empty());
+        let there = wire.kept.lock().unwrap().records[COMMON].clone();
+        let text = account::open_record(&data, COMMON, there.0, &there.1).unwrap();
+        assert_eq!(record::bookmarks(&text).len(), 2, "{text}");
+    }
+
     #[test]
     fn a_broken_record_takes_nothing_from_this_device() {
         const GOOD: &str = r#""cookies":[["sid","theirs","example.com","/","0",""]]"#;

@@ -368,6 +368,12 @@
   .kv ul { margin: 0; padding-left: 16px; max-height: 120px; overflow-y: auto; display: block; list-style: disc; }
   .kv li { display: list-item; min-height: 0; background: none; }
   .src { font: 11px/1.4 ui-monospace, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 52vh; overflow-y: auto; padding: 8px; background: var(--layer-focus); border-radius: var(--r); box-shadow: var(--field); user-select: text; }
+  #star[aria-pressed="true"] { color: var(--accent-text); }
+  #star[aria-pressed="true"] svg { fill: currentColor; }
+  .b-row { flex: none; flex-direction: row; align-items: center; }
+  .b-open { flex: 1; min-width: 0; text-align: left; display: flex; flex-direction: column; }
+  .b-open b, .b-open span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+  .b-open span { font-size: 12px; color: var(--muted); }
   .picks { display: flex; flex-direction: column; gap: 6px; max-height: 140px; overflow-y: auto; }
   .made { display: flex; flex-direction: column; gap: 4px; overflow-wrap: anywhere; }
   #x-list { display: flex; flex-direction: column; gap: 10px; max-height: 240px; overflow-y: auto; }
@@ -435,6 +441,7 @@
   <button class="icon" id="back" onclick="post('back')" title="Back (Alt+Left)" aria-label="Back"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8H3M7.5 3.5 3 8l4.5 4.5"/></svg></button>
   <button class="icon" id="fwd" onclick="post('fwd')" title="Forward (Alt+Right)" aria-label="Forward"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10M8.5 3.5 13 8l-4.5 4.5"/></svg></button>
   <button class="icon" id="reload" onclick="post('reload')" title="Reload (Ctrl+R)" aria-label="Reload"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8a5 5 0 1 1-1.5-3.6M13 3v3h-3"/></svg></button>
+  <button class="icon" id="star" onclick="post('star')" aria-pressed="false" aria-label="Bookmark this page" disabled><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m8 2 1.8 3.8 4.2.5-3.1 2.9.8 4.1L8 11.2l-3.7 2.1.8-4.1L2 6.3l4.2-.5L8 2Z"/></svg></button>
   <button class="icon ads" id="ads" hidden><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2 3.5 3.8v3.7c0 3 1.9 5.3 4.5 6.5 2.6-1.2 4.5-3.5 4.5-6.5V3.8L8 2Z"/></svg><span></span></button>
   <div id="who" title="Profile you are browsing as"><span class="av" aria-hidden="true"></span><span>No profile open</span></div>
 </div>
@@ -505,6 +512,7 @@
       <button class="btn" id="o-acct" title="Your account, backing up and logging out">Account…</button>
       <p class="note" id="o-acct-note" role="status"></p>
     </div>
+    <button class="btn" id="o-marks" title="The pages you bookmarked">Bookmarks…</button>
     <button class="btn" id="o-scripts" title="Userscripts: add, switch on and off, update">Scripts…</button>
     <button class="btn" id="o-add" title="Add a profile someone sent you as a link">Add a shared profile…</button>
   </div>
@@ -615,6 +623,17 @@
         <button type="button" class="btn primary" id="s-inst-go">Install</button>
       </div>
     </div>
+  </div>
+</div>
+
+<div id="bdlg" class="scrim" hidden>
+  <div class="dlg-drag" aria-hidden="true" onmousedown="if (event.button === 0) post('drag')"></div>
+  <div class="panel" role="dialog" aria-modal="true" aria-labelledby="b-title">
+    <h2 class="dlg-title" id="b-title" tabindex="-1">Bookmarks</h2>
+    <p class="note" id="b-closed" hidden>Open a profile to go to one of these.</p>
+    <p class="note" id="b-empty" hidden>None yet. The star by the page's controls adds the page you are on. Every profile shares this list.</p>
+    <div class="sdlg-list" id="b-marks" role="list"></div>
+    <div class="btns"><button type="button" class="btn" id="b-close">Close</button></div>
   </div>
 </div>
 
@@ -1071,6 +1090,7 @@
     if (A.gate || A.open) return acctKey(e);
     if (X.open) return shareKey(e);
     if (SC.open) return scriptKey(e);
+    if (!$('bdlg').hidden) return marksKey(e);
     if (D.open) return dialogKey(e); // the dialog traps Tab and closes on Escape; no shortcut reaches the page behind it
     const mod = (MAC() ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) && !e.altKey && !e.shiftKey;
     if (mod && e.key.toLowerCase() === 'k') { e.preventDefault(); focusFind(true); }
@@ -1674,6 +1694,41 @@
     if (e.shiftKey ? i <= 0 : (i === -1 || i === t.length - 1)) { e.preventDefault(); t[e.shiftKey ? t.length - 1 : 0].focus(); }
   }
   $('o-scripts').onclick = e => scriptOpen(e.currentTarget);
+
+  // Bookmarks. Titles and addresses come from pages: only ever set as text.
+  let marksFrom = null;
+  function marksOpen(from) {
+    if (!$('bdlg').hidden || D.open || SC.open || X.open || A.open || A.gate) return;
+    marksFrom = from || document.activeElement;
+    $('bdlg').hidden = false;
+    $('b-title').focus();
+    post('bm_show');
+  }
+  function marksClose() {
+    $('bdlg').hidden = true;
+    if (marksFrom && marksFrom.focus) marksFrom.focus();
+  }
+  function marksKey(e) {
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); return marksClose(); }
+    if (e.key !== 'Tab') return;
+    const t = [...$('bdlg').querySelectorAll('button')].filter(n => !n.disabled && n.offsetParent !== null);
+    const i = t.indexOf(document.activeElement);
+    if (e.shiftKey ? i <= 0 : (i === -1 || i === t.length - 1)) { e.preventDefault(); t[e.shiftKey ? t.length - 1 : 0].focus(); }
+  }
+  function pageRows(list, pages, remove) {
+    list.replaceChildren(...pages.map(([url, title]) => el('div', { className: 'sc b-row', role: 'listitem' },
+      el('button', { type: 'button', className: 'b-open', title: url, disabled: !S.active, onclick: () => { marksClose(); post('go:' + url); } },
+        el('b', { textContent: title || url }), el('span', { textContent: url })),
+      el('button', { type: 'button', className: 'icon b-del', textContent: '✕', title: 'Remove', ariaLabel: 'Remove ' + (title || url), onclick: () => post(remove + url) }))));
+  }
+  function bookmarks(marks) {
+    if ($('bdlg').hidden) return;
+    pageRows($('b-marks'), marks, 'bm_del:');
+    $('b-empty').hidden = marks.length > 0;
+    $('b-closed').hidden = !!S.active || !marks.length;
+  }
+  $('o-marks').onclick = e => marksOpen(e.currentTarget);
+  $('b-close').onclick = marksClose;
   $('s-close').onclick = scriptClose;
   $('s-greasy').onclick = () => { post('script_greasy'); scriptClose(); };
   $('s-apply').onclick = () => post('script_apply');
@@ -2174,13 +2229,16 @@
     if (x.proxied && typeof x.proxied === 'object' && !Array.isArray(x.proxied)) for (const n of Object.keys(x.proxied).sort()) if (typeof x.proxied[n] === 'string' && x.proxied[n]) proxied[n] = x.proxied[n];
     S = { all: names(all), live: names(live), active: active || '', address: address || '', max: num(max),
           pinned: names(x.pinned), lite: names(x.lite), loading: names(x.loading), sites, ads, proxied,
-          prev: typeof x.prev === 'string' ? x.prev : '',
+          prev: typeof x.prev === 'string' ? x.prev : '', star: typeof x.star === 'string' ? x.star : '',
           wispMB: num(x.wispMB), freeMB: num(x.freeMB), floorMB: num(x.floorMB), pressure: x.pressure === true,
           pull: x.pull !== false, updates: typeof x.updates === 'boolean' ? x.updates : null, update: typeof x.update === 'string' ? x.update : '',
           dns: Array.isArray(x.dns) && x.dns.length === 3 && typeof x.dns[0] === 'string' ? x.dns : null, busy: typeof x.busy === 'string' ? x.busy : '' };
     P = new Set(S.pinned); L = new Set(S.lite); LD = new Set(S.loading);
     hub();
     showAds();
+    $('star').disabled = !S.star;
+    $('star').setAttribute('aria-pressed', String(S.star === 'on'));
+    $('star').title = (S.star === 'on' ? 'Remove this page from your bookmarks' : 'Bookmark this page') + (MAC() ? ' (Cmd+D)' : '');
     draw();
     followState();
     if ('account' in x) acct(x.account);

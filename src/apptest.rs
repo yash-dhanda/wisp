@@ -24,6 +24,8 @@ use tao::{
 pub mod stress;
 #[path = "apptest/upgrade.rs"]
 mod upgrade;
+#[path = "apptest/library.rs"]
+mod library;
 
 const LIMIT: Duration = Duration::from_secs(12);
 /// A host that exists nowhere: only a proxy that maps it to the local site can load it.
@@ -42,7 +44,7 @@ struct Lab {
 type Check = Result<(), String>;
 
 /// `only`: "second-lock" only counts UDP, with the WebRTC switches left out, so that the second lock
-/// stands alone; "proxy-change" is a proxy set on a used profile; "accounts" does only that part, "upgrade" the profiles of before accounts, and "iphone" the one with wisp on an iPhone (ios/mactest.sh).
+/// stands alone; "proxy-change" is a proxy set on a used profile; "accounts" does only that part, "upgrade" the profiles of before accounts, "library" the bookmarks, and "iphone" the one with wisp on an iPhone (ios/mactest.sh).
 pub fn run(only: &str) -> Check {
     #[cfg(windows)]
     crate::winproxy::NO_WEBRTC_SWITCH.store(only == "second-lock", std::sync::atomic::Ordering::Relaxed);
@@ -64,8 +66,9 @@ pub fn run(only: &str) -> Check {
         "accounts" | "iphone" => lab.accounts(only == "iphone"),
         "stress" => lab.stress(),
         "upgrade" => lab.upgrade(),
+        "library" => lab.bookmarks(),
         "share-route" => lab.share_route(),
-        _ => lab.checks().and_then(|()| lab.accounts(false)).and_then(|()| lab.upgrade()),
+        _ => lab.checks().and_then(|()| lab.bookmarks()).and_then(|()| lab.accounts(false)).and_then(|()| lab.upgrade()),
     };
     if result.is_err() {
         eprintln!("site: {:#?}", lab.site.seen());
@@ -1492,6 +1495,12 @@ fn answer(mut s: TcpStream, seen: &Mutex<Vec<(String, String)>>, shares: &Mutex<
         if path == "/ads" {
             more = "Content-Type: text/html\r\nCache-Control: no-store\r\n".to_string();
             body = b"<link rel=icon href='data:,'><script>Promise.all(['ad.doubleclick.net','www.googletagmanager.com'].map(h=>new Promise(r=>{const i=new Image();i.onload=i.onerror=r;i.src='http://'+h+'/x.gif?'+Math.random();document.documentElement.append(i)}))).then(()=>fetch('/ads-over'))</script>".to_vec();
+        }
+        // A page whose title is what follows the `?`.
+        if let Some(title) = path.strip_prefix("/title?") {
+            more = "Content-Type: text/html\r\n".to_string();
+            let title = title.replace("%3C", "<").replace("%3E", ">").replace("%2F", "/").replace("%20", " ").replace('<', "&lt;");
+            body = format!("<link rel=icon href='data:,'><title>{title}</title><p>page</p>").into_bytes();
         }
         if path.starts_with("/udp?") {
             more = "Content-Type: text/html\r\n".to_string();

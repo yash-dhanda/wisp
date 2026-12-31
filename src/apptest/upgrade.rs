@@ -335,11 +335,28 @@ impl Lab {
             let alive = records.iter().filter(|r| !r.gone && r.id != crate::account::COMMON).count();
             ensure(alive == before.len() && records.iter().filter(|r| !r.gone).all(|r| ids.contains(&r.id)), &format!("{alive} records for {} profiles", before.len()))
         })?;
+        self.check("a bookmark made here is backed up", |lab| {
+            // Seen from outside just now, so this one is replaced: it logs in again.
+            lab.act(App::sync_look)?;
+            lab.holds("A.gate === 'start'")?;
+            lab.click(&format!("$('a-which-login').click(); $('a-user').value='{user}'; $('a-pass').value='{password}'; $('a-login-go').click()"))?;
+            lab.within(LONG, "the profiles", |app, _| (app.names().len() == before.len() && app.account.idle()).then_some(()))?;
+            lab.say("open:work")?;
+            lab.settled("work")?;
+            lab.click("$('star').click()")?;
+            lab.holds("$('star').getAttribute('aria-pressed') === 'true'")?;
+            lab.click("$('o-acct').click(); $('a-sync').click()")?;
+            lab.within(LONG, "it to be sent", |app, _| (app.account.idle() && app.account.files.unsaved().iter().all(|n| n == "work")).then_some(()))?;
+            lab.click("acctClose()")
+        })?;
         self.check("on another device they all arrive, signed in and with their proxies", |lab| {
+            let kept = lab.app.bookmarks();
+            ensure(kept.len() == 1, &format!("bookmarks: {kept:?}"))?;
             lab.start_on(&base.join("new"), server, made)?;
             lab.click(&format!("$('a-which-login').click(); $('a-user').value='{user}'; $('a-pass').value='{password}'; $('a-login-go').click()"))?;
             lab.within(LONG, "the profiles", |app, _| (app.names().len() == before.len() && app.account.idle()).then_some(()))?;
             lab.shows("A.gate", "")?;
+            ensure(lab.app.bookmarks() == kept, &format!("bookmarks: {:?}", lab.app.bookmarks()))?;
             for was in &before {
                 let now = old(&lab.app.root, &was.name);
                 ensure(now.proxy == was.proxy && now.flags == was.flags && now.zoom == was.zoom, &format!("{}: {now:?}, was {was:?}", was.name))?;

@@ -169,6 +169,54 @@ pub fn join(theirs: &str, ours: &str) -> Option<String> {
     Some(format!("{{{}}}", out.join(",")))
 }
 
+/// A bookmark or a visited page: (address, title).
+pub type Page = (String, String);
+
+pub fn is_page(url: &str) -> bool {
+    url.starts_with("http://") || url.starts_with("https://")
+}
+
+fn page(row: &Json) -> Option<Page> {
+    let [url, title] = row.arr()? else { return None };
+    Some((url.str().filter(|u| is_page(u))?.to_string(), title.str()?.to_string()))
+}
+
+/// The bookmarks of the shared record, each address once.
+pub fn bookmarks(text: &str) -> Vec<Page> {
+    let all = json::parse(text);
+    let rows = all.as_ref().and_then(|j| j.get("bookmarks")?.arr()).unwrap_or_default();
+    let mut seen = BTreeSet::new();
+    rows.iter().filter_map(page).filter(|p| seen.insert(p.0.clone())).collect()
+}
+
+/// The shared record `base` with `pages` as its bookmarks. Everything else stays as it came, also rows
+/// of the list that this wisp shows as no page. None when `base` cannot be read.
+pub fn with_bookmarks(base: Option<&str>, pages: &[Page]) -> Option<String> {
+    let mut out: Vec<(String, String)> = match base {
+        Some(text) if json::members(text).is_some() && bookmarks(text) == pages => return Some(text.to_string()),
+        Some(text) => json::members(text)?.into_iter().map(|(k, v)| (k, v.to_string())).collect(),
+        None => vec![("wisp".to_string(), js_string("1"))],
+    };
+    let old = base.and_then(json::parse);
+    let others = old.as_ref().and_then(|j| j.get("bookmarks")?.arr()).unwrap_or_default().iter().filter(|row| page(row).is_none()).map(json::write);
+    let rows: Vec<String> = pages.iter().map(|(url, title)| format!("[{},{}]", js_string(url), js_string(title))).chain(others).collect();
+    let rows = format!("[{}]", rows.join(","));
+    match out.iter().position(|(k, _)| k == "bookmarks") {
+        Some(at) => out[at].1 = rows,
+        None => out.push(("bookmarks".to_string(), rows)),
+    }
+    let out: Vec<String> = out.iter().map(|(k, v)| format!("{}:{v}", js_string(k))).collect();
+    Some(format!("{{{}}}", out.join(",")))
+}
+
+/// The account's bookmarks `theirs`, with what was added to or removed from `mine` since `base`.
+pub fn three_way(base: &[Page], mine: &[Page], theirs: &[Page]) -> Vec<Page> {
+    let has = |all: &[Page], url: &str| all.iter().any(|p| p.0 == url);
+    let mut out: Vec<Page> = theirs.iter().filter(|p| !has(base, &p.0) || has(mine, &p.0)).cloned().collect();
+    out.extend(mine.iter().filter(|p| !has(base, &p.0) && !has(theirs, &p.0)).cloned());
+    out
+}
+
 /// Whether `base` has the proxy of `set`, whose password cannot be read here: then the account keeps
 /// that one.
 pub fn keeps_proxy(base: Option<&str>, set: &Proxy) -> bool {
@@ -332,6 +380,33 @@ mod tests {
         logins.cookies[0].value.push('x');
         assert_ne!(mark(&first), mark(&merge(Some(&first), &local(), Some(&logins)).unwrap()));
         assert_ne!(mark(&first), mark(&merge(Some(&first), &Local { pinned: true, ..local() }, None).unwrap()));
+    }
+
+    fn pages(urls: &[&str]) -> Vec<Page> {
+        urls.iter().map(|u| (format!("https://{u}.example/"), u.to_string())).collect()
+    }
+
+    #[test]
+    fn new_bookmarks_change_that_list_and_nothing_else() {
+        let base = r#"{"wisp":"1","bookmarks":[["https://a.example/","a"],["ftp://kept","x"]],"home":"https://h.example","new":12345678901234567890}"#;
+        assert_eq!(bookmarks(base), pages(&["a"]));
+        assert_eq!(with_bookmarks(Some(base), &pages(&["a"])).unwrap(), base, "unchanged: to the letter");
+        let text = with_bookmarks(Some(base), &pages(&["b", "a"])).unwrap();
+        assert!(text.contains(r#""bookmarks":[["https://b.example/","b"],["https://a.example/","a"],["ftp://kept","x"]]"#), "{text}");
+        assert!(text.contains(r#""home":"https://h.example","new":12345678901234567890"#), "{text}");
+        assert!(sound(&text, true));
+        let new = with_bookmarks(None, &pages(&["a"])).unwrap();
+        assert!(sound(&new, true) && bookmarks(&new) == pages(&["a"]));
+        assert!(with_bookmarks(Some("["), &[]).is_none());
+    }
+
+    #[test]
+    fn what_was_added_and_removed_here_goes_on_top_of_the_accounts() {
+        let base = pages(&["a", "b", "c"]);
+        let mine = pages(&["new", "a", "c"]); // b removed, one added
+        let theirs = pages(&["a", "b", "d"]); // c removed there, one added
+        assert_eq!(three_way(&base, &mine, &theirs), pages(&["a", "d", "new"]));
+        assert_eq!(three_way(&base, &base, &theirs), theirs);
     }
 
     #[test]

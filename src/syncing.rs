@@ -1125,7 +1125,7 @@ impl App {
                     app.account.problem.clear();
                     app.account.note = "The account and everything it kept are deleted from the server. The profiles are still on this device.".to_string();
                     let files = &app.account.files;
-                    if files.held(None).is_some() {
+                    if files.has_common() {
                         files.note(None, "s")?; // the server has the bookmarks no more
                     }
                     app.account_out();
@@ -1181,7 +1181,7 @@ impl App {
             ("syncing", (a.running.is_some_and(|g| g != Goal::Look) || a.next.is_some_and(|g| g != Goal::Look)).to_string()),
             ("step", format!("[{},{},{}]", js_string(a.step.0), a.step.1, a.step.2)),
             ("count", if gate == "start" { a.files.names().len() } else { 0 }.to_string()),
-            ("shared", js_string(if gate == "start" && a.files.held(None).is_some() { SHARED } else { "" })),
+            ("shared", js_string(if gate == "start" && a.files.has_common() { SHARED } else { "" })),
             ("busy", js_string(a.busy)),
             ("error", js_string(&a.error)),
             ("problem", js_string(&a.problem)),

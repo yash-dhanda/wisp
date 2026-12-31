@@ -63,6 +63,7 @@ mod winproxy;
 mod dns;
 mod network;
 mod json;
+mod library;
 mod update;
 mod userscripts;
 mod scripthub;
@@ -228,6 +229,8 @@ enum Msg {
     Arrived(String, String),
     /// A profile finished loading a page.
     Loaded(String),
+    /// A profile's page got another title: (profile, title).
+    Titled(String, String),
     /// A profile's web process ended on its own: (profile, engine's reason).
     Died(String, String),
     /// A proxy test finished in the background: (the sidebar's id for it, milliseconds or why not).
@@ -407,6 +410,8 @@ struct Profile {
     next: Option<String>,
     /// Page zoom, 1.0 = 100%. Kept in the profile's `zoom` file so it survives sleep.
     zoom: f64,
+    /// The last title heard of, with the address it was for.
+    title: (String, String),
 }
 
 /// Data stores of deleted profiles still to remove (macOS): id -> (tries this run, last try).
@@ -692,8 +697,14 @@ impl App {
             let _ = self.ui.evaluate_script("focusFind(true)");
             return Ok(false);
         }
+        if word == "bookmarks" {
+            let _ = self.ui.focus();
+            let _ = self.ui.evaluate_script("marksOpen()");
+            return Ok(false);
+        }
         let Some(active) = self.active.clone() else { return Ok(false) };
         match word {
+            "bookmark" => self.on_ui("star").map(|()| true),
             "reload" | "back" | "fwd" => self.on_ui(word).map(|()| false),
             _ => self.page_said(&active, word),
         }
@@ -883,6 +894,10 @@ impl App {
                     let _ = keys.send_event(Msg::Page(asker.clone(), word.clone()));
                 }
             })
+            .with_document_title_changed_handler({
+                let (proxy, owner) = (self.proxy.clone(), name.to_string());
+                move |title| drop(proxy.send_event(Msg::Titled(owner.clone(), title)))
+            })
             .with_on_page_load_handler({
                 let first = std::cell::Cell::new(cfg!(windows));
                 move |event, url| {
@@ -1013,7 +1028,7 @@ impl App {
             self.sharing.session.remove(name);
         }
         let first = cfg!(windows).then(|| url.to_string());
-        self.live.insert(name.to_string(), Profile { view, _ctx: ctx, used: 0, loading: Some(Instant::now()), first, next: None, zoom });
+        self.live.insert(name.to_string(), Profile { view, _ctx: ctx, used: 0, loading: Some(Instant::now()), first, next: None, zoom, title: Default::default() });
         self.touch(name, "la");
         self.estimate(true);
         Ok(())
@@ -1846,7 +1861,7 @@ impl App {
             "drag" => self.host.window.drag_window()?,
             _ => {
                 // "ready" and anything unknown: just re-render; the hub knows its own commands.
-                if !self.share_cmd(cmd, arg) {
+                if !self.library_cmd(cmd, arg)? && !self.share_cmd(cmd, arg) {
                     self.hub_cmd(cmd, arg)?;
                 }
             }
@@ -1871,7 +1886,7 @@ impl App {
         // Profiles with a proxy and where it points, for the row's "proxy" mark and its tooltip.
         let proxied: Vec<String> = self.net.iter().map(|(name, net)| format!("{name:?}:{:?}", self.net_label(name, net))).collect();
         let extra = format!(
-            "{{pinned:{pinned:?},lite:{lite:?},loading:{loading:?},ads:{{{}}},sites:{{{}}},account:{},prev:{:?},wispMB:{},freeMB:{},floorMB:{},pressure:{},proxied:{{{}}},{}}}",
+            "{{pinned:{pinned:?},lite:{lite:?},loading:{loading:?},ads:{{{}}},sites:{{{}}},account:{},prev:{:?},wispMB:{},freeMB:{},floorMB:{},pressure:{},proxied:{{{}}},star:{:?},{}}}",
             self.ads(),
             sites.join(","),
             self.account_state(),
@@ -1881,6 +1896,7 @@ impl App {
             self.floor_mb,
             self.pressure,
             proxied.join(","),
+            self.star(),
             self.hub_extra()
         );
         let note = self.net_note();
@@ -1924,6 +1940,10 @@ impl App {
                 failed => failed,
             },
             Msg::Loaded(name) => self.loaded(&name),
+            Msg::Titled(name, title) => {
+                self.titled(&name, title);
+                Ok(())
+            }
             Msg::Died(name, reason) => {
                 let reason = why_ended(reason); // before its webview goes
                 self.close(&name); // back to asleep; its address is kept, a click wakes it
@@ -2407,7 +2427,7 @@ fn main() -> Res {
             return Ok(());
         }
         #[cfg(any(windows, target_os = "macos"))]
-        ["--apptest"] | ["--apptest", "second-lock" | "proxy-change" | "share-route" | "accounts" | "upgrade" | "iphone" | "stress"] => {
+        ["--apptest"] | ["--apptest", "second-lock" | "proxy-change" | "share-route" | "accounts" | "upgrade" | "library" | "iphone" | "stress"] => {
             if let Err(failed) = apptest::run(args.get(1).map_or("", String::as_str)) {
                 println!("FAIL {failed}");
                 std::process::exit(1);
