@@ -73,6 +73,8 @@ fn checks(app: &mut App, site: &Site, root: &Path) -> Result<(), String> {
     // failure there must not hide them.
     #[cfg(target_os = "macos")]
     proxy::checks(app, site)?;
+    #[cfg(target_os = "macos")]
+    check("a profile with a proxy sends no UDP past it", || udp_past_the_proxy(app))?;
 
     check("three profiles load", || {
         // Only the cap decides who sleeps here, not the free-RAM floor of whatever machine runs this.
@@ -264,6 +266,54 @@ fn checks(app: &mut App, site: &Site, root: &Path) -> Result<(), String> {
         settle(600);
         same("profiles", app.names(), ["b"])
     })
+}
+
+/// WebRTC and WebTransport send UDP from this Mac's own address, around any proxy. A profile without
+/// one is heard after: a count of nothing means nothing otherwise. No page comes from the network.
+#[cfg(target_os = "macos")]
+fn udp_past_the_proxy(app: &mut App) -> Result<(), String> {
+    use std::{net::UdpSocket, sync::atomic::AtomicUsize};
+    // Sends nothing: it only asks which address this Mac would send from.
+    let probe = UdpSocket::bind("0.0.0.0:0").map_err(|e| e.to_string())?;
+    if probe.connect("192.0.2.1:9").is_err() {
+        println!("--  not checked: this Mac has no network address");
+        return Ok(());
+    }
+    let socket = UdpSocket::bind((probe.local_addr().map_err(|e| e.to_string())?.ip(), 0)).map_err(|e| e.to_string())?;
+    let at = socket.local_addr().map_err(|e| e.to_string())?;
+    let heard = Arc::new(AtomicUsize::new(0));
+    let count = heard.clone();
+    thread::spawn(move || {
+        while socket.recv_from(&mut [0u8; 2048]).is_ok() {
+            count.fetch_add(1, Ordering::Relaxed);
+        }
+    });
+    let send = format!(
+        "(()=>{{const at='{at}';const had=typeof RTCPeerConnection+' '+typeof WebTransport;\
+         try{{const a=new RTCPeerConnection({{iceServers:[{{urls:'stun:'+at}}]}});a.createDataChannel('x');a.createOffer().then(o=>a.setLocalDescription(o))}}catch(e){{}}\
+         try{{new WebTransport('https://'+at+'/').ready.catch(()=>{{}})}}catch(e){{}}return had}})()"
+    );
+    // `name`'s page, awake, is made a secure one (WebTransport wants that) and tries both.
+    let try_in = |app: &mut App, name: &str, proxy: &str| -> Result<String, String> {
+        ui(app, &format!("newprofile:{name}\t{proxy}"))?;
+        let view = &app.live.get(name).ok_or("the profile did not wake")?.view;
+        settle(300);
+        ensure(turn(|| crate::mac::storage::blank(view, "https://wisp-udp-test.invalid/")), || "no page".into())?;
+        settle(1000);
+        ask(view, &send)
+    };
+    // The proxied one first: nothing else has sent anything yet, so every packet is its own. Nobody
+    // answers at this proxy, and nothing has to come from it.
+    let had = try_in(app, "udp-proxied", "http\t127.0.0.1\t1\t\t")?;
+    settle(5000);
+    let sent = heard.load(Ordering::Relaxed);
+    ui(app, "del:udp-proxied")?;
+    ensure(sent == 0, || format!("{sent} UDP packets went around the proxy ({had})"))?;
+    same("what the proxied page has", had.as_str(), "\"undefined undefined\"")?;
+    let had = try_in(app, "udp-bare", "none\t\t\t\t")?;
+    settle(3000);
+    ensure(heard.load(Ordering::Relaxed) > 0, || format!("a profile without a proxy was not heard ({had})"))?;
+    ui(app, "del:udp-bare")
 }
 
 /// Evaluate `js` in `view` and return its JSON result, running the main loop until it arrives.
