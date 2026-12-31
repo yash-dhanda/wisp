@@ -150,4 +150,17 @@ final class SharingTests: XCTestCase {
         XCTAssertNil(sharing.incoming)
         XCTAssertFalse(sharing.offer("https://example.com/", from: nil))
     }
+
+    func testALinkThatArrivesWhileLinksAreBeingMadeDoesNotStopThem() async throws {
+        try await profile("a")
+        server.refuseNext(3)
+        sharing.start(["a"])
+        let run = sharing.make(ShareChoice())
+        try await wait("the wait for the server") { sharing.out?.busy?.hasPrefix("Waiting") == true }
+        XCTAssertTrue(sharing.offer(shareLink(id: "abcdefghijklmnopqrstuv", key: newShareKey()), from: nil))
+        sharing.dismiss()
+        await run?.value
+        XCTAssertNil(sharing.out?.busy, "the share screen must not be left busy for ever")
+        XCTAssertNotNil(sharing.out?.links.first?.link)
+    }
 }
