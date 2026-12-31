@@ -192,6 +192,18 @@ impl Syncing {
         all
     }
 
+    /// What logging out now would lose, by name.
+    fn left_behind(&self) -> Vec<String> {
+        let mut names = self.files.unsaved();
+        names.extend(self.troubles.iter().map(|t| t.name.clone()).filter(|n| !n.is_empty()));
+        names.sort();
+        names.dedup();
+        if !self.files.removed().is_empty() {
+            names.push("Deleted profiles".to_string());
+        }
+        names
+    }
+
     /// The secrets, if they can be read by now.
     fn read_secrets(&mut self) {
         match self.vault.load() {
@@ -842,10 +854,7 @@ impl App {
     /// Everything was tried to be sent. Log out, or say what would be lost.
     fn account_leave_or_ask(&mut self) {
         let a = &mut self.account;
-        let mut names = a.files.unsaved();
-        names.extend(a.troubles.iter().map(|t| t.name.clone()).filter(|n| !n.is_empty()));
-        names.sort();
-        names.dedup();
+        let names = a.left_behind();
         if names.is_empty() {
             return self.account_leave(false);
         }
@@ -1232,6 +1241,16 @@ mod tests {
         assert!(s.key_needed().is_ok(), "the server has them");
         s.files.took(account::COMMON, &held(0)).unwrap();
         assert!(s.key_needed().unwrap_err().to_string().contains(crate::sync::SHARED));
+    }
+
+    #[test]
+    fn logging_out_does_not_silently_forget_a_deletion_the_account_has_not_heard_of() {
+        let (_dir, s) = device();
+        waiting(&s, "one", &[1; 32]);
+        assert!(s.left_behind().is_empty(), "the account has all of it");
+        s.files.deleting("one").unwrap();
+        s.files.discard(Some("one")).unwrap();
+        assert_eq!(s.left_behind(), ["Deleted profiles"], "it would come back at the next login");
     }
 
     #[test]
