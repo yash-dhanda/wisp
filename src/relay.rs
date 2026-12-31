@@ -512,9 +512,11 @@ mod tests {
         };
         let (idle, mut others) = (tunnel(&mine), tunnel(&other));
         assert_eq!(relay.admit("a", &first), mine);
-        idle.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
+        // Looked at without waiting: after a read that timed out, Windows says a socket is not to be used again.
+        thread::sleep(Duration::from_millis(200));
+        idle.set_nonblocking(true).unwrap();
         assert!(!ended(idle.try_clone().unwrap()), "opened again with the same proxy, nothing ends");
-        idle.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        idle.set_nonblocking(false).unwrap();
         assert_eq!(relay.admit("a", &second), mine);
         assert!(ended(idle), "the tunnel through the old proxy is over");
         others.write_all(b"GET /b HTTP/1.1\r\n\r\n").unwrap();
