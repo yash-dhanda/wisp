@@ -667,6 +667,12 @@ final class AccountKeeper: ObservableObject {
     /// Returns why the bookmarks cannot be sent, when the profiles can still go.
     private func sendCommon(_ me: AccountAPI.Me, _ data: Data, _ remote: RemoteRecord?) async throws -> Unsynced? {
         var here = profiles.version(nil), listed = remote
+        // The server has lost the record or gone back on it. Sent as version 1, it would forget what this phone has seen,
+        // and any older copy would count as newer.
+        if (remote?.version ?? 0) < here {
+            try save { $0.marks = true } // so logging out asks first
+            return Unsynced(name: "Bookmarks", why: "The account no longer has the copy this iPhone last saw, so nothing was changed.")
+        }
         let pages = profiles.bookmarks()
         guard note.marks || (remote == nil && !(pages.isEmpty && here == 0)), var version = versionToSend(here: here, remote) else { return nil }
         do {

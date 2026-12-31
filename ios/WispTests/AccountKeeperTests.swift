@@ -91,6 +91,35 @@ final class AccountKeeperTests: XCTestCase {
         XCTAssertEqual(p.hub.profiles.bookmarks(), [a])
     }
 
+    /// A server that leaves the bookmarks out of its list must not get them again as version 1: every older copy it kept
+    /// would then count as newer than what this phone has.
+    func testAnOlderCopyOfTheBookmarksIsNotTakenAfterTheServerLeftThemOut() async throws {
+        let p = phone()
+        let a = Page(url: "https://a.example/", title: "A"), old = Page(url: "https://old.example/", title: "Old")
+        let new = Page(url: "https://new.example/", title: "New")
+        try p.make("work")
+        await p.signUp("yash-1")
+        func backUp(_ pages: [Page]) async {
+            p.hub.setBookmarks(pages)
+            p.keeper.touchBookmarks()
+            await p.keeper.sync(.full)
+        }
+        await backUp([a])
+        await backUp([a, old])
+        let kept = try XCTUnwrap(server.account("yash-1")?.records[RecordFile.common])
+        await backUp([a, new])
+        server.change("yash-1") { $0!.records[RecordFile.common] = nil }
+        let all = await p.keeper.sync(.full)
+        XCTAssertFalse(all)
+        XCTAssertNil(server.account("yash-1")?.records[RecordFile.common], "not sent as a new one")
+        XCTAssertEqual(p.keeper.unsynced.map(\.name), ["Bookmarks"])
+        XCTAssertTrue(p.keeper.unbacked.contains("bookmarks"))
+        server.change("yash-1") { $0!.records[RecordFile.common] = kept }
+        await p.keeper.sync(.full)
+        XCTAssertEqual(p.hub.profiles.bookmarks(), [a, new])
+        XCTAssertEqual(p.keeper.unsynced.map(\.name), ["Bookmarks"], "and it says why")
+    }
+
     func testAProxyWhosePasswordCannotBeReadIsNotCalledSaved() async throws {
         let p = phone()
         try p.make("work", url: "https://one.example/")
