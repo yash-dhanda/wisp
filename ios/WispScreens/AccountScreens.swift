@@ -184,7 +184,9 @@ final class AccountScreens: XCTestCase {
         server.change("yash-1") { $0!.sessions = ["other": .init(state: "active", device: "Yash’s old iPhone", at: 0)] }
         app.buttons["Log In"].firstMatch.tap()
         XCTAssertTrue(app.navigationBars["Log In"].waitForExistence(timeout: 5))
-        XCTAssertTrue(text("Press Back Up on your other device first").waitForExistence(timeout: 5), "login: what to do before")
+        let before = text("Press Back Up on your other device first")
+        for _ in 0..<6 where !before.exists { app.swipeUp() } // at large text it is under the fold
+        XCTAssertTrue(before.waitForExistence(timeout: 5), "login: what to do before")
         picture("\(look)-09-login")
         app.fill(app.textFields["user"], "yash-1")
         app.fill(app.secureTextFields["password"], "correct horse\n")

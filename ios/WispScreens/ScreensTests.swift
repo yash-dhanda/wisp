@@ -172,7 +172,7 @@ final class ScreensTests: XCTestCase {
         menu.tap()
         check(button(containing: "Data Used: "), "menu: the amount")
         app.buttons["Settings…"].tap()
-        for _ in 0..<4 where !(count.exists && count.isHittable) { app.swipeUp() }
+        for _ in 0..<6 where !(count.exists && count.isHittable && count.frame.maxY < app.windows.firstMatch.frame.maxY) { app.swipeUp() }
         check(count, "settings: Count data")
         picture("7e-settings")
         count.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap() // off again for the next run
