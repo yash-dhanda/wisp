@@ -879,6 +879,9 @@ impl Lab {
             lab.shows("[A.gate, A.view, $('a-title').textContent].join()", "start,make,Welcome to wisp")?;
             lab.click(&format!("$('a-which-login').click(); $('a-user').value=' {}'; $('a-pass').value='wrong password'; $('a-login-go').click()", user.to_uppercase()))?;
             lab.holds("$('a-err').textContent !== '' && !A.s.busy && $('a-pass').value === ''")?;
+            // Told once: the sidebar is told the account again and again, and that does not bring it back.
+            lab.click("$('a-which-make').click(); acct(A.s)")?;
+            lab.shows("[A.view, $('a-err').hidden].join()", "make,true")?;
             lab.click(&format!("$('a-pass').value='{password}'; $('a-login-go').click()"))?;
             lab.shows("[A.gate, S.all.join('+')].join()", ",far+work")?;
             lab.synced()?;
@@ -1120,6 +1123,23 @@ impl Lab {
             lab.synced()?;
             ensure(lab.app.names() == names, "a profile is gone")?;
             lab.holds("!A.s.out && A.s.problem === ''")
+        })?;
+        self.check("logging out of an account that was deleted elsewhere asks, also when all of it had been backed up", |lab| {
+            lab.act(App::close_all)?;
+            lab.click("$('o-acct').click(); $('a-sync').click()")?;
+            lab.until("all to be sent", |app, _| (app.account.idle() && app.account.files.unsaved().is_empty()).then_some(()))?;
+            lab.click("acctClose()")?;
+            let wire = crate::account::Net(api.to_string());
+            let root = crate::account::Root::new(&user, &password);
+            let there = crate::account::login(&wire, &user, &root, "Elsewhere").map_err(|e| e.text())?;
+            crate::account::Session { wire: &wire, user: &user, token: &there.session }.erase(&root).map_err(|e| e.text())?;
+            let names = lab.app.names();
+            lab.click("$('o-acct').click(); $('a-to-logout').click(); $('a-logout-go').click()")?;
+            lab.holds("A.gate === 'leave' && !$('a-leave-ask').hidden && $('a-leave-names').textContent.includes('office-2') && $('a-leave-ask').textContent.includes('may be gone for good')")?;
+            ensure(lab.app.names() == names, "logging out removed a profile without asking")?;
+            lab.click("$('a-stay-go').click()")?;
+            lab.holds("A.gate === '' && A.s.out")?;
+            ensure(lab.app.names() == names, "a profile is gone")
         })?;
         self.check("nothing about the account went through a profile's proxy", |lab| {
             let at = api.trim_start_matches("http://").split('/').next().unwrap_or_default();

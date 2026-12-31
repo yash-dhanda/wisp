@@ -758,10 +758,10 @@
     <div class="stack" id="a-leave-view" hidden>
       <div class="busy-line" id="a-leave-busy" role="status"><i class="spin" aria-hidden="true"></i><p id="a-leave-text"></p></div>
       <div class="stack" id="a-leave-ask" hidden>
-        <p>These have changes that are not saved:</p>
+        <p id="a-leave-head"></p>
         <ul class="names" id="a-leave-names"></ul>
         <p class="note" id="a-leave-why"></p>
-        <p class="danger-note">If you log out anyway, what is not saved is gone for good.</p>
+        <p class="danger-note" id="a-leave-risk"></p>
         <div class="btns" style="flex-wrap:wrap">
           <button type="button" class="btn" id="a-stay-go">Cancel</button>
           <button type="button" class="btn danger" id="a-leave-go">Log out anyway</button>
@@ -1931,7 +1931,7 @@
   // ---- the account ----
   // `A.s` is what Rust said last. With a `gate` the panel covers wisp and cannot be closed; else it is
   // a dialog the user opened.
-  const A = { s: null, open: false, gate: '', view: '', from: null, busy: false };
+  const A = { s: null, open: false, gate: '', view: '', from: null, busy: false, told: '' };
   const A_VIEWS = ['make', 'login', 'forgot', 'code', 'wait', 'account', 'password', 'logout', 'leave', 'erase'];
   const A_TITLES = { make: 'Make an account', login: 'Log in', forgot: 'Forgotten password', code: 'Your recovery code', wait: 'Logging in', account: 'Account', password: 'Change password', logout: 'Log out of wisp?', leave: 'Logging out', erase: 'Delete the account?' };
   const A_PASS = ['a-new-pass', 'a-new-pass2', 'a-pass', 'a-f-code', 'a-f-pass', 'a-f-pass2', 'a-p-old', 'a-p-new', 'a-p-new2', 'a-e-pass'];
@@ -2010,6 +2010,9 @@
           $('a-leave-names').replaceChildren(...s.leave.names.map(n => el('li', { textContent: n })));
           $('a-title').focus();
         }
+        // A server that does not know this device cannot say that it still has anything.
+        $('a-leave-head').textContent = s.out ? 'The server does not know this device any more, so your account may not have these:' : 'These have changes that are not saved:';
+        $('a-leave-risk').textContent = 'If you log out anyway, ' + (s.out ? 'they may be gone for good.' : 'what is not saved is gone for good.');
         $('a-leave-why').hidden = !s.leave.why; $('a-leave-why').textContent = s.leave.why;
       } else $('a-leave-names').dataset.now = '';
     }
@@ -2063,7 +2066,9 @@
     $('a-busy').hidden = !s.busy; $('a-busy-text').textContent = s.busy;
     for (const id of A_GO) $(id).disabled = !!s.busy;
     if (A.busy && !s.busy && s.error) { acctErr(s.error); const f = { make: 'a-new-pass', login: 'a-pass', forgot: 'a-f-code', password: 'a-p-old', erase: 'a-e-pass' }[A.view]; if (f) $(f).focus(); }
-    else if (s.error && !s.busy) acctErr(s.error);
+    // Once: told again later, it would come back over another view or a newer message.
+    else if (s.error && !s.busy && s.error !== A.told) acctErr(s.error);
+    if (!s.busy) A.told = s.error;
     A.busy = !!s.busy;
     acctNote();
   }
@@ -2093,7 +2098,7 @@
   function acctSend(cmd, values, why) {
     if (A.s.busy) return false;
     acctErr(why);
-    if (!why) { post(cmd + ':' + JSON.stringify(values)); acctForget(); }
+    if (!why) { A.told = ''; post(cmd + ':' + JSON.stringify(values)); acctForget(); } // the same error again is news
     return false;
   }
   const twice = (a, b) => $(a).value.length < 10 ? 'Use 10 characters or more for the password.' : $(a).value !== $(b).value ? 'The two passwords are not the same.' : '';
