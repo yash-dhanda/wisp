@@ -772,14 +772,18 @@ impl<D: Desk> Sync<'_, D> {
                 Pull::Nothing => {}
                 Pull::Fetch => fetch.push(*r),
                 // Deleted elsewhere. What was never backed up goes up again instead, as a profile of its own.
-                Pull::Remove => match mine(id).and_then(|i| i.name.clone()) {
-                    Some(name) => {
-                        if !self.set_apart(mine(id), None)? {
-                            self.desk.remove(name)?;
-                        }
+                Pull::Remove if *id == COMMON => self.desk.files(|f| f.discard(None))?,
+                Pull::Remove => {
+                    // As it is now: the ones before it took time, and the user goes on.
+                    let there = id.to_string();
+                    let now = self.desk.files(move |f| Ok(f.find(&there).map(|name| f.item(Some(name)))))?;
+                    if let Some(item) = now
+                        && !self.set_apart(Some(&item), None)?
+                        && let Some(name) = item.name
+                    {
+                        self.desk.remove(name)?;
                     }
-                    None => self.desk.files(|f| f.discard(None))?,
-                },
+                }
                 Pull::Older => trouble(mine(id), "The server has an older copy than this device, so nothing was taken from it."),
             }
         }
@@ -926,7 +930,8 @@ impl<D: Desk> Sync<'_, D> {
             Some(_) => self.desk.files(move |f| Ok(f.find(&there).map(|name| f.item(Some(name)))))?,
             None => None,
         };
-        let mine = now.as_ref().or(mine);
+        // None also when it was deleted meanwhile.
+        let mine = now.as_ref();
         let held = Held { version: r.version, mark, waits: mine.is_some_and(|i| i.waits), used: mine.is_some_and(|i| i.used), sealed };
         if id == COMMON {
             self.desk.files(move |f| f.took(&id, &held))?;
@@ -2453,6 +2458,55 @@ mod tests {
         // Nothing since what was sent: that did arrive, and what was done with it elsewhere counts.
         assert_eq!(unheard_then_elsewhere(None, deletes), pairs(&[]));
         assert_eq!(unheard_then_elsewhere(None, signs_in), pairs(&[("work", "b1")]));
+    }
+
+    #[test]
+    fn a_sign_in_made_while_others_deleted_elsewhere_are_dealt_with_stays() {
+        let (wire, data) = (Fake::default(), account::random());
+        let mut a = Device::new("a", data).with(&wire, "active");
+        // "aaa" is looked at first.
+        for (name, id) in [("aaa", "a"), ("zzz", "b")] {
+            a.sign_in(name, name);
+            fs::write(a.files.root.join(name).join(ID), id.repeat(32)).unwrap();
+        }
+        synced(a.sync(&wire, Goal::Quiet));
+        let mut b = Device::new("b", data).with(&wire, "active");
+        synced(b.sync(&wire, Goal::Full));
+        for name in ["aaa", "zzz"] {
+            b.files.deleting(name).unwrap();
+            b.remove(name.into()).unwrap();
+        }
+        synced(b.sync(&wire, Goal::Full));
+        a.sign_in("aaa", "again");
+        a.meanwhile = Some(("aaa".into(), Box::new(|a: &Device| a.sign_in("zzz", "just now"))));
+        synced(a.sync(&wire, Goal::Full));
+        assert_eq!(a.all(), pairs(&[("aaa", "again"), ("zzz", "just now")]));
+    }
+
+    #[test]
+    fn one_deleted_while_its_newer_copy_is_on_the_way_does_not_stop_the_sync() {
+        let (wire, data) = (Fake::default(), account::random());
+        let mut a = Device::new("a", data).with(&wire, "active");
+        a.sign_in("work", "w1");
+        synced(a.sync(&wire, Goal::Quiet));
+        wire.set(&a.token, "replaced");
+        let mut b = Device::new("b", data).with(&wire, "active");
+        synced(b.sync(&wire, Goal::Full));
+        signs_in(&mut b, &wire);
+        wire.set(&b.token, "replaced");
+        wire.set(&a.token, "active");
+        a.sign_in("work", "w2");
+        let files = a.files.clone();
+        wire.lie(move |method, path| {
+            if method == "GET" && path.starts_with("/records/") && files.root.join("work").exists() {
+                files.deleting("work").unwrap();
+                files.discard(Some("work")).unwrap();
+            }
+            None
+        });
+        synced(a.sync(&wire, Goal::Full));
+        // Changed elsewhere since the version that was deleted: that one is here again.
+        assert_eq!(a.all(), pairs(&[("work", "b1")]));
     }
 
     #[test]
