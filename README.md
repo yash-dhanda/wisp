@@ -267,6 +267,14 @@ For DNS and data, pages and downloads pass through a small helper inside wisp on
 use. A proxied profile still reaches nothing but its proxy, except for the certificate-issuer fetch described under
 **Proxy per profile** below. Such pages do not use HTTP/3.
 
+**Console.** "Console" under Page Settings in the menu puts the page's console under the page: its logs, warnings and
+errors from then on, and a line to run code in it. The page stays in view and cannot use the console to reach wisp.
+
+**Script button.** Next to the address. Tapped, it enables the page's first disabled button and presses its first button
+every 2 seconds, in that profile while it stays on that website; tap again to stop. Settings keeps a list of websites
+where it always runs, the same for every profile, and a switch to have no button at all. The log in and account screens
+ask too.
+
 **Page settings.** Text size scales the whole page in five steps. Identity selects the browser appearance and can turn off
 WebRTC. Settings > Userscripts installs and manages scripts with per-profile switches. These settings stay on the phone.
 
