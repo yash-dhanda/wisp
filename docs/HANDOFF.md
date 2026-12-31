@@ -218,6 +218,13 @@ server, so a website cannot choose the certificate.
 in" against `dev.sh`, which has no rate limits, as expected. A test site asked for by the Mac's name now also answers at
 its network address.
 
+**Mac app, full run (2026-12-31 evening, `next` at e34b9d6, Mac only):** 280 desktop tests (3 ignored), `--selftest` 42 plain
+and 42 from the built app bundle, `--apptest` 42, `accounts` 19, `second-lock` 5, `proxy-change`, `share-route`, the account,
+hostile-input and share server checks against `dev.sh`, all passing. `--apptest stress` (221 profiles) passed 6 times of 6 at
+about 87 s. The takeover timeout seen earlier that day was on a busy Mac (a login took 38 s there, 8 s when idle); it was not
+reproduced, so that cause is likely, not proven. Not done: trying the app by hand. Released 0.3.2 is what is in
+`/Applications` on this Mac; the 0.4.0 build needs the account server, which is not deployed.
+
 **Known limits:** quitting has 10 seconds for the last backup. Large batches may finish at the next backup.
 See [deploy-accounts.md](deploy-accounts.md) for the Free plan limits. The recovery code and data key stay with the account.
 
