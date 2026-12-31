@@ -63,6 +63,33 @@ final class HubCookieTests: XCTestCase {
         XCTAssertEqual(server.firstCookies["/first"], "sid=early")
     }
 
+    func testCookiesStillWaitingGoWithAProfileThatIsRenamed() async throws {
+        try hub.profiles.create("a")
+        hub.profiles.setLastUrl("a", server.base + "cookies")
+        hub.open("a")
+        try await wait("the page") { hub.state.history.first?.url == server.base + "cookies" }
+        XCTAssertNil(hub.importCookies("a", "kept=1", site: server.base))
+        let copy = hub.profiles.sessionCookieFile("a")
+        try await wait("the copy of the session cookie") { FileManager.default.fileExists(atPath: copy.path) }
+        hub.sleep("a", snapshot: false)
+
+        // As at the next start: the page is made, and waits for its cookies to be put back.
+        hub = Hub(profiles: Profiles(root: root), hostsText: "")
+        hub.open("a")
+        XCTAssertEqual(hub.live["a"]?.filling, true)
+        XCTAssertNil(hub.importCookies("a", "sid=private", site: server.base))
+        server.lastCookies = ""
+        XCTAssertTrue(hub.rename("a", "b"))
+        try await wait("b to get the pasted cookie") { server.lastCookies.contains("sid=private") }
+
+        // Another profile that takes the old name gets none of it.
+        try hub.profiles.create("a")
+        hub.profiles.setLastUrl("a", server.base + "other")
+        hub.open("a")
+        try await wait("the new a") { server.firstCookies["/other"] != nil }
+        XCTAssertEqual(server.firstCookies["/other"], "")
+    }
+
     func testTextWithNoCookiesInItSaysSo() {
         XCTAssertNoThrow(try hub.profiles.create("a"))
         XCTAssertNotNil(hub.importCookies("a", "hello", site: ""))
