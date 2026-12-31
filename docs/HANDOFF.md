@@ -2,6 +2,23 @@
 
 Written 2026-12-30 by the session on the Windows PC `YASH`. Read this whole file, then README.md.
 
+## Mac job, 2026-12-31 (`next`, nothing released)
+
+- **Upgrade from 0.3.2 to accounts** (`--apptest upgrade`): profiles cut down to the files 0.3.2 writes keep their
+  logins and proxies through making an account, with the server failing at each step. Fixed: a lost answer while the
+  account was made, then a restart, never showed the recovery code. Not covered: profiles made by the 0.3.2 binary,
+  the real Keychain (macOS may ask to let the new build read 0.3.2's proxy passwords: choose Always Allow), cookies
+  with no end date.
+- **Bookmarks and history** on the desktop (`src/library.rs`). Bookmarks are the account's list; history stays on the
+  computer.
+- **Older shared record:** refused, also after the server left it out or called it deleted. A device that never saw the
+  record cannot tell. A server that lost data for real stays refused until the device logs out.
+- **Account screens** when the server fails or what was typed is wrong: `--apptest screens`.
+- **The one `--selftest` failure at "nor what a service worker asks"** was the check: the control profile without a
+  proxy asked once or twice more after it was deleted, on a busy Mac, and the proxied round heard it on the same
+  listeners. Under load that happened in 11 of 15 tries; the proxied profile on its own listeners leaked in 0 of 15.
+  Every round now has its own. Released 0.3.2's code passes the same checks (3 runs, and 2 under load).
+
 ## Codex handoff, 2026-12-31
 
 The macOS, iPhone and Worker changes are on `next`. The previous session’s `p6-*` worktrees were read in place.
