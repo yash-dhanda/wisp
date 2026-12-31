@@ -2372,7 +2372,7 @@ fn main() -> Res {
             return Ok(());
         }
         // The wisp that the stress test kills.
-        #[cfg(target_os = "macos")]
+        #[cfg(any(windows, target_os = "macos"))]
         ["--apptest", "stress-kill", root, round] => {
             if let Err(failed) = apptest::stress::child(Path::new(root), round.parse()?) {
                 println!("FAIL {failed}");
