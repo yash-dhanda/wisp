@@ -75,6 +75,10 @@ impl Lab {
             lab.click("pressOpen()")?;
             lab.click("$('p-link').value = 'nonsense here'; $('p-form').requestSubmit()")?;
             lab.holds("!$('p-err').hidden && !$('p-list').children.length")?;
+            lab.click("$('p-link').value = 'http://[::1]:8080/x'; $('p-form').requestSubmit()")?;
+            lab.shows("[...$('p-list').querySelectorAll('b')].map(b => b.textContent).join()", "::1")?;
+            lab.click("$('p-list').querySelector('button').click()")?;
+            lab.holds("!$('p-list').children.length")?;
             lab.click(&format!("$('p-link').value = '{here}/some/page?x'; $('p-form').requestSubmit()"))?;
             lab.shows("[...$('p-list').querySelectorAll('b')].map(b => b.textContent).join()", "127.0.0.1")?;
             lab.click("pressClose()")?;

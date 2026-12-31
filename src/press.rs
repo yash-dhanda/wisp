@@ -30,6 +30,12 @@ const STOP: &str = "clearInterval(globalThis.__wispPress); globalThis.__wispPres
 pub fn host_of(link: &str) -> Option<String> {
     let link = link.trim();
     let whole = if link.contains("://") { link.to_string() } else { format!("https://{link}") };
+    // An IPv6 address has colons of its own; it is kept without its brackets.
+    let at = whole.split_once("://")?.1.split(['/', '?', '#']).next()?.rsplit('@').next()?;
+    let v6 = at.strip_prefix('[').and_then(|rest| rest.split_once(']')).map_or(at, |(v6, _)| v6);
+    if let Ok(v6) = v6.parse::<std::net::Ipv6Addr>() {
+        return whole.starts_with("http").then(|| v6.to_string());
+    }
     let origin = share::origin_of(&whole)?;
     let host = origin.split_once("://")?.1.split(':').next()?.trim_end_matches('.');
     let host = host.strip_prefix("www.").filter(|rest| rest.contains('.')).unwrap_or(host);
@@ -155,7 +161,8 @@ mod tests {
         for (link, host) in [
             ("https://www.Example.com/a?b#c", Some("example.com")), ("example.com", Some("example.com")), (" shop.example.com/x ", Some("shop.example.com")),
             ("http://127.0.0.1:8080/", Some("127.0.0.1")), ("https://www.com/", Some("www.com")), ("https://user:pw@example.com:8443/", Some("example.com")),
-            ("", None), ("about:blank", None), ("https://", None), ("file:///etc/hosts", None), ("two words", None), ("javascript:alert(1)", None), ("a\nb.com", None),
+            ("", None), ("about:blank", None), ("https://", None), ("file:///etc/hosts", None), ("two words", None),
+            ("http://[::1]:8080/a", Some("::1")), ("http://u@[2001:DB8:0::5]/", Some("2001:db8::5")), ("[::1]", Some("::1")), ("::1", Some("::1")), ("http://[::1", None), ("http://[nonsense]/", None), ("javascript:alert(1)", None), ("a\nb.com", None),
         ] {
             assert_eq!(host_of(link).as_deref(), host, "{link:?}");
         }

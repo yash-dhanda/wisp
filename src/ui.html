@@ -1860,7 +1860,7 @@
     const said = $('p-link').value.trim();
     let u = null;
     try { u = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(said) ? said : 'https://' + said); } catch {}
-    const ok = !!u && /^https?:$/.test(u.protocol) && !!u.hostname && (u.hostname.includes('.') || u.hostname === 'localhost');
+    const ok = !!u && /^https?:$/.test(u.protocol) && !!u.hostname && (u.hostname.includes('.') || u.hostname === 'localhost' || u.hostname[0] === '[');
     $('p-err').hidden = ok;
     $('p-err').textContent = ok ? '' : 'That is not the link of a website.';
     if (ok) { $('p-link').value = ''; post('press_add:' + u.hostname); }
