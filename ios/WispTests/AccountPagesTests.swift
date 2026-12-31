@@ -15,7 +15,7 @@ final class CountingSite: @unchecked Sendable {
     var far: String { "http://\(ProcessInfo.processInfo.hostName):\(port)" }
 
     init() throws {
-        server = try LocalServer { [got] w in
+        server = try LocalServer(everyAddress: true) { [got] w in
             let head = try await w.head()
             guard head.hasSuffix("\r\n\r\n") else { return }
             let path = head.split(separator: " ").dropFirst().first.map(String.init) ?? ""

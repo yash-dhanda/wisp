@@ -122,9 +122,10 @@ final class LocalServer: @unchecked Sendable {
     /// The ports of the connections that came, in order.
     var callers: [Int] { lock.withLock { from } }
 
-    init(_ handle: @escaping @Sendable (Wire) async throws -> Void) throws {
+    /// `everyAddress`: for a site asked for by this Mac's name, which can stand for its network address alone.
+    init(everyAddress: Bool = false, _ handle: @escaping @Sendable (Wire) async throws -> Void) throws {
         let p = NWParameters.tcp
-        p.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        if !everyAddress { p.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any) }
         listener = try NWListener(using: p)
         listener.newConnectionHandler = { [weak self] c in
             self?.lock.withLock { self?.from.append(Wire.port(c.endpoint)) }
