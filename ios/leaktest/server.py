@@ -6,7 +6,7 @@ A connection to the target is "through the proxy" when its source port is one th
 Anything else reached the site around the proxy. Names ending in .wisp-test exist only inside these proxies.
 
 The site is reached by this Mac's .local name. Not by its network address: the Simulator shares that address, and iOS
-never sends a connection to its own address through a proxy. Names like wisp-dns-*.local are asked by the page; a
+never sends a connection to its own address through a proxy. Names like wisp-ios-dns-*.local are asked by the page; a
 question for one on the multicast DNS group means something looked it up itself instead of leaving it to the proxy."""
 import base64, json, re, select, socket, socketserver, ssl, sys, threading, time, urllib.parse
 
@@ -32,13 +32,13 @@ def note(key, value):
 
 PAGE = r"""<!doctype html><meta name=viewport content="width=device-width"><title>probe</title><body>probe
 <link rel=preconnect href="http://@LOCAL@.local:@PORT@"><link rel=preconnect href="http://pre.wisp-test:@PORT@">
-<link rel=dns-prefetch href="//wisp-dns-prefetch-@RUN@.local"><link rel=preconnect href="http://wisp-dns-preconnect-@RUN@.local">
+<link rel=dns-prefetch href="//wisp-ios-dns-prefetch-@RUN@.local"><link rel=preconnect href="http://wisp-ios-dns-preconnect-@RUN@.local">
 <link rel=dns-prefetch href="//prefetch-@RUN@.wisp-test"><link rel=prefetch href="/prefetch"><link rel=preload as=fetch href="/preload">
-<a id=ping href="#here" ping="/ping">ping</a><a href="http://wisp-dns-link-@RUN@.local/">link</a>
+<a id=ping href="#here" ping="/ping">ping</a><a href="http://wisp-ios-dns-link-@RUN@.local/">link</a>
 <script>
 const B = location.origin, done = [];
 const img = u => new Image().src = u;
-img(B + '/img'); img('http://name.wisp-test:@PORT@/img-name'); img('http://wisp-dns-img-@RUN@.local:@PORT@/img-dns');
+img(B + '/img'); img('http://name.wisp-test:@PORT@/img-name'); img('http://wisp-ios-dns-img-@RUN@.local:@PORT@/img-dns');
 img('http://@IP@:@PORT@/ownaddr');
 for (const a of ['203.0.113.5', '192.0.2.9', '198.51.100.9', '[2001:db8::5]'])
   img('http://' + a + ':@PORT@/literal');
@@ -336,7 +336,7 @@ def mdns():
             pass
     while True:
         data = s.recvfrom(9000)[0]
-        for name in re.findall(rb"wisp-dns-[a-z]+-[0-9]+", data):
+        for name in re.findall(rb"wisp-ios-dns-[a-z]+-[0-9]+", data):
             note("dns", name.decode())
 
 

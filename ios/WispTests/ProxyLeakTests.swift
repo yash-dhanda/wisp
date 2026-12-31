@@ -413,12 +413,12 @@ final class ProxyLeakHelperTests: ProxyLeakTests {
     func testWithALookupThePhoneIsNeverAsked() async throws {
         for counted in [false, true] {
             hub.setCounting(counted)
-            let lookup = FakeLookup { $0.hasPrefix("wisp-dns-") ? [] : ["127.0.0.1"] }
+            let lookup = FakeLookup { $0.hasPrefix("wisp-ios-dns-") ? [] : ["127.0.0.1"] }
             hub.lookup = lookup
             let seen = try await probe(ProxySpec())
             XCTAssertEqual(Set(seen.dns).sorted(), [], "asked the phone, counting \(counted)")
             XCTAssertTrue(seen.paths.isSuperset(of: ["/probe", "/img", "/img-name", "/fetch", "/ws", "/report"]), "\(seen.paths)")
-            XCTAssertTrue(lookup.asked.contains { $0.hasPrefix("wisp-dns-img") }, "\(lookup.asked)")
+            XCTAssertTrue(lookup.asked.contains { $0.hasPrefix("wisp-ios-dns-img") }, "\(lookup.asked)")
             print("LEAKTEST lookup asked=\(Set(lookup.asked).sorted()) prefetch=\(lookup.asked.contains { $0.contains("prefetch") })")
             hub.delete("p")
             try await wait(2)
