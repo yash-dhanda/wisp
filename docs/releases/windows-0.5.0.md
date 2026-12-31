@@ -16,6 +16,8 @@
 - **Developer console:** F12 or Ctrl+Shift+I, or "Console" in the sidebar, opens it for the page in front.
 - **The script button:** off until you click it, and then only on that site in that profile. Where it runs, it presses the page's first button every 2 seconds, also Buy, Send or Delete. A list in the app's settings runs it on chosen websites in every profile. You can leave the button out when you make your account or log in.
 - **Extensions, for profiles without a proxy:** put each unpacked extension in its own folder inside `%LOCALAPPDATA%\wisp\profiles\.extensions`. A profile gets it the next time it wakes. There is no screen for this, extensions are not backed up, and a profile with a proxy never gets one, because an extension could change the proxy. To remove one, delete its folder and restart wisp.
+- **Search shortcuts:** `!yt cats` searches YouTube; `!g`, `!ddg`, `!gh`, `!w`, `!r`, `!maps` and `!amz` work the same way. Words are searched with DuckDuckGo, or Google if you choose "Search with Google".
+- **Pages:** choose the page new profiles start on, and use "Open this page in" to move a page to another profile.
 
 **Fixed**
 - A shared link now belongs to whoever opens it first: anyone who tries after that is told it was already used. Closing the preview without adding the profile uses the link up too.
