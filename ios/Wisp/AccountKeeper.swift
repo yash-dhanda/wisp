@@ -372,9 +372,11 @@ final class AccountKeeper: ObservableObject {
             case .older: found.append(Unsynced(name: name ?? "A profile", why: "The account has an older copy than this iPhone, so nothing was changed."))
             case .fetch: fetch.append(r)
             case .remove:
+                // As it is by now: the ones before it took time, and names may have changed meanwhile.
+                guard let now = profiles.named(r.id) else { break }
                 // Signed in here since the last backup: it stays, and is new to the account again.
-                if try await setApart(name!, theirs: nil) { continue }
-                hub.remove(name!)
+                if try await setApart(now, theirs: nil) { continue }
+                if let now = profiles.named(r.id) { hub.remove(now) }
                 try fuse("removed a deleted one")
             }
         }
@@ -419,6 +421,7 @@ final class AccountKeeper: ObservableObject {
             return
         }
         var lock = false
+        var given: ProxySpec? // the proxy that was given here, to go on with when this profile is replaced
         if let name = profiles.named(id) {
             // Sent from here, and the answer got lost: it is what this phone had then, and it may have changed since.
             if profiles.record(name, sending: true) == got.file {
@@ -435,12 +438,16 @@ final class AccountKeeper: ObservableObject {
                 }
                 // A proxy given here since the last backup is not taken off by a copy without one.
                 lock = hub.proxies.isProxied(name) && base?.profile.locked != true && !record.profile.locked
+                if lock { given = hub.proxy(of: name) }
             }
             // The one that keeps the name must not go out without the proxy that this phone gave it.
-            if try await setApart(name, theirs: record.profile) { lock = hub.proxies.isProxied(name) && !record.profile.locked }
+            if try await setApart(name, theirs: record.profile) {
+                lock = hub.proxies.isProxied(name) && !record.profile.locked
+                given = nil // the one set apart has it
+            }
         }
         try fuse("before putting one in place")
-        let placed = try hub.takeIn(record, got.file, lock: lock, step: fuse)
+        let placed = try hub.takeIn(record, got.file, lock: lock, keeping: given, step: fuse)
         if lock { touch(placed) }
         if note.deleted[id] != nil { try save { $0.deleted[id] = nil } }
         try fuse("put one in place")
@@ -449,9 +456,13 @@ final class AccountKeeper: ObservableObject {
     /// Before the account's copy takes its place, or it goes because it was deleted elsewhere: has this one signed in
     /// somewhere since its last backup? Then it becomes a profile of its own, and true.
     private func setApart(_ name: String, theirs: SharedProfile?) async throws -> Bool {
-        guard profiles.version(name) > 0, !profiles.flag(name, Profiles.waiting),
-              profiles.flag(name, Profiles.used) || profiles.flag(name, Profiles.awake) || hub.live[name] != nil else { return false }
-        let base = await base(of: name), now = try await hub.now(name, known: base?.profile)
+        // Version 0 was never backed up, but maybe for an answer that got lost: then what was on its way is what to compare with.
+        let unanswered = profiles.version(name) == 0
+        guard !profiles.flag(name, Profiles.waiting),
+              unanswered || profiles.flag(name, Profiles.used) || profiles.flag(name, Profiles.awake) || hub.live[name] != nil else { return false }
+        var base = await base(of: name)
+        if unanswered, let sent = profiles.record(name, sending: true) { base = await open(sent) }
+        let now = try await hub.now(name, known: base?.profile)
         let mine = signedIn(try (base?.with(now) ?? ProfileRecord(new: now)).profile)
         if let base, mine == signedIn(base.profile) { return false }
         if let theirs, mine == signedIn(theirs) { return false }
@@ -539,6 +550,11 @@ final class AccountKeeper: ObservableObject {
                 if let remote, remote.version == here { base = await open(try await api.get(me, id)) }
             }
             let now = try await hub.now(name, known: base?.profile)
+            if now.profile.cookies.count > cookiesMax, let there = find(id, name) {
+                touched.insert(there)
+                profiles.setFlag(there, Profiles.used, true)
+                return Unsynced(name: there, why: "It has more than 5,000 cookies, the most an account takes. Clear some sites in it.")
+            }
             let had = base, same = here > 0 && (remote != nil || resent), version = next
             let file: RecordFile? = try await aside {
                 let record = try had?.with(now) ?? ProfileRecord(new: now)
@@ -591,7 +607,8 @@ final class AccountKeeper: ObservableObject {
     private func sendAgain(_ name: String?, _ id: String, _ version: Int, _ me: AccountAPI.Me) async throws -> Bool {
         guard let pending = profiles.record(name, sending: true), pending.id == id, pending.version == version else { return false }
         // A replaced device may only add. "No" for the one it was sending means that it arrived: nobody else writes its id.
-        do { try await api.put(me, pending) } catch AccountFault.notActive(.replaced) where phase == .moving {}
+        // Every device writes the id of the bookmarks, so of them it says nothing.
+        do { try await api.put(me, pending) } catch AccountFault.notActive(.replaced) where phase == .moving && id != RecordFile.common {}
         try fuse("sent again")
         try profiles.sent(name.map { find(id, $0) ?? $0 })
         return true
@@ -904,6 +921,7 @@ final class AccountKeeper: ObservableObject {
             do {
                 try self.save { $0.leaving = true }
                 try self.fuse("leaving")
+                self.phase = .leaving // no page is used while the server takes its time
                 if let me = self.me { try? await self.api.release(me) }
                 try self.leave()
                 return .done
@@ -914,6 +932,8 @@ final class AccountKeeper: ObservableObject {
     /// What the account does not have, by name. `known`: the last sync got through, so only what changed since it was read.
     /// Otherwise everything that the account may not have, awake pages too.
     private func unsaved(known: Bool) -> [String] {
+        // The server does not know this phone any more: the account may be deleted, so nothing may be anywhere but here.
+        if needsLogin { return profiles.names() + (note.marks || !profiles.bookmarks().isEmpty ? ["bookmarks"] : []) }
         let flags = known ? [Profiles.used, Profiles.big] : [Profiles.used, Profiles.awake, Profiles.big]
         let names = profiles.names().filter { name in profiles.version(name) == 0 || flags.contains { profiles.flag(name, $0) } || (!known && hub.live[name] != nil) }
         let deleted = note.deleted.count
