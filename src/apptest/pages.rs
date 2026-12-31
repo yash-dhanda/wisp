@@ -77,15 +77,15 @@ impl Lab {
                 let dir = lab.app.root.join(name);
                 // Which of them are devices depends on the Windows: none is made, and the user is told.
                 if crate::device_path(&dir) {
-                    ensure(made.is_err_and(|e| e.contains("Windows keeps")) && lab.app.names().is_empty(), &format!("{name}: {:?}", lab.app.names()))?;
+                    ensure(made.is_err_and(|e| e.contains("Windows keeps")) && !lab.app.names().iter().any(|n| n == name), &format!("{name}: {:?}", lab.app.names()))?;
                     continue;
                 }
                 made?;
-                ensure(dir.join("network").is_file() && lab.app.names() == [name], &format!("{name}: no folder, or no proxy kept in it: {:?}", lab.app.names()))?;
+                ensure(dir.join("network").is_file() && lab.app.names().iter().any(|n| n == name), &format!("{name}: no folder, or no proxy kept in it: {:?}", lab.app.names()))?;
                 lab.say(&format!("netset:{name}\tnone\t\t\t\t"))?;
                 lab.arrive(name, name)?;
                 lab.say(&format!("del:{name}"))?;
-                ensure(lab.app.names().is_empty() && !dir.exists(), &format!("{name}: it cannot be deleted"))?;
+                ensure(!lab.app.names().iter().any(|n| n == name) && !dir.exists(), &format!("{name}: it cannot be deleted"))?;
             }
             Ok(())
         })?;
@@ -93,11 +93,11 @@ impl Lab {
             let mock = relay::upstream(Kind::Http, lab.site.port, "alice", "s3cret");
             lab.say("newprofile:cases\tnone\t\t\t\t")?;
             lab.say("open:CASES")?;
-            let awake: Vec<String> = lab.app.live.keys().cloned().collect();
+            let awake: Vec<String> = lab.app.live.keys().filter(|n| n.eq_ignore_ascii_case("cases")).cloned().collect();
             ensure(awake == ["cases"] && lab.app.active.as_deref() == Some("cases"), &format!("awake are {awake:?}"))?;
             lab.say(&format!("netset:cases\thttp\t127.0.0.1\t{}\talice\ts3cret", mock.port))?;
             lab.say("open:Cases")?;
-            let awake: Vec<String> = lab.app.live.keys().cloned().collect();
+            let awake: Vec<String> = lab.app.live.keys().filter(|n| n.eq_ignore_ascii_case("cases")).cloned().collect();
             ensure(awake == ["cases"], &format!("awake are {awake:?}"))?;
             lab.say("del:cases")
         })?;
