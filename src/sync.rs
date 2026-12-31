@@ -847,7 +847,8 @@ impl<D: Desk> Sync<'_, D> {
     fn now(&mut self, item: &Item, awake_too: bool) -> Result<Result<(String, String), &'static str>, Fault> {
         const UNREAD: &str = "Its logins could not be read.";
         let data = self.data;
-        let open = |held: Option<&Held>| held.map(|h| account::open_record(&data, &item.id, h.version, &h.sealed));
+        // One whose first answer got lost may have nothing sealed yet (`last_send`): that is no record.
+        let open = |held: Option<&Held>| held.filter(|h| !h.sealed.is_empty()).map(|h| account::open_record(&data, &item.id, h.version, &h.sealed));
         let mut waits = item.waits;
         let text = match &item.name {
             None => open(self.desk.files(|f| Ok(f.held(None)))?.as_ref()).flatten(),
@@ -1045,11 +1046,15 @@ impl<D: Desk> Sync<'_, D> {
             // The server has one with this id. Only when all that was ever sent is what is here now, that
             // is this one, and just the answer was lost.
             Err(Fault::NotActive) if item.sending.is_some() => {
-                let name = item.name.clone();
+                let (name, data) = (item.name.clone(), self.data);
                 self.desk.files(move |f| {
                     let now = f.item(name.clone());
                     let Some((1, tried)) = now.sending.filter(|(_, tried)| tried.len() == 1) else { return Ok(Some(REFUSED.to_string())) };
-                    let held = f.held(name.as_deref()).unwrap_or(Held { version: 0, mark: String::new(), waits: false, used: false, sealed: Vec::new() });
+                    let mut held = f.held(name.as_deref()).unwrap_or(Held { version: 0, mark: String::new(), waits: false, used: false, sealed: Vec::new() });
+                    // What waits, or is not known here, is in it: locked anew for the version it is now.
+                    if let Some(text) = account::open_record(&data, &now.id, held.version, &held.sealed) {
+                        held.sealed = account::seal_record(&data, &now.id, 1, &text);
+                    }
                     f.took(&now.id, &Held { version: 1, mark: tried[0].clone(), ..held }).map(|()| None)
                 })
             }
@@ -2484,6 +2489,34 @@ mod tests {
     }
 
     #[test]
+    fn a_profile_that_stays_after_a_replaced_device_learns_its_answer_was_lost_can_still_be_backed_up() {
+        let (wire, data) = (Arc::new(Fake::default()), account::random());
+        let mut a = Device::new("a", data).with(&wire, "active");
+        a.sign_in("work", "w1");
+        assert!(a.sync(&Unheard(&wire), Goal::Quiet).is_err());
+        wire.set(&a.token, "replaced");
+        // The user signs in while the last words are on their way.
+        let (touched, web) = (a.touched.clone(), a.files.root.join("work"));
+        let files = a.files.clone();
+        wire.lie(move |method, _| {
+            if method == "PUT" {
+                fs::write(web.join(WEB), "w2").unwrap();
+                files.note(Some("work"), "l").unwrap();
+                touched.lock().unwrap().insert("work".into());
+            }
+            None
+        });
+        assert!(matches!(a.sync(&*wire, Goal::Look), Ok(End::Replaced(..))));
+        a.leave().unwrap();
+        assert_eq!(a.all(), pairs(&[("work", "w2")]));
+        wire.honest();
+        wire.set(&a.token, "active");
+        synced(a.sync(&*wire, Goal::Full));
+        let id = a.files.item(Some("work".into())).id;
+        assert_eq!(a.signed_in(&id, &a.files.held(Some("work")).unwrap()), "w2");
+    }
+
+    #[test]
     fn one_deleted_while_its_newer_copy_is_on_the_way_does_not_stop_the_sync() {
         let (wire, data) = (Fake::default(), account::random());
         let mut a = Device::new("a", data).with(&wire, "active");
@@ -2507,6 +2540,33 @@ mod tests {
         synced(a.sync(&wire, Goal::Full));
         // Changed elsewhere since the version that was deleted: that one is here again.
         assert_eq!(a.all(), pairs(&[("work", "b1")]));
+    }
+
+    #[test]
+    fn a_waiting_profile_that_stays_after_its_answer_was_lost_can_still_be_opened() {
+        let (first, data, wire) = (Fake::default(), account::random(), Arc::new(Fake::default()));
+        let mut b = waiting_pair(&first);
+        // Another account: it is new there, and still waits. The first answer to it gets lost.
+        b.files.move_over(&b.data, &data).unwrap();
+        b.data = data;
+        wire.login(&b.token, "active");
+        assert!(b.sync(&Unheard(&wire), Goal::Quiet).is_err());
+        wire.set(&b.token, "replaced");
+        // The user takes the pin off while the last words are on their way.
+        let (files, touched) = (b.files.clone(), b.touched.clone());
+        wire.lie(move |method, _| {
+            if method == "PUT" {
+                files.note(Some("aaa"), "s").unwrap();
+                touched.lock().unwrap().insert("aaa".into());
+            }
+            None
+        });
+        assert!(matches!(b.sync(&*wire, Goal::Look), Ok(End::Replaced(..))));
+        b.leave().unwrap();
+        wire.honest();
+        let id = b.files.item(Some("aaa".into())).id;
+        let held = b.files.held(Some("aaa")).unwrap();
+        assert!(held.waits && account::open_record(&data, &id, held.version, &held.sealed).is_some());
     }
 
     #[test]
