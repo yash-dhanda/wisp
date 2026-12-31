@@ -286,10 +286,20 @@ fn serve(mut browser: TcpStream, members: &Members) -> io::Result<()> {
     }
     upstream.write_all(ask.as_bytes())?;
     bytes.fetch_add(ask.len() as u64, Ordering::Relaxed);
-    // The request's body goes up while the answer comes down.
+    // The request's body goes up while the answer comes down, and nothing after it: a next request has the
+    // relay's login in it.
+    let length = headers.iter().find(|l| is(l, "content-length")).and_then(|l| l.split_once(':')?.1.trim().parse().ok());
+    let body = if headers.iter().any(|l| is(l, "transfer-encoding")) { u64::MAX } else { length.unwrap_or(0) };
     let (mut from, mut to, count) = (browser.try_clone()?, upstream.try_clone()?, bytes.clone());
-    thread::Builder::new().stack_size(STACK).spawn(move || copy(&mut from, &mut to, &count))?;
-    let answer = head(&mut upstream)?;
+    thread::Builder::new().stack_size(STACK).spawn(move || copy_first(body, &mut from, &mut to, &count))?;
+    let passed = |line: &str| !line.is_empty() && !["connection", "proxy-connection", "keep-alive"].iter().any(|n| is(line, n));
+    let mut answer = head(&mut upstream)?;
+    // "100 Continue" and "103 Early Hints" come before the answer. (101 is one: the connection is another thing from there.)
+    while answer.split(' ').nth(1).is_some_and(|code| code.len() == 3 && code.starts_with('1') && code != "101") {
+        let early: String = answer.split("\r\n").filter(|l| passed(l)).flat_map(|l| [l, "\r\n"]).collect();
+        browser.write_all(format!("{early}\r\n").as_bytes())?;
+        answer = head(&mut upstream)?;
+    }
     if proxy.kind == Kind::Http && answer.split(' ').nth(1) == Some("407") {
         // The profile's own proxy says no to its login. Passed on, the browser would take it for
         // the relay's question and answer it with the token.
@@ -298,7 +308,7 @@ fn serve(mut browser: TcpStream, members: &Members) -> io::Result<()> {
     }
     note(None);
     let mut out = String::with_capacity(answer.len() + 32);
-    for line in answer.split("\r\n").filter(|l| !l.is_empty() && !["connection", "proxy-connection", "keep-alive"].iter().any(|n| is(l, n))) {
+    for line in answer.split("\r\n").filter(|l| passed(l)) {
         out.push_str(line);
         out.push_str("\r\n");
     }
@@ -322,6 +332,11 @@ fn join(browser: TcpStream, upstream: TcpStream, bytes: &Arc<AtomicU64>) -> io::
 
 /// Copy until `from` ends, then tell `to` so. A connection that breaks ends both directions.
 fn copy(from: &mut TcpStream, to: &mut TcpStream, bytes: &AtomicU64) {
+    copy_first(u64::MAX, from, to, bytes);
+}
+
+/// The same, but only the first `left` bytes are passed on; what comes after them is dropped.
+fn copy_first(mut left: u64, from: &mut TcpStream, to: &mut TcpStream, bytes: &AtomicU64) {
     let mut buf = [0u8; 32 * 1024];
     loop {
         match from.read(&mut buf) {
@@ -329,8 +344,11 @@ fn copy(from: &mut TcpStream, to: &mut TcpStream, bytes: &AtomicU64) {
                 let _ = to.shutdown(Shutdown::Write);
                 return;
             }
-            Ok(n) if to.write_all(&buf[..n]).is_ok() => {
-                bytes.fetch_add(n as u64, Ordering::Relaxed);
+            Ok(_) if left == 0 => {}
+            Ok(n) if to.write_all(&buf[..n.min(usize::try_from(left).unwrap_or(n))]).is_ok() => {
+                let sent = left.min(n as u64);
+                left -= sent;
+                bytes.fetch_add(sent, Ordering::Relaxed);
             }
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
             _ => {
@@ -489,6 +507,70 @@ mod tests {
             assert_eq!(relay.admit("wrong", &real), wrong, "the browser's login stays the same");
             assert!(plain(&wrong).starts_with("HTTP/1.1 200 "));
             assert_eq!(relay.trouble("wrong"), None);
+        }
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_request_s_body_goes_up_whole_and_nothing_after_it() {
+        let root = root("body");
+        let mut relay = Relay::start(&root).unwrap();
+        let mine = relay.admit("a", &upstream(Kind::Socks5, "alice", "s3cret", Arc::default()));
+        for (say, body) in [("Content-Length: 100000", "x".repeat(100_000)), ("Transfer-Encoding: chunked", format!("186a0\r\n{}\r\n0\r\n\r\n", "y".repeat(100_000)))] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let wanted = body.len();
+            let site = thread::spawn(move || {
+                let mut s = listener.incoming().next().unwrap().unwrap();
+                head(&mut s).unwrap();
+                let mut got = vec![0u8; wanted];
+                s.read_exact(&mut got).unwrap();
+                s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n").unwrap();
+                got
+            });
+            let mut s = TcpStream::connect(("127.0.0.1", mine.port)).unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            s.write_all(format!("POST http://127.0.0.1:{port}/up HTTP/1.1\r\nHost: x\r\n{say}\r\n{}\r\n{body}", login(&mine)).as_bytes()).unwrap();
+            assert!(head(&mut s).unwrap().starts_with("HTTP/1.1 200 "), "{say}");
+            assert!(site.join().unwrap() == body.as_bytes(), "{say}");
+        }
+        let _ = fs::remove_dir_all(root);
+    }
+
+    /// A site may send "100 Continue" or "103 Early Hints" before its answer. The answer behind it must end the
+    /// connection too: on one that stays, the browser's next request would go to the site as it is, login and all.
+    #[test]
+    fn an_answer_after_early_hints_ends_the_connection_too() {
+        let root = root("early");
+        let mut relay = Relay::start(&root).unwrap();
+        for kind in [Kind::Socks5, Kind::Http] {
+            for early in ["HTTP/1.1 103 Early Hints\r\nLink: </a.css>; rel=preload\r\nConnection: keep-alive\r\n\r\n", "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\n\r\n"] {
+                let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+                let port = listener.local_addr().unwrap().port();
+                let heard = Arc::new(Mutex::new(String::new()));
+                let hears = heard.clone();
+                thread::spawn(move || {
+                    let mut s = listener.incoming().next().unwrap().unwrap();
+                    while let Ok(asked) = head(&mut s) {
+                        hears.lock().unwrap().push_str(&asked);
+                        let _ = s.write_all(format!("{early}HTTP/1.1 200 OK\r\nConnection: keep-alive\r\nKeep-Alive: timeout=60\r\nContent-Length: 2\r\n\r\nhi").as_bytes());
+                    }
+                });
+                let mine = relay.admit("a", &upstream(kind, "alice", "s3cret", Arc::default()));
+                let mut s = TcpStream::connect(("127.0.0.1", mine.port)).unwrap();
+                s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                let ask = |path: &str| format!("GET http://127.0.0.1:{port}/{path} HTTP/1.1\r\nHost: x\r\n{}\r\n", login(&mine));
+                s.write_all(ask("one").as_bytes()).unwrap();
+                let mut last = head(&mut s).unwrap();
+                while last.starts_with("HTTP/1.1 1") {
+                    last = head(&mut s).unwrap();
+                }
+                assert!(last.starts_with("HTTP/1.1 200 ") && last.contains("Connection: close\r\n") && !last.to_lowercase().contains("keep-alive"), "{kind:?}: {last}");
+                let _ = s.write_all(ask("two").as_bytes()); // what a browser would do on one that stays
+                thread::sleep(Duration::from_millis(200));
+                let heard = heard.lock().unwrap();
+                assert!(heard.contains("/one ") && !heard.contains(&network::basic(USER, &mine.pass)), "{kind:?}: the site got the relay's login: {heard}");
+            }
         }
         let _ = fs::remove_dir_all(root);
     }
