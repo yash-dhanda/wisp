@@ -15,14 +15,13 @@ use std::{
 };
 use tao::{
     event::Event,
-    event_loop::{ControlFlow, EventLoop, EventLoopBuilder},
+    event_loop::{ControlFlow, EventLoop, EventLoopBuilder, EventLoopWindowTarget},
     platform::run_return::EventLoopExtRunReturn,
     window::WindowBuilder,
 };
 
-#[cfg(target_os = "macos")]
 #[path = "apptest/stress.rs"]
-pub mod stress; // uses WebKit's stores: Mac only
+pub mod stress;
 
 const LIMIT: Duration = Duration::from_secs(12);
 /// A host that exists nowhere: only a proxy that maps it to the local site can load it.
@@ -61,7 +60,6 @@ pub fn run(only: &str) -> Check {
         "second-lock" => lab.second_lock(),
         "proxy-change" => lab.proxy_change(),
         "accounts" | "iphone" => lab.accounts(only == "iphone"),
-        #[cfg(target_os = "macos")]
         "stress" => lab.stress(),
         _ => lab.checks().and_then(|()| lab.accounts(false)),
     };
@@ -99,11 +97,16 @@ impl Lab {
     }
 
     fn within<T>(&mut self, limit: Duration, what: &str, mut done: impl FnMut(&mut App, &Site) -> Option<T>) -> Result<T, String> {
+        self.within_at(limit, what, |app, site, _| done(app, site))
+    }
+
+    /// `within`, with what a new window is built on.
+    fn within_at<T>(&mut self, limit: Duration, what: &str, mut done: impl FnMut(&mut App, &Site, &EventLoopWindowTarget<Msg>) -> Option<T>) -> Result<T, String> {
         let (app, other, site, end) = (&mut self.app, &mut self.other, &self.site, Instant::now() + limit);
         let mut out = None;
         // macOS can return early, from the stop that ended the run before.
         while out.is_none() && Instant::now() < end {
-            self.el.run_return(|event, _, flow| {
+            self.el.run_return(|event, target, flow| {
                 let working = crate::may_work(&event);
                 if let Event::UserEvent(msg) = event {
                     let theirs = match &msg {
@@ -123,7 +126,7 @@ impl Lab {
                         other.tick();
                     }
                     app.tick();
-                    out = done(app, site);
+                    out = done(app, site, target);
                 }
                 *flow = ControlFlow::WaitUntil(app.next_tick().min(Instant::now() + Duration::from_millis(20)));
                 if out.is_some() || Instant::now() >= end {
@@ -710,15 +713,22 @@ impl Lab {
         result
     }
 
+    /// Another wisp on `root`. Made inside the loop, as every web view must be: on Windows making
+    /// one hands out the messages that wait, and tao panics outside its loop when one of them is its own.
     fn device(&mut self, root: &std::path::Path, api: &str) -> Result<App, String> {
         fs::create_dir_all(root).map_err(|e| e.to_string())?;
-        let window = WindowBuilder::new().with_title("wisp app test").build(&self.el).map_err(|e| e.to_string())?;
-        let mut app = App::new(Host::new(window), self.el.create_proxy(), root.to_path_buf()).map_err(|e| e.to_string())?;
-        app.account.api = Some(api.to_string());
-        app.sharing.server = Some(format!("{}/api/share", self.site.base()));
-        app.sharing.quiet = u64::from(u32::from_le_bytes(crate::account::random::<4>())); // two apps, one event loop
-        app.floor_mb = 0;
-        Ok(app)
+        let (proxy, share) = (self.el.create_proxy(), format!("{}/api/share", self.site.base()));
+        self.within_at(LIMIT, "another wisp to start", |_, _, target| {
+            Some((|| {
+                let window = WindowBuilder::new().with_title("wisp app test").build(target).map_err(|e| e.to_string())?;
+                let mut app = App::new(Host::new(window), proxy.clone(), root.to_path_buf()).map_err(|e| e.to_string())?;
+                app.account.api = Some(api.to_string());
+                app.sharing.server = Some(share.clone());
+                app.sharing.quiet = u64::from(u32::from_le_bytes(crate::account::random::<4>())); // two apps, one event loop
+                app.floor_mb = 0;
+                Ok(app)
+            })())
+        })?
     }
 
     /// The other device is in front from here on.

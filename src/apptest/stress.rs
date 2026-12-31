@@ -42,7 +42,7 @@ fn sid(name: &str, value: &str) -> Cookie {
 
 fn signed(app: &App, name: &str, value: &str) -> Result<(), String> {
     let view = &app.live.get(name).ok_or_else(|| format!("{name} is not open"))?.view;
-    view.set_cookie(&sid(name, value).to_view()).map_err(|e| e.to_string())
+    crate::sharing::put_cookies(view, &[sid(name, value)]).map(drop).map_err(|e| e.to_string())
 }
 
 /// What the copy of `name` on this device signs in with, and what the sites saved.
@@ -103,6 +103,7 @@ impl Lab {
                     Some(())
                 });
                 // The stores that a killed run had already set aside.
+                #[cfg(target_os = "macos")]
                 let _ = self.within(LONG, "the data stores to go", |app, _| {
                     app.forget_stores();
                     app.forget.lock().unwrap().is_empty().then_some(())
@@ -198,7 +199,7 @@ impl Lab {
 
         let all = want.len();
         let start = Instant::now();
-        self.shows("typeof acct", "function")?;
+        self.shows("[A.gate, A.view].join()", "start,make")?;
         self.click(&format!("$('a-which-login').click(); $('a-user').value='{user}'; $('a-pass').value='{password}'; $('a-login-go').click()"))?;
         self.within(LONG, "all profiles to arrive", |app, _| (app.names().len() == all && app.account.idle()).then_some(()))?;
         println!("ok  {all} profiles arrive at a login ({:.1} s)", start.elapsed().as_secs_f32());
@@ -337,7 +338,7 @@ impl Lab {
         roots.push(base.join("second"));
         let second = self.device(&base.join("second"), api)?;
         self.other = Some(std::mem::replace(&mut self.app, second));
-        self.shows("typeof acct", "function")?;
+        self.shows("[A.gate, A.view].join()", "start,make")?;
         let start = Instant::now();
         self.click(&format!("$('a-which-login').click(); $('a-user').value='{user}'; $('a-pass').value='{password}'; $('a-login-go').click()"))?;
         self.within(LONG, "all profiles to arrive", |app, _| (app.names().len() == all && app.account.idle()).then_some(()))?;

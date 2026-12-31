@@ -168,6 +168,13 @@ included). Windows: 192 unit tests (1 ignored), `--apptest` 43, `--apptest accou
 and quit, restart, log out and log in by hand with the key file checked. One unit test failed once on the GNU toolchain
 (`userscripts::the_wrapper_runs_the_matching_scripts_at_their_time`) and not again.
 
+**Run on the Windows PC (2026-12-31, `next` at 0734eb0, MSVC release build):** 226 unit tests (3 ignored), account server
+checks, `--apptest`, `second-lock`, `accounts`, `proxy-change`, and `--apptest stress` with 221 profiles (8 checks; a quit
+with all of them changed takes 10 s and leaves 74 for the next backup), all passing. A proxied profile sent no UDP past its
+proxy; WebTransport tried alone was heard without a proxy (2 packets) and not with one, with or without `--disable-quic`.
+`--selftest` is for Mac and Linux only. No fault found in the app. The stress test now runs on Windows too: it had been
+left out because it did not build, and once built it panicked because it made its other devices outside the event loop.
+
 **Not tested:** real sites, a real iPhone with accounts, a real Android phone with accounts, Linux, VoiceOver by ear. There is no way to get a new recovery code, and the desktop only
 passes bookmarks on, for it has no screen for them.
 
