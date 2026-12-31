@@ -461,10 +461,13 @@ fn everything_a_page_sets_off(lab: &Lab, app: &mut App) -> Result<(), String> {
     lab.nothing_round("after the profile was deleted")
 }
 
-fn closed_and_deleted(lab: &Lab, app: &mut App) -> Result<(), String> {
-    let url = lab.page("tick.html");
+fn closed_and_deleted(app: &mut App) -> Result<(), String> {
     for proxied in [false, true] {
-        lab.reset();
+        // Listeners of this round's own, here and below: a deleted profile's page or worker can ask once
+        // more, and the one without a proxy rightly asks directly. Heard by shared ears, that would count
+        // as going round the next one's proxy.
+        let lab = &Lab::start()?;
+        let url = lab.page("tick.html");
         let proxy = lab.proxy()?;
         let through = proxied.then_some(&proxy);
         let name = if proxied { "leak-tick" } else { "leak-tick-bare" };
@@ -493,11 +496,11 @@ fn closed_and_deleted(lab: &Lab, app: &mut App) -> Result<(), String> {
     Ok(())
 }
 
-fn downloads_cut_short(lab: &Lab, app: &mut App) -> Result<(), String> {
-    let url = lab.page("tick.html");
-    let slow = format!("http://{}/slow", lab.at("slow"));
+fn downloads_cut_short(app: &mut App) -> Result<(), String> {
     for proxied in [false, true] {
-        lab.reset();
+        let lab = &Lab::start()?;
+        let url = lab.page("tick.html");
+        let slow = format!("http://{}/slow", lab.at("slow"));
         let proxy = lab.proxy()?;
         for (name, deleted) in [("leak-dl-sleep", false), ("leak-dl-del", true)] {
             lab.open(app, name, proxied.then_some(&proxy), &url)?;
@@ -524,9 +527,9 @@ fn downloads_cut_short(lab: &Lab, app: &mut App) -> Result<(), String> {
     Ok(())
 }
 
-fn proxy_dies(lab: &Lab, app: &mut App) -> Result<(), String> {
+fn proxy_dies(app: &mut App) -> Result<(), String> {
+    let lab = &Lab::start()?;
     let url = lab.page("tick.html");
-    lab.reset();
     let proxy = lab.proxy()?;
     lab.open(app, "leak-dies", Some(&proxy), &url)?;
     settle(2500);
@@ -548,12 +551,14 @@ fn proxy_dies(lab: &Lab, app: &mut App) -> Result<(), String> {
     delete(app, "leak-dies")
 }
 
-fn service_worker(lab: &Lab, app: &mut App) -> Result<(), String> {
-    // 127.0.0.1 is never proxied, so the page and its worker arrive directly; what the worker asks
-    // for itself must not.
-    let url = format!("http://127.0.0.1:{}/sw.html", lab.behind);
+fn service_worker(app: &mut App) -> Result<(), String> {
+    // The profile without a proxy stays, still asking, while the proxied one is judged.
+    let mut control = None;
     for proxied in [false, true] {
-        lab.reset();
+        let lab = Lab::start()?;
+        // 127.0.0.1 is never proxied, so the page and its worker arrive directly; what the worker asks
+        // for itself must not.
+        let url = format!("http://127.0.0.1:{}/sw.html", lab.behind);
         let proxy = lab.proxy()?;
         let name = if proxied { "leak-sw" } else { "leak-sw-bare" };
         lab.open(app, name, proxied.then_some(&proxy), &url)?;
@@ -571,9 +576,11 @@ fn service_worker(lab: &Lab, app: &mut App) -> Result<(), String> {
             delete(app, name)?;
             settle(1000);
             lab.nothing_round("a service worker, awake, asleep and deleted")?;
+            delete(app, "leak-sw-bare")?;
+            drop(control.take());
         } else {
             ensure(lab.heard("swfetch") > 0 && lab.heard("sw") > 0, || format!("control: the worker was not heard: {:?}", lab.all()))?;
-            delete(app, name)?;
+            control = Some(lab);
         }
     }
     Ok(())
@@ -581,10 +588,11 @@ fn service_worker(lab: &Lab, app: &mut App) -> Result<(), String> {
 
 /// Another wisp, started on the same folder, wakes what was awake: the proxy must be on from its
 /// first request.
-fn restart(lab: &Lab, app: &mut App) -> Result<(), String> {
+fn restart(app: &mut App) -> Result<(), String> {
     let root = app.root.join(".restart-root");
-    let url = lab.page("tick.html");
     for proxied in [false, true] {
+        let lab = &Lab::start()?;
+        let url = lab.page("tick.html");
         let proxy = lab.proxy()?;
         let name = if proxied { "leak-again" } else { "leak-again-bare" };
         // Made here, by this run, so its data store is in this run's ledger.
@@ -640,9 +648,9 @@ pub fn child(root: &Path) -> Result<(), String> {
 pub fn checks(app: &mut App) -> Result<(), String> {
     let lab = Lab::start()?;
     check("nothing a page sets off goes round its profile's proxy", || everything_a_page_sets_off(&lab, app))?;
-    check("nor what a page asks while it is put to sleep, woken or deleted", || closed_and_deleted(&lab, app))?;
-    check("nor a download cut short by sleep or delete", || downloads_cut_short(&lab, app))?;
-    check("nor anything once the proxy stops answering", || proxy_dies(&lab, app))?;
-    check("nor what a service worker asks", || service_worker(&lab, app))?;
-    check("nor the pages a restart wakes", || restart(&lab, app))
+    check("nor what a page asks while it is put to sleep, woken or deleted", || closed_and_deleted(app))?;
+    check("nor a download cut short by sleep or delete", || downloads_cut_short(app))?;
+    check("nor anything once the proxy stops answering", || proxy_dies(app))?;
+    check("nor what a service worker asks", || service_worker(app))?;
+    check("nor the pages a restart wakes", || restart(app))
 }
