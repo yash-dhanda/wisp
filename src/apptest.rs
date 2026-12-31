@@ -405,10 +405,8 @@ impl Lab {
     }
 
     /// Without a proxy: a count of zero means nothing unless this page's packets are seen.
-    fn heard(&mut self, ear: &Ear) -> Check {
-        // WebKit writes a new cookie some ten seconds after the site sets it. A store let go before that, with wisp
-        // then quitting, takes the sign-in with it.
-        #[cfg(target_os = "macos")]
+    #[cfg(target_os = "macos")]
+    fn kept_a_minute(&mut self) -> Check {
         self.check("a profile put to sleep keeps its data store long enough for its cookies to be written", |lab| {
             lab.settled("giver-2")?;
             let store = lab.act(|app| {
@@ -429,6 +427,16 @@ impl Lab {
             lab.say("open:giver-2")?;
             lab.settled("giver-2")
         })?;
+    }
+
+    fn heard(&mut self, ear: &Ear) -> Check {
+        // WebKit writes a new cookie some ten seconds after the site sets it. A store let go before that, with wisp
+        // then quitting, takes the sign-in with it.
+        // (Not in the second-lock test, which has no profile of its own to put to sleep.)
+        #[cfg(target_os = "macos")]
+        if self.app.root.join("giver-2").is_dir() {
+            self.kept_a_minute()?;
+        }
         self.check("a page without a proxy is heard sending UDP", |lab| {
             lab.say("newprofile:bare\tnone\t\t\t\t")?;
             lab.udp(ear, "bare")?;
