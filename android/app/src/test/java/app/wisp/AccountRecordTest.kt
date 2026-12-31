@@ -73,4 +73,10 @@ class AccountRecordTest {
         assertEquals("google", m["search"])
         assertEquals(listOf(listOf("https://a.example/", "A")), m["bookmarks"])
     }
+
+    @Test fun bookmarkChangesMadeSinceTheBackupAreKeptOnTopOfTheAccounts() {
+        fun m(vararg names: String) = names.map { Bookmark("https://$it.example/", it) }
+        val merged = AccountRecord.mergeBookmarks(base = m("a", "b", "c"), mine = m("a", "c", "d"), theirs = m("a", "b", "c", "e"))
+        assertEquals(m("a", "c", "e", "d"), merged)
+    }
 }

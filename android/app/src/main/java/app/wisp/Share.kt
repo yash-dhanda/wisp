@@ -74,7 +74,8 @@ data class SharedProfile(
             val m = Json.read(text) as? Map<*, *> ?: throw IllegalArgumentException("not an object")
             require(m["wisp"] == "1") { "unknown version" }
             fun rows(k: String) = (m[k] as? List<*>).orEmpty().mapNotNull { r -> (r as? List<*>)?.map { it as? String ?: "" } }
-            val proxy = (m["proxy"] as? List<*>)?.map { it as? String ?: "" }?.takeIf { it.size == 5 }?.let { f ->
+            val given = m["proxy"]
+            val proxy = (given as? List<*>)?.map { it as? String ?: "" }?.takeIf { it.size == 5 }?.let { f ->
                 ProxyKind.values().firstOrNull { it.label == f[0] }?.let { ProxySpec(it, f[1], f[2].toIntOrNull() ?: 0, f[3], f[4]) }
             }?.takeIf { it.kind != ProxyKind.None && proxyProblem(it) == null }
             val flags = (m["flags"] as? String).orEmpty().split(' ')
@@ -94,7 +95,8 @@ data class SharedProfile(
                 files = FILES.mapNotNull { f -> (if (f in listOf(Profiles.PINNED, Profiles.LITE)) "".takeIf { f in flags } else (m[f] as? String)?.takeIf { it.isNotEmpty() })?.let { f to it } }.toMap(),
                 seed = (m["seed"] as? String)?.takeIf { Regex("[0-9a-f]{${Fingerprint.SEED_BYTES * 2}}").matches(it) }?.chunked(2)?.map { it.toInt(16).toByte() }?.toByteArray(),
                 proxy = proxy ?: ProxySpec(),
-                locked = proxy != null || "lock" in flags,
+                // A proxy was meant and cannot be used here: locked, never direct.
+                locked = "lock" in flags || (given != null && (given as? List<*>)?.firstOrNull() != ProxyKind.None.label),
                 from = (m["from"] as? String).orEmpty().take(20),
             )
         }

@@ -137,7 +137,7 @@ sleep seconds before a quit keeps it too: its store is held for a minute (fixed 
 is still there, not by quitting the real app and starting it again).
 
 **Security, stress and bug hunt (2026-12-31, merged):** `accounts/review` and S4, S5, H1, H2 are done; a second review fixed
-four more faults. Still open: Android A1-A5.
+four more faults. Android A1-A5 are fixed (below).
 
 **The released Mac 0.3.1 leaks, checked 2026-12-31** (built from its source, commit 35ba55f, run as an app bundle, local
 listeners only). With a proxy set: (1) a page's WebRTC sent UDP past it (4 packets; WebTransport sent none, 22 without a
@@ -165,8 +165,6 @@ because the account is full is later called "too big"; a share link is spent eve
 navigate to a share link and replace the one waiting for your yes; on Windows a proxy can be changed while another profile's
 logins are still moving. The free-plan questions are in `docs/deploy-accounts.md`; recovery code and data key never change.
 
-**Android, fix before it ships with accounts:** two ways to lose sign-ins, in `docs/android-accounts-findings.md`.
-
 **On the Windows PC (2026-12-31):** Android: 155 unit tests (10 skipped), 31 of 31 device tests on Android 14 and on Android 16,
 and `MeetTest` passed (one account made in the Windows app, taken over by an Android 16 emulator and back, proxied profile
 included). Windows: 192 unit tests (1 ignored), `--apptest` 43, `--apptest accounts` 17, `--apptest second-lock` 5, all passing,
@@ -189,32 +187,22 @@ Open on Android, not from accounts: while a profile has a proxy, a profile whose
 Next, in this order:
 
 1. Yash: answer the free-plan questions (`docs/deploy-accounts.md`).
-2. Fix Android: the two losses and the new protocol (below), on the Windows PC.
+2. Done: Android has the two losses fixed and the new protocol (below). Open: A6 to A13 (`docs/android-accounts-findings.md`).
 3. Ask Yash before deploying the Worker, and again before each release (`docs/release-checklist.md`). Before an iPhone release:
    the website's card and answer, above.
 4. After the Worker is deployed, put the accounts build on Yash's iPhone.
 
 `ios/screens.sh` uses the iPhone 15, 16, 17, 17 Pro and 17 Pro Max simulators and removes wisp from them first; use others meanwhile.
 
-### What Android must change to match (backup instead of sync)
+### Android now matches (2026-12-31, Windows PC)
 
-The Android app on `next` still speaks the old protocol and does not work with the server as it is now. The rules are in the
-design spec; `ios/Wisp/AccountKeeper.swift` and `src/sync.rs` show them done.
-
-- A record's JSON is compressed with raw DEFLATE (`Deflater(level, true)`, `Inflater(true)`) before it is sealed; stop at
-  32 MB when unpacking, and do not send more. The vectors file has `record.packed` and `made` to check against.
-- Session states are only `active` and `replaced`. Remove `waiting`, `handover`, `POST /now`, the 40-second wait and "Don't wait".
-  A login is `active` at once. An answer with another state is unreadable: change nothing.
-- Remove the 30-second check, the 3-minute sync and the sync when a profile sleeps. Back up only if something changed: at the
-  button (now "Back up"), when the app goes to the background, at login and logout. `GET /state` once each time the app is opened
-  or comes to the front.
-- When replaced: remove only profiles in the account unchanged (compare content, open pages too); keep and name the others; send
-  never-backed-up ones as version 1. A 403 for one that was being sent means that it arrived.
-- Before the account's newer copy replaces a profile, or a deletion elsewhere removes it: if it was signed in (cookies or site
-  storage differ from the last backup) keep it under a new id and name. If it had a proxy, lock the account's copy too.
-- Bookmarks added or removed since the last backup are applied on top of the account's.
-- Screens: last backup; what is not backed up, "only on this device"; on the login screen "Press Back Up on your other device
-  first"; on the recovery screen that what the other device had not backed up is not in the account.
+Records are packed, a session is only `active` or `replaced`, nothing is backed up on a timer or when a profile sleeps, and
+A1 to A5 (`docs/android-accounts-findings.md`) are fixed, each with a test (`AccountTest`, `ShareTest`, `ProfilesTest`,
+`AccountRecordTest`). A replaced phone compares by content and keeps what changed; logging in again with the same account
+saves it, or keeps it beside the account's newer copy (`work-2`). Not tried: a real phone.
+Run on the PC: 161 unit tests (10 skipped), 38 of 38 device tests on Android 14 and on Android 16, and `MeetTest` with the
+Windows app (`--apptest iphone`), one account both ways, proxied profile included. That part now puts its profiles to sleep
+before backing up: on Windows a cookie with no end date lasts only as long as wisp runs (asleep profiles keep theirs).
 
 ## Rules Yash set (keep them)
 

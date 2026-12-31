@@ -5,6 +5,8 @@ import android.content.Intent
 import android.os.SystemClock
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.webkit.ProfileStore
+import kotlin.concurrent.thread
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -44,6 +46,18 @@ class MeetTest {
         assertEquals("$name at $query shows the site's own page", "\"in\"", body!!.replace("\\n", ""))
     }
 
+    /** The open profile has `cookie`, which came with no end date or was given by this phone. */
+    private fun carried(cookie: String, name: String, url: String) = assertTrue("$cookie did not come to $name", main {
+        ProfileStore.getInstance().getOrCreateProfile(hub.profiles.engineId(name)).cookieManager.getCookie(url)
+    }.orEmpty().contains("$cookie=1"))
+
+    /** Go there and let it load. The site's `stay` pages say something else than `loaded` looks for. */
+    private fun visit(name: String, url: String, query: String) {
+        main { hub.go(url) }
+        waitFor("$name at $query") { main { hub.state.value.let { s -> name !in s.loading && s.sites[name].orEmpty().endsWith("?$query") } } }
+        SystemClock.sleep(2_000)
+    }
+
     @Test fun profilesOfTheComputerOpenHereAndGoBack() {
         val user = args.getString("meet")
         assumeTrue("run with the desktop's apptest", user != null)
@@ -69,15 +83,24 @@ class MeetTest {
             SystemClock.sleep(2_000)
             main { hub.go(last) }
             loaded("work", "last")
-            main { hub.go("$base/in?moved") }
-            loaded("work", "moved")
+            carried("mac", "work", "$base/")
+            visit("work", "$base/stay?phone", "phone")
+            visit("work", "$base/in?moved", "moved")
+            val far = hub.profiles.lastUrl("far")!!.removeSuffix("/in?far")
             main { hub.open("far") }
             loaded("far", "far")
+            carried("macfar", "far", "$far/")
+            visit("far", "$far/stay?phonefar", "phonefar")
+            visit("far", "$far/in?far", "far")
             main { hub.open("from-phone") }
             waitFor("the new profile") { main { "from-phone" in hub.state.value.live } }
             SystemClock.sleep(1_000)
             main { hub.go("$base/in?phone") }
             loaded("from-phone", "phone")
+
+            main { hub.sleepEverything() } // what goes back to the computer is what sleeping profiles have
+            sync()
+            thread { runCatching { Http.send(Route.Direct, "GET", "$base/phone-done").close() } }.join() // the computer waits for this
 
             // The computer takes them back.
             val end = SystemClock.uptimeMillis() + 150_000

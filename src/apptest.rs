@@ -776,7 +776,9 @@ impl Lab {
             lab.say(&format!("go:http://{FAR}/in?far"))?;
             lab.asked("/in?far", &[], 0)?;
             lab.settled("far")?;
-            lab.act(App::close_all)?;
+            // Asleep, not ended: cookies with no end date last as long as wisp runs.
+            lab.say("close:work")?;
+            lab.say("close:far")?;
             lab.app.account.free = false;
             lab.act(|app| app.sync(""))?;
             lab.click(&format!("$('a-new-user').value='{user}'; $('a-new-pass').value=$('a-new-pass2').value='{password}'; $('a-make-go').click()"))?;

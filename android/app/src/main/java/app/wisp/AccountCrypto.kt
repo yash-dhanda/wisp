@@ -1,8 +1,12 @@
 package app.wisp
 
+import java.io.ByteArrayOutputStream
 import java.security.GeneralSecurityException
 import java.security.SecureRandom
 import java.text.Normalizer
+import java.util.zip.DataFormatException
+import java.util.zip.Deflater
+import java.util.zip.Inflater
 import javax.crypto.Cipher
 import javax.crypto.Mac
 import javax.crypto.SecretKeyFactory
@@ -19,6 +23,8 @@ object AccountCrypto {
     private const val LETTERS = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
     private val USER = Regex("[a-z0-9][a-z0-9._-]{2,31}")
     const val PASSWORD_MIN = 10
+    /** The most a record may hold once unpacked. */
+    const val UNPACKED_MAX = 32 * 1024 * 1024
 
     fun random(n: Int) = ByteArray(n).also { SecureRandom().nextBytes(it) }
 
@@ -57,8 +63,38 @@ object AccountCrypto {
 
     fun wrapData(wrap: ByteArray, data: ByteArray) = seal(wrap, data, "wisp data key")
     fun unwrap(wrap: ByteArray, wrapped: ByteArray) = open(wrap, wrapped, "wisp data key")
-    fun sealRecord(data: ByteArray, id: String, version: Long, plain: ByteArray) = seal(recordKey(data, id), plain, "record $id $version")
-    fun openRecord(data: ByteArray, id: String, version: Long, sealed: ByteArray) = open(recordKey(data, id), sealed, "record $id $version")
+    /** A record as the server holds it: packed (raw DEFLATE), then locked. */
+    fun sealRecord(data: ByteArray, id: String, version: Long, plain: ByteArray) = seal(recordKey(data, id), pack(plain), "record $id $version")
+    fun openRecord(data: ByteArray, id: String, version: Long, sealed: ByteArray) = unpack(open(recordKey(data, id), sealed, "record $id $version"))
+
+    private fun pack(plain: ByteArray): ByteArray {
+        val deflater = Deflater(6, true)
+        try {
+            deflater.setInput(plain)
+            deflater.finish()
+            val out = ByteArrayOutputStream()
+            val buffer = ByteArray(65536)
+            while (!deflater.finished()) out.write(buffer, 0, deflater.deflate(buffer))
+            return out.toByteArray()
+        } finally { deflater.end() }
+    }
+
+    /** No more than UNPACKED_MAX: a few kilobytes must not fill the phone's memory. */
+    private fun unpack(packed: ByteArray): ByteArray {
+        val inflater = Inflater(true)
+        try {
+            inflater.setInput(packed.copyOf(packed.size + 1)) // without a zlib header Java wants one byte more
+            val out = ByteArrayOutputStream()
+            val buffer = ByteArray(65536)
+            while (!inflater.finished()) {
+                val n = inflater.inflate(buffer)
+                if (n == 0 && !inflater.finished()) throw GeneralSecurityException("not a whole record")
+                if (out.size() + n > UNPACKED_MAX) throw GeneralSecurityException("too big once unpacked")
+                out.write(buffer, 0, n)
+            }
+            return out.toByteArray()
+        } catch (_: DataFormatException) { throw GeneralSecurityException("not a record") } finally { inflater.end() }
+    }
 
     /** 20 bytes as 8 groups of 4 letters (Crockford base32). */
     fun recoveryText(code: ByteArray): String {

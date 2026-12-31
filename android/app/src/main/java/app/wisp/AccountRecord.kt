@@ -50,6 +50,13 @@ object AccountRecord {
 
     fun adsOn(text: String): Set<String> = (map(text)["ads_on"] as? String).orEmpty().split('\n').filter { it.isNotBlank() }.toSet()
 
+    /** `theirs`, with what was added here or removed here since `base`, the last backup. */
+    fun mergeBookmarks(base: List<Bookmark>, mine: List<Bookmark>, theirs: List<Bookmark>): List<Bookmark> {
+        val removed = base.map { it.url }.toSet() - mine.map { it.url }.toSet()
+        val added = mine.filter { m -> base.none { it.url == m.url } && theirs.none { it.url == m.url } }
+        return theirs.filter { it.url !in removed } + added
+    }
+
     fun writeShared(bookmarks: List<Bookmark>, home: String?, search: String, base: String?): String {
         val now = LinkedHashMap<Any?, Any?>(map(base))
         now["wisp"] = "1"

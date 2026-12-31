@@ -38,6 +38,14 @@ class Profiles(val root: File) {
 
     fun create(name: String) { dir(name).mkdirs() }
 
+    /** A new profile that is there only once its lock is: at no moment could it open without one. */
+    fun createLocked(name: String, lock: String) {
+        if (exists(name)) return setFlag(name, lock, true)
+        val to = dir(name)
+        val hidden = File(root, ".new-" + ByteArray(8).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) })
+        check(hidden.mkdirs() && File(hidden, safeKey(lock)).createNewFile() && hidden.renameTo(to)) { "Could not make $name." }
+    }
+
     fun rename(old: String, new: String): Boolean {
         if (!validName(old) || !validName(new) || exists(new) || !exists(old)) return false
         return dir(old).renameTo(dir(new))

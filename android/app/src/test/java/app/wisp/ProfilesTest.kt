@@ -111,4 +111,11 @@ class ProfilesTest {
         p.create("a"); p.delete("a")
         assertFalse(File(root, "a").exists())
     }
+
+    @Test fun aProfileThatNeedsAProxyIsLockedFromItsFirstMoment() {
+        p.createLocked("work", "proxy_lock")
+        assertTrue(p.exists("work"))
+        assertTrue(p.flag("work", "proxy_lock"))
+        assertEquals("nothing is left behind", listOf("work"), root.list()!!.toList())
+    }
 }

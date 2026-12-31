@@ -148,7 +148,7 @@ fun Menu(hub: Hub, s: HubState, onFind: () -> Unit, onBattery: () -> Unit, onSha
 /** What holds for all profiles. Changes show at once and the sheet stays open. */
 @Composable
 private fun Settings(hub: Hub, s: HubState, onBattery: () -> Unit, onDefault: () -> Unit, onDns: () -> Unit, onAccount: () -> Unit) {
-    if (s.account.active) Line("Account: ${s.account.user}", "Sync, password, log out", onClick = onAccount)
+    if (s.account.active) Line("Account: ${s.account.user}", "Back up, password, log out", onClick = onAccount)
     Line("Make wisp the default browser", "Links from other apps then ask which profile to open them in", onClick = onDefault)
     Toggle("Search with Google", "Off: DuckDuckGo", s.google) { hub.setGoogle(it) }
     Line("DNS: ${dnsLabel(s.dns)}", "Who finds the address of a site, for profiles without a proxy", onClick = onDns)

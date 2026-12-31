@@ -111,4 +111,11 @@ class ShareTest {
         )
         assertEquals(listOf("http://10.0.0.1/"), cookieQueries(listOf("http://10.0.0.1/", "about:blank")))
     }
+
+    @Test fun aProfileWhoseProxyCannotBeUsedHereIsLocked() {
+        fun got(proxy: String) = SharedProfile.fromJson("""{"wisp":"1","name":"work","proxy":$proxy}""")
+        for (cannot in listOf("""["socks5","a b","1","",""]""", """["wireguard","host","1","",""]""", """["socks5","host"]""")) assertTrue(cannot, got(cannot).locked)
+        assertFalse(got("""["none","","0","",""]""").locked)
+        assertFalse(SharedProfile.fromJson("""{"wisp":"1","name":"work"}""").locked)
+    }
 }

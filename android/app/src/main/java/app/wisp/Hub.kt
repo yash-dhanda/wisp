@@ -322,7 +322,6 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
         drop(name)
         saveLogins(listOf(name))
         publish()
-        if (account.state.active) account.sync()
     }
 
     /** WebView writes cookies to the disk up to 30 seconds late. If Android stops wisp before that, a new login is gone. */
@@ -342,6 +341,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
         guarded("flushValues") { l.page.bridge?.flush() }
         guarded("removeView") { (l.page.view.parent as? ViewGroup)?.removeView(l.page.view) }
         l.page.view.destroy() // first: a dead WebView must never be left alive by a later failure
+        guarded("touched") { account.touched(name) } // what was signed in to while it was awake is still to be backed up
         if (active == name) { active = null; fullscreenOn = false; host?.showFullscreen(null, null); host?.closeQuestions(name) }
         guarded("saveAwake") { saveAwake() }
         guarded("keeperUpdate") { keeperUpdate() }
@@ -496,8 +496,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
         check(!got.locked || ProxyNet.supported()) { NO_PROXY_HERE } // else its lock would stop every other profile here too
         val n = ProfileBundle.freeName(profiles, got.name)
         try {
-            profiles.create(n)
-            if (got.locked) profiles.setFlag(n, PROXY_LOCK, true)
+            if (got.locked) profiles.createLocked(n, PROXY_LOCK) else profiles.create(n)
             got.seed?.let { profiles.fileOf(n, "fp_seed").writeBytes(it) }
             ProfileBundle.applySettings(profiles, n, got.files.keys) { got.files[it].orEmpty() }
             profiles.saveHistory(n, got.history)
@@ -557,13 +556,13 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
      */
     internal fun applyRecord(name: String, got: SharedProfile, adsOn: Set<String>, isNew: Boolean) {
         val wasActive = active == name
-        if (isNew) profiles.create(name) else {
+        val lock = got.locked || got.proxy.kind != ProxyKind.None
+        if (isNew) { if (lock) profiles.createLocked(name, PROXY_LOCK) else profiles.create(name) } else {
             drop(name)
             profiles.existingEngineId(name)?.let { profiles.forgetEngineId(name); deleteEngine(it) }
             for (f in listOf(Profiles.PINNED, Profiles.LITE, "last_url")) profiles.fileOf(name, f).delete()
         }
-        val lock = got.locked || got.proxy.kind != ProxyKind.None
-        if (lock) { profiles.setFlag(name, PROXY_LOCK, true); locked.add(name) }
+        if (lock) lockProxy(name)
         got.seed?.let { profiles.fileOf(name, "fp_seed").writeBytes(it) }
         ProfileBundle.applySettings(profiles, name, got.files.keys) { got.files[it].orEmpty() }
         profiles.saveHistory(name, got.history)
@@ -575,6 +574,9 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
         if (wasActive) message = "$name was changed on another device. Open it again."
         publish()
     }
+
+    /** `name` loads nothing until it has a proxy. */
+    internal fun lockProxy(name: String) { profiles.setFlag(name, PROXY_LOCK, true); locked.add(name) }
 
     /** Take profiles off this phone because they are with the account: the server is not told to delete them. */
     internal fun forgetAccountProfiles(names: List<String>, keepShared: Boolean = false) {
@@ -975,7 +977,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
     fun createWith(name: String, spec: ProxySpec) {
         if (!validName(name)) { message = "Names use letters, digits, - and _ only."; return publish() }
         if (!profiles.exists(name) && spec.kind != ProxyKind.None) {
-            profiles.create(name)
+            profiles.createLocked(name, PROXY_LOCK)
             val err = setProxy(name, spec)
             if (err != null) { profiles.delete(name); message = err; return publish() }
         }

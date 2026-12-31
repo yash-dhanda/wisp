@@ -149,11 +149,11 @@ class AccountTest {
             see("work", 60)
             shot("33-signed-in")
             tap("work"); see("Menu"); tap("Menu"); tap("Settings"); tap("Account: $user")
-            see("Sync now")
-            tap("Sync now")
-            see("Synced.", 60)
+            see("Back up")
+            tap("Back up")
+            see("Backed up.", 60)
             shot("34-settings-account")
-            tap("Log out"); see("wisp saves your profiles to the account, then removes them from this phone."); tap("Log out")
+            tap("Log out"); see("wisp backs your profiles up to the account, then removes them from this phone."); tap("Log out")
             see("Make an account", 60)
             shot("35-logged-out")
             assertTrue(hub.profiles.names().isEmpty())
@@ -234,6 +234,133 @@ class AccountTest {
         main { hub.delete("work") }
     }
 
+    /** A new account with "work" in it, open and backed up. */
+    private fun openAndBackedUp(user: String) {
+        main { hub.account.required = false; hub.profiles.create("work"); hub.profiles.setLastUrl("work", "http://127.0.0.1:9/") } // nothing there: no page from the internet
+        signIn("work", "old")
+        makeAccount(user)
+        main { hub.open("work") }
+        waitFor("its page") { main { hub.isAwake("work") && "work" !in hub.state.value.loading } }
+        SystemClock.sleep(2_000) // what the load leaves behind is written
+        sync()
+    }
+
+    private fun takenOver(user: String): Device {
+        val other = Device(user)
+        assertEquals("active", other.logIn()) // at once: nobody is waited for
+        main { hub.account.sync() }
+        waitFor("to hear of the takeover") { !hub.account.state.active && hub.account.state.busy == null }
+        return other
+    }
+
+    @Test fun aReplacedPhoneTakesAwayWhatTheAccountHas() {
+        ready()
+        main { hub.account.api = server }
+        val user = someone("u")
+        openAndBackedUp(user)
+        takenOver(user)
+        assertEquals(emptyList<String>(), hub.profiles.names())
+        loggedIn { hub.account.logIn(user, password) }
+        cleanUp()
+    }
+
+    @Test fun aSignInAfterTheLastBackupOutlivesSleepAndATakeover() {
+        ready()
+        main { hub.account.api = server }
+        val user = someone("k")
+        openAndBackedUp(user)
+        signIn("work", "new")
+        main { hub.sleep("work") } // nothing tells the account that a site signed in
+        val other = takenOver(user)
+        assertEquals(listOf("work"), hub.profiles.names())
+        assertEquals(listOf("work"), hub.account.state.kept)
+        other.call("POST", "/release")
+        loggedIn { hub.account.logIn(user, password) }
+        sync()
+        assertEquals("one profile, not a second copy", listOf("work"), hub.profiles.names())
+        val check = Device(user)
+        check.logIn()
+        assertEquals(listOf("sid=new"), cookies(check.read(check.named("work"))))
+        check.call("POST", "/release")
+        loggedIn { hub.account.logIn(user, password) }
+        cleanUp()
+    }
+
+    @Test fun whenBothSidesChangedBothSignInsStay() {
+        ready()
+        main { hub.account.api = server }
+        val user = someone("b")
+        openAndBackedUp(user)
+        signIn("work", "mine")
+        main { hub.sleep("work") }
+        val other = takenOver(user)
+        val id = other.named("work")
+        val theirs = LinkedHashMap<Any?, Any?>(other.read(id))
+        theirs["cookies"] = (theirs["cookies"] as List<*>).map { c -> (c as List<*>).toMutableList().also { it[1] = "theirs" } }
+        other.write(id, other.records().getValue(id) + 1, theirs)
+        other.call("POST", "/release")
+        loggedIn { hub.account.logIn(user, password) }
+        assertEquals(listOf("work", "work-2"), hub.profiles.names())
+        main { hub.account.place("work") {} }
+        waitFor("its logins") { !hub.account.pending("work") }
+        assertEquals("sid=theirs", main { cookieManager("work").getCookie("$site/") })
+        assertEquals("sid=mine", main { cookieManager("work-2").getCookie("$site/") })
+        cleanUp()
+    }
+
+    @Test fun nothingIsBackedUpUntilAskedOrWispIsLeft() {
+        ready()
+        main { hub.account.api = server }
+        val user = someone("n")
+        openAndBackedUp(user)
+        val id = text("work", "id")
+        val before = text("work", "version")
+        signIn("work", "new")
+        main { hub.sleep("work") }
+        SystemClock.sleep(3_000)
+        assertEquals("sleeping backs nothing up", before, text("work", "version"))
+        assertEquals(listOf("work"), main { hub.account.notBackedUp() })
+        main { hub.account.foreground(true); hub.account.foreground(false) }
+        waitFor("the backup on leaving") { text("work", "version") != before }
+        assertEquals(id, text("work", "id"))
+        cleanUp()
+    }
+
+    private fun text(name: String, f: String) = hub.profiles.fileOf(name, "account_$f").takeIf { it.isFile }?.readText()
+
+    @Test fun aRecoveryCodeNotYetSavedIsShownAgainAfterARestart() {
+        ready()
+        main { hub.account.required = false; hub.account.api = server }
+        main { hub.account.signUp(someone("e"), password) }
+        waitFor("the recovery code") { hub.account.state.recovery != null }
+        val code = hub.account.state.recovery
+        assertEquals(code, main { Account(app, app, hub).state.recovery })
+        main { hub.account.recoverySaved() }
+        assertNull(main { Account(app, app, hub).state.recovery })
+        cleanUp()
+    }
+
+    @Test fun anAccountMadeButNeverAnsweredStillGivesItsRecoveryCode() {
+        ready()
+        Clash().use { clash ->
+            main { hub.account.required = false; hub.account.api = clash.api }
+            val user = someone("a")
+            clash.lost = "/new"
+            loggedIn { hub.account.signUp(user, password) }
+            assertTrue(!hub.account.state.active && hub.account.state.recovery == null)
+            clash.lost = null
+            loggedIn { hub.account.signUp(user, password) }
+            assertNull(hub.account.state.error)
+            val code = hub.account.state.recovery!!
+            main { hub.account.recoverySaved() }
+            waitFor("the backup") { hub.account.state.synced > 0 }
+            loggedOut()
+            loggedIn { hub.account.recover(user, code, "another password 1") }
+            assertNull(hub.account.state.error)
+            assertNull(asked("the account to go") { done -> hub.account.deleteAccount("another password 1", done) })
+        }
+    }
+
     /** Stands between the phone and the server, and can answer every save of a record as if another had come first. */
     private inner class Clash : AutoCloseable {
         @Volatile var on = false
@@ -244,6 +371,8 @@ class AccountTest {
         @Volatile var state: Pair<Int, String>? = null
         @Volatile var noShared = false
         @Volatile var down = false
+        /** Passed to the server, but its answer never comes back. */
+        @Volatile var lost: String? = null
         private val socket = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
         val api = "http://127.0.0.1:${socket.localPort}/api/account"
 
@@ -273,6 +402,7 @@ class AccountTest {
             if (on && method == "PUT") return answer(409, null, """{"error":"Another version was saved first.","version":0}""".toByteArray())
             val pass = listOf("Authorization", "X-Wisp-User", "X-Wisp-Version", "Content-Type").mapNotNull { k -> head.header(k)?.let { k to it } }
             Http.send(Route.Direct, method, server.removeSuffix("/api/account") + path, pass, body.takeIf { it.isNotEmpty() }).use { r ->
+                if (lost?.let(path::endsWith) == true) return answer(503, null, """{"error":"Down."}""".toByteArray())
                 answer(r.status, r.header("X-Wisp-Version"), r.bytes(8_000_000))
             }
         }
@@ -329,7 +459,6 @@ class AccountTest {
         // Another device deletes the account.
         val other = Device(user)
         other.logIn()
-        other.call("POST", "/now")
         val auth = Base64.getUrlEncoder().withoutPadding().encodeToString(AccountCrypto.auth(AccountCrypto.root(user, password)))
         other.call("DELETE", "", Json.write(mapOf("auth" to auth)).toString().toByteArray())
         main { hub.account.sync() }
@@ -340,7 +469,6 @@ class AccountTest {
         assertNull(hub.account.state.syncError)
         val check = Device(user)
         check.logIn()
-        check.call("POST", "/now")
         assertEquals(listOf("sid=kept"), cookies(check.read(check.named("work"))))
         check.call("POST", "/release")
         main { hub.account.sync() }
@@ -368,7 +496,7 @@ class AccountTest {
 
             // Another device takes over while this one still cannot save.
             val other = Device(user)
-            assertEquals("waiting", other.logIn())
+            assertEquals("active", other.logIn())
             main { hub.account.touched("work") }
             main { hub.account.sync() }
             waitFor("to hear of the takeover") { !hub.account.state.active }
@@ -381,7 +509,6 @@ class AccountTest {
             loggedIn { hub.account.logIn(user, password) }
             main { hub.profiles.create("fresh") }
             other.logIn()
-            other.call("POST", "/now")
             clash.on = true
             main { hub.account.sync() }
             waitFor("to hear of the takeover") { !hub.account.state.active }
@@ -513,11 +640,12 @@ class AccountTest {
         waitFor("the first sync") { hub.account.state.synced > 0 }
         assertNull(hub.account.state.syncError)
 
-        // Another device logs in: this one is told, sends what changed, and lets the profiles go.
-        val laptop = Device(user)
-        assertEquals("waiting", laptop.logIn())
+        // What changed is backed up, another device logs in, and this one is told and lets the profiles go.
         signIn("work", "changed")
         main { hub.account.touched("work") }
+        sync()
+        val laptop = Device(user)
+        assertEquals("active", laptop.logIn())
         sync()
         assertEquals("Test laptop", hub.account.state.movedTo)
         assertTrue(hub.profiles.names().isEmpty())
@@ -536,8 +664,6 @@ class AccountTest {
 
         // Back on the phone.
         main { hub.account.logIn(user, password) }
-        waitFor("the other device") { hub.account.state.waiting != null || hub.account.state.busy == null }
-        main { hub.account.takeOverNow() }
         waitFor("the login") { hub.account.state.busy == null && hub.account.state.synced > 0 }
         assertNull(hub.account.state.error)
         assertEquals(listOf("extra", "work"), hub.profiles.names())

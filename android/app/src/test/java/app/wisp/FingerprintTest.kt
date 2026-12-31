@@ -70,7 +70,7 @@ class FingerprintTest {
         var rs: File? = null
         while (dir != null && rs == null) { rs = File(dir, "src/fingerprint.rs").takeIf { it.isFile }; dir = dir.parentFile }
         if (rs == null) return
-        val text = rs.readText()
+        val text = rs.readText().replace("\r\n", "\n") // a Windows checkout
         val start = text.indexOf("const BODY: &str = r#\"") + "const BODY: &str = r#\"".length
         val body = text.substring(start, text.indexOf("\"#;", start))
         assertEquals(body, Fingerprint.BODY)

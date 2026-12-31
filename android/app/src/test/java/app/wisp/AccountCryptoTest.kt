@@ -5,6 +5,7 @@ import java.security.GeneralSecurityException
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Assert.assertThrows
 import org.junit.Test
 
@@ -54,5 +55,27 @@ class AccountCryptoTest {
     @Test fun usernamesAreCheckedAsTheServerDoes() {
         assertEquals("yash.d", AccountCrypto.user("  Yash.D "))
         for (bad in listOf("ab", "-abc", "a b c", "x".repeat(33))) assertNull(AccountCrypto.user(bad))
+    }
+
+    @Test fun recordsPackedByOtherPlatformsOpen() {
+        val id = (v["record"] as Map<*, *>)["id"] as String
+        for (m in v["made"] as List<*>) {
+            m as Map<*, *>
+            val opened = AccountCrypto.openRecord(b("data"), id, (m["version"] as Double).toLong(), hex(m["sealed"] as String))
+            assertEquals(m["by"] as String, m["text"], String(opened))
+        }
+    }
+
+    @Test fun aRecordIsPackedBeforeItIsLocked() {
+        val id = "0".repeat(32)
+        val sealed = AccountCrypto.sealRecord(b("data"), id, 1, "a".repeat(100_000).toByteArray())
+        assertTrue("it is not packed: ${sealed.size} bytes", sealed.size < 1_000)
+    }
+
+    @Test fun aRecordThatUnpacksPastTheLimitIsNotOpened() {
+        val id = "0".repeat(32)
+        fun lock(n: Int) = AccountCrypto.sealRecord(b("data"), id, 1, ByteArray(n))
+        assertEquals(AccountCrypto.UNPACKED_MAX, AccountCrypto.openRecord(b("data"), id, 1, lock(AccountCrypto.UNPACKED_MAX)).size)
+        assertThrows(GeneralSecurityException::class.java) { AccountCrypto.openRecord(b("data"), id, 1, lock(AccountCrypto.UNPACKED_MAX + 1)) }
     }
 }

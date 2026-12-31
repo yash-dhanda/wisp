@@ -54,7 +54,7 @@ private const val WARNING = "Anyone who logs in to this account gets all your pr
 private const val STAYS = "Downloads do not travel, and sites that keep their login in IndexedDB (WhatsApp Web, for one) ask to sign in again. Sites may also ask when a login appears on another kind of device."
 
 /** Whether wisp may be used now, or the account screen is in front. */
-fun accountGate(a: AccountState) = !a.active || a.recovery != null || a.busy != null || a.waiting != null || a.unsaved.isNotEmpty()
+fun accountGate(a: AccountState) = !a.active || a.recovery != null || a.busy != null || a.unsaved.isNotEmpty()
 
 @Composable
 private fun Title(text: String) = Text(text, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.semantics { heading() })
@@ -102,12 +102,6 @@ fun AccountScreen(hub: Hub, a: AccountState, profiles: Int, onCopy: (String) -> 
                     }
                     Button(onClick = { account.recoverySaved() }, enabled = saved && a.busy == null, modifier = Modifier.fillMaxWidth()) { Text("Continue") }
                 }
-                a.waiting != null -> {
-                    Title("Getting the latest from ${a.waiting}…")
-                    Note("It is sending what changed there.")
-                    LinearProgressIndicator(Modifier.fillMaxWidth())
-                    TextButton(onClick = { account.takeOverNow() }) { Text("Don't wait") }
-                }
                 a.unsaved.isNotEmpty() -> {
                     Title("Not saved yet")
                     Danger("Changes are not saved for: ${a.unsaved.joinToString()}. Logging out removes them from this phone.")
@@ -126,7 +120,7 @@ fun AccountScreen(hub: Hub, a: AccountState, profiles: Int, onCopy: (String) -> 
                     else if (a.again) Text("Log in again. Your profiles are still on this phone.")
                     else if (profiles > 0) Text("Make an account to keep using wisp. Your ${plural(profiles, "profile")} ${if (profiles == 1) "moves" else "move"} into it, and you can log in with the same username and password on your other devices.")
                     else Note("Your profiles belong to your account, and are there on every device you log in on.")
-                    if (a.kept.isNotEmpty()) Danger("These could not be sent and stay on this phone: ${a.kept.joinToString()}.")
+                    if (a.kept.isNotEmpty()) Danger("Changed here since the last backup, so they stay on this phone: ${a.kept.joinToString()}. Log in here again to save them.")
                     Spacer(Modifier.height(4.dp))
                     if (moved != null || a.again) {
                         Button(onClick = { page = "in" }, modifier = Modifier.fillMaxWidth()) { Text("Log in") }
@@ -140,6 +134,8 @@ fun AccountScreen(hub: Hub, a: AccountState, profiles: Int, onCopy: (String) -> 
                     val forgot = page == "forgot"
                     Title(if (new) "Make an account" else if (forgot) "Forgot the password" else "Log in")
                     Danger(WARNING)
+                    if (forgot) Note("What your other device has not backed up is not in the account.")
+                    else if (!new) Note("Press Back up on your other device first.")
                     Field("Username", user) { user = it }
                     if (forgot) Field("Recovery code", code) { code = it }
                     Field(if (forgot) "New password" else "Password", password, secret = true) { password = it }
@@ -180,9 +176,10 @@ fun AccountDialog(hub: Hub, a: AccountState, onDone: () -> Unit) {
                     "" -> {
                         Text(a.user.orEmpty(), style = MaterialTheme.typography.titleMedium)
                         Note("This device: ${android.os.Build.MODEL}")
-                        Note(if (a.synced == 0L) "Not synced yet" else "Last synced ${DateUtils.getRelativeTimeSpanString(a.synced)}")
+                        Note(if (a.synced == 0L) "Not backed up yet" else "Last backed up ${DateUtils.getRelativeTimeSpanString(a.synced)}")
+                        hub.account.notBackedUp().takeIf { it.isNotEmpty() }?.let { Note("Only on this device until backed up: ${it.joinToString()}") }
                         a.syncError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                        OutlinedButton(onClick = { syncing = true; said = null; hub.account.sync { syncing = false; said = it ?: "Synced." } }, enabled = !syncing, modifier = Modifier.fillMaxWidth()) { Text(if (syncing) "Syncing…" else "Sync now") }
+                        OutlinedButton(onClick = { syncing = true; said = null; hub.account.sync { syncing = false; said = it ?: "Backed up." } }, enabled = !syncing, modifier = Modifier.fillMaxWidth()) { Text(if (syncing) "Backing up…" else "Back up") }
                         OutlinedButton(onClick = { said = null; page = "password" }, modifier = Modifier.fillMaxWidth()) { Text("Change password") }
                         OutlinedButton(onClick = { said = null; page = "out" }, modifier = Modifier.fillMaxWidth()) { Text("Log out") }
                         TextButton(onClick = { said = null; old = ""; page = "delete" }) { Text("Delete account", color = MaterialTheme.colorScheme.error) }
@@ -194,7 +191,7 @@ fun AccountDialog(hub: Hub, a: AccountState, onDone: () -> Unit) {
                         TextButton(onClick = { page = "" }) { Text("Back") }
                     }
                     "out" -> {
-                        Note("wisp saves your profiles to the account, then removes them from this phone.")
+                        Note("wisp backs your profiles up to the account, then removes them from this phone.")
                         Note(STAYS)
                         Button(onClick = { onDone(); hub.account.logOut() }) { Text("Log out") }
                         TextButton(onClick = { page = "" }) { Text("Back") }
