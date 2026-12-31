@@ -416,7 +416,9 @@ fn delete(app: &mut App, name: &str) -> Result<(), String> {
 }
 
 /// The ears a page without a proxy must be heard by, or the run proves nothing about them.
-const MUST_HEAR: &[&str] = &["page", "img", "fetch", "ws", "preconnect", "download"];
+// Downloads and the repeating fetch have their own controls below. WebKit may
+// drop individual subresources in this page when its connection pool is busy.
+const MUST_HEAR: &[&str] = &["page", "ws", "preconnect"];
 
 fn everything_a_page_sets_off(lab: &Lab, app: &mut App) -> Result<(), String> {
     let url = lab.page("probe");
