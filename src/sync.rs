@@ -1154,6 +1154,8 @@ mod tests {
         mute: Vec<String>,
         /// What happens while the profile of this name is read, once: the user or the server goes on.
         meanwhile: Option<(String, Meanwhile)>,
+        /// Profiles with an open page.
+        live: std::collections::BTreeSet<String>,
         /// The password store gives no proxy password now.
         no_passwords: bool,
         /// As the app: changed since it was last read, so not to be counted as saved.
@@ -1210,9 +1212,11 @@ mod tests {
             self.files.empty_trash();
             Ok(())
         }
-        fn clean(&mut self, id: String, _: bool) -> Result<(), Fault> {
-            let changed = self.files.find(&id).is_some_and(|n| self.touched.lock().unwrap().contains(&n));
-            if changed { Ok(()) } else { self.files.clean(&id, false).map_err(io_fault) }
+        fn clean(&mut self, id: String, leaving: bool) -> Result<(), Fault> {
+            let name = self.files.find(&id);
+            let changed = name.as_ref().is_some_and(|n| self.touched.lock().unwrap().contains(n));
+            let awake = !leaving && name.is_some_and(|n| self.live.contains(&n));
+            if changed { Ok(()) } else { self.files.clean(&id, awake).map_err(io_fault) }
         }
         fn progress(&mut self, _: &'static str, _: usize, _: usize) {}
         fn pulled(&mut self) {}
@@ -1224,7 +1228,7 @@ mod tests {
             let root = std::env::temp_dir().join(format!("wisp-sync-{}-{}", std::process::id(), NEXT.fetch_add(1, SeqCst)));
             let _ = fs::remove_dir_all(&root);
             fs::create_dir_all(root.join(DIR)).unwrap();
-            Device { files: Files::new(&root), token: format!("{token:_<43}"), data, mute: Vec::new(), meanwhile: None, no_passwords: false, touched: Arc::default() }
+            Device { files: Files::new(&root), token: format!("{token:_<43}"), data, mute: Vec::new(), meanwhile: None, no_passwords: false, touched: Arc::default(), live: Default::default() }
         }
         fn with(self, wire: &Fake, state: &'static str) -> Device {
             wire.login(&self.token, state);
@@ -2210,6 +2214,33 @@ mod tests {
         let mut c = Device::new("c", data).with(&wire, "active");
         synced(c.sync(&wire, Goal::Full));
         assert_eq!(c.all(), pairs(&[("aaa", "a 2"), ("bbb", "new one"), ("old", "b 2")]));
+    }
+
+    #[test]
+    fn a_new_profile_with_an_open_page_goes_from_a_replaced_device_once_the_account_has_it() {
+        let (wire, data) = (Fake::default(), account::random());
+        let mut a = Device::new("a", data).with(&wire, "active");
+        a.sign_in("new", "1");
+        a.live.insert("new".into());
+        wire.set(&a.token, "replaced");
+        assert!(matches!(a.sync(&wire, Goal::Look), Ok(End::Replaced(_, left)) if left.is_empty()));
+        a.leave().unwrap();
+        assert!(a.files.names().is_empty(), "it would be in use on two devices: {:?}", a.files.names());
+    }
+
+    #[test]
+    fn one_deleted_while_a_replaced_device_finishes_is_not_named_as_left_behind() {
+        let (wire, data) = (Fake::default(), account::random());
+        let mut a = Device::new("a", data).with(&wire, "active");
+        a.sign_in("aaa", "1");
+        a.sign_in("zzz", "1");
+        synced(a.sync(&wire, Goal::Full));
+        a.sign_in("aaa", "2");
+        a.sign_in("zzz", "2");
+        wire.set(&a.token, "replaced");
+        a.meanwhile = Some(("aaa".into(), Box::new(|a: &Device| a.files.discard(Some("zzz")).unwrap())));
+        let Ok(End::Replaced(_, left)) = a.sync(&wire, Goal::Look) else { panic!() };
+        assert_eq!(names(&left), ["aaa"]);
     }
 
     #[test]
