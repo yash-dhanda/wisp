@@ -21,6 +21,10 @@ struct UserScript: Equatable, Identifiable {
 final class ScriptStore {
     private let root: URL
     private var scripts: [UserScript] = []
+    /// Lines of the index whose script is there and could not be read: they stay in it.
+    private var unread: [String] = []
+    /// The index itself could not be read: it is not written over.
+    private var closed = false
     private var tokens: [String: String] = [:] // per script, made this run, never written to disk
 
     struct Refused: LocalizedError {
@@ -29,10 +33,15 @@ final class ScriptStore {
 
     init(root: URL) {
         self.root = root
+        do { _ = try readKept(file("index")) } catch { closed = true }
         for line in (read("index") ?? "").split(separator: "\n") {
             let p = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
-            guard p.count == 4, p[0].range(of: "^[0-9a-f]{12}\\z", options: .regularExpression) != nil,
-                  let source = read("\(p[0]).user.js"), let meta = parseMetadata(source) else { continue }
+            guard p.count == 4, p[0].range(of: "^[0-9a-f]{12}\\z", options: .regularExpression) != nil else { continue }
+            do { _ = (try readKept(file("\(p[0]).user.js")), try readKept(file("\(p[0]).req"))) } catch {
+                unread.append(String(line))
+                continue
+            }
+            guard let source = read("\(p[0]).user.js"), let meta = parseMetadata(source) else { continue }
             scripts.append(UserScript(id: p[0], meta: meta, source: source, required: read("\(p[0]).req") ?? "", enabled: p[1] != "0",
                                       off: Set(p[2].split(separator: ",").map(String.init).filter(validName)), sourceUrl: p[3]))
         }
@@ -46,9 +55,10 @@ final class ScriptStore {
     }
 
     private func saveIndex() {
+        if closed { return }
         let lines = scripts.map { s in
             [s.id, s.enabled ? "1" : "0", s.off.sorted().joined(separator: ","), s.sourceUrl.filter { !"\t\r\n".contains($0) }].joined(separator: "\t")
-        }
+        } + unread.filter { line in !scripts.contains { line.hasPrefix($0.id) } }
         try? write("index", lines.joined(separator: "\n"))
     }
 

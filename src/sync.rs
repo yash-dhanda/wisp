@@ -243,7 +243,8 @@ impl Files {
         let dir = self.dir(name.as_deref());
         let id = self.id_in(&dir);
         let (version, mark, waits, used) = head(&dir).map_or_else(Default::default, |(h, _)| (h.version, h.mark, h.waits, h.used));
-        let letters = fs::read_to_string(dir.join(CHANGED)).unwrap_or_default();
+        // Not to be read now: then it may have changed. Taken for unchanged, it could go from this device unsent.
+        let letters = network::text_kept(&dir.join(CHANGED)).map_or_else(|_| "sl".to_string(), Option::unwrap_or_default);
         let sending = fs::read_to_string(dir.join(SENDING)).ok().and_then(|t| t.split_once(' ').and_then(|(v, m)| Some((v.parse().ok()?, m.split(' ').map(str::to_string).collect()))));
         let on = |letter| letters.contains(letter);
         Item { name, id, version, mark, waits, used, settings: on('s'), logins: on('l'), awake: on('a'), big: on('b'), older: on('o'), sending }
@@ -284,7 +285,7 @@ impl Files {
     /// Remember something about a profile: letters of `account_changed`.
     pub fn note(&self, name: Option<&str>, letters: &str) -> io::Result<()> {
         let file = self.dir(name).join(CHANGED);
-        let mut now = fs::read_to_string(&file).unwrap_or_default();
+        let mut now = network::text_kept(&file)?.unwrap_or_default();
         let new: String = letters.chars().filter(|l| !now.contains(*l)).collect();
         if new.is_empty() {
             return Ok(());
@@ -307,8 +308,13 @@ impl Files {
 
     /// The bookmarks as they are now.
     pub fn bookmarks(&self, data: Option<&Key>) -> Vec<Page> {
-        let text = fs::read_to_string(self.dir(None).join(MARKS)).ok().or_else(|| self.common_base(data?));
-        text.map(|t| record::bookmarks(&t)).unwrap_or_default()
+        self.bookmarks_kept(data).unwrap_or_default()
+    }
+
+    /// The same, to change them and save them again: then a list that cannot be read is not an empty one.
+    pub fn bookmarks_kept(&self, data: Option<&Key>) -> io::Result<Vec<Page>> {
+        let text = network::text_kept(&self.dir(None).join(MARKS))?.or_else(|| self.common_base(data?));
+        Ok(text.map(|t| record::bookmarks(&t)).unwrap_or_default())
     }
 
     fn write_marks(&self, pages: &[Page]) -> io::Result<()> {
@@ -320,6 +326,7 @@ impl Files {
     /// The user added or removed one.
     pub fn set_bookmarks(&self, pages: &[Page]) -> io::Result<()> {
         fs::create_dir_all(self.dir(None))?;
+        network::read_kept(&self.dir(None).join(MARKS))?; // `pages` is then not the whole list
         self.note(None, "se")?; // first: written and not noted, it would never be sent
         self.write_marks(pages)
     }
@@ -327,7 +334,7 @@ impl Files {
     /// The shared record as it should be sent now. None: what it is built on cannot be read.
     fn common_now(&self, data: &Key) -> io::Result<Option<String>> {
         let file = self.dir(None).join(CHANGED);
-        let letters = fs::read_to_string(&file).unwrap_or_default();
+        let letters = network::text_kept(&file)?.unwrap_or_default();
         if letters.contains('e') {
             self.jot(&file, letters.replace('e', "").as_bytes())?;
         }
@@ -335,7 +342,7 @@ impl Files {
         if base.is_none() && self.held(None).is_some_and(|h| !h.sealed.is_empty()) {
             return Ok(None);
         }
-        let marks = fs::read_to_string(self.dir(None).join(MARKS)).ok();
+        let marks = network::text_kept(&self.dir(None).join(MARKS))?;
         Ok(match marks {
             Some(marks) => record::with_bookmarks(base.as_deref(), &record::bookmarks(&marks)),
             None => base,
@@ -482,7 +489,7 @@ impl Files {
     }
 
     /// What the folder of a profile says about it.
-    pub fn local(&self, name: &str) -> Local {
+    pub fn local(&self, name: &str) -> io::Result<Local> {
         let dir = self.root.join(name);
         let text = |file: &str| fs::read_to_string(dir.join(file)).ok().map(|t| t.trim().to_string());
         let locked = network::locked(&dir);
@@ -490,17 +497,17 @@ impl Files {
         // A login without its password: the Keychain does not give it now. That is no reason to tell the
         // account that there is none.
         let unread = !proxy.user.is_empty() && proxy.pass.is_empty() && network::has_secret(&dir);
-        Local {
+        Ok(Local {
             name: name.to_string(),
             pinned: dir.join(super::App::PINNED).exists(),
             lite: dir.join(super::App::LITE).exists(),
             locked,
             proxy: if unread || (locked && !proxy.is_on()) { None } else { Some(proxy) },
-            seed: crate::fingerprint::seed(&dir),
+            seed: crate::fingerprint::seed(&dir)?,
             last_url: text("last_url").filter(|u| u.starts_with("http")),
             zoom: text("zoom").and_then(|z| z.parse::<f64>().ok()).map(|z| format!("{:.0}", z * 100.0)),
             ads_on: text("ads_on").map(|t| t.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n")),
-        }
+        })
     }
 
     /// The profile is to open only with a proxy from now on; its settings follow. Noted as changed: the
@@ -624,6 +631,12 @@ impl Files {
         text.lines().filter_map(|l| l.split_once(' ').and_then(|(id, v)| Some((id.to_string(), v.parse().ok()?)))).collect()
     }
 
+    /// To add to it or take from it: one that cannot be read is not an empty one.
+    fn removed_kept(&self) -> io::Result<BTreeMap<String, u64>> {
+        network::read_kept(&self.home().join("removed"))?;
+        Ok(self.removed())
+    }
+
     fn set_removed(&self, all: &BTreeMap<String, u64>) -> io::Result<()> {
         let file = self.home().join("removed");
         if all.is_empty() {
@@ -640,13 +653,13 @@ impl Files {
         if version == 0 {
             return Ok(());
         }
-        let mut all = self.removed();
+        let mut all = self.removed_kept()?;
         all.insert(item.id, version);
         self.set_removed(&all)
     }
 
     pub fn forgot(&self, id: &str) -> io::Result<()> {
-        let mut all = self.removed();
+        let mut all = self.removed_kept()?;
         if all.remove(id).is_some() { self.set_removed(&all) } else { Ok(()) }
     }
 
@@ -877,7 +890,7 @@ impl<D: Desk> Sync<'_, D> {
         let mut trouble = |item: Option<&Item>, why: &str| left.push(Trouble { name: item.cloned().map(Item::title).unwrap_or_default(), why: why.to_string() });
 
         // What the server has that is newer.
-        let (items, removed) = self.desk.files(|f| Ok((f.items(), f.removed())))?;
+        let (items, removed) = self.desk.files(|f| Ok((f.items(), f.removed_kept()?)))?;
         let mine = |id: &str| items.iter().find(|i| i.id == id);
         let mut fetch = Vec::new();
         // No wisp deletes the shared record, and a server that keeps to its rules never has less of it
@@ -1395,7 +1408,7 @@ mod tests {
             let big = web.as_ref().filter(|v| v.len() > 4000);
             let storage: share::Storage = big.iter().map(|v| ("https://example.com".to_string(), vec![("k".to_string(), v.to_string())])).collect();
             let cookies = web.iter().flat_map(|v| (0..count(v)).map(|n| cookie(if v.len() > 4000 { "big" } else { v }, n))).collect();
-            let mut local = self.files.local(name);
+            let mut local = self.files.local(name).map_err(io_fault)?;
             if self.no_passwords && network::settings(&self.files.root.join(name)).is_on() {
                 local.proxy = None;
             }

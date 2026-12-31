@@ -1,5 +1,11 @@
 import Foundation
 
+/// What is in `file`, nil when there is none. Throws when there is one that cannot be read now, which is never a reason
+/// to make a new one in its place.
+func readKept(_ file: URL) throws -> Data? {
+    do { return try Data(contentsOf: file) } catch CocoaError.fileReadNoSuchFile { return nil }
+}
+
 /// The profiles on disk: one folder each under `root`, named by the profile. Same layout as desktop.
 final class Profiles {
     static let pinned = "pinned"
@@ -56,8 +62,9 @@ final class Profiles {
     /// The profile's WebKit data store id: made once (random) and kept in its folder as 16 bytes, so a
     /// rename keeps its logins. Same `store_id` file as the desktop macOS app.
     func storeID(_ name: String) throws -> UUID {
-        if let id = existingStoreID(name) { return id }
         let d = try dir(name)
+        // With another id the profile would be signed out everywhere, and be backed up like that.
+        if let id = Self.storeID(in: try readKept(d.appendingPathComponent("store_id"))) { return id }
         try fm.createDirectory(at: d, withIntermediateDirectories: true)
         let id = UUID()
         let data = withUnsafeBytes(of: id.uuid) { Data($0) }
@@ -67,11 +74,23 @@ final class Profiles {
 
     /// The id if the profile has one; never makes one (deleting must not create files).
     func existingStoreID(_ name: String) -> UUID? {
-        guard let d = try? dir(name),
-              let data = try? Data(contentsOf: d.appendingPathComponent("store_id")),
-              data.count == 16 else { return nil }
+        guard let d = try? dir(name) else { return nil }
+        return Self.storeID(in: try? readKept(d.appendingPathComponent("store_id")))
+    }
+
+    private static func storeID(in data: Data?) -> UUID? {
+        guard let data, data.count == 16 else { return nil }
         if data.allSatisfy({ $0 == 0 }) { return nil }
         return data.withUnsafeBytes { UUID(uuid: $0.loadUnaligned(as: uuid_t.self)) }
+    }
+
+    /// The stores that belong to a profile. Any other may be removed, so it throws when one cannot be told.
+    func ownedStores() throws -> Set<UUID> {
+        var ids: Set<UUID> = []
+        for name in try fm.contentsOfDirectory(atPath: root.path) where validName(name) {
+            if let id = Self.storeID(in: try readKept(root.appendingPathComponent(name).appendingPathComponent("store_id"))) { ids.insert(id) }
+        }
+        return ids
     }
 
     /// The profile's look-alike seed: 16 random bytes made once and kept in its folder as `fp_seed` (the
@@ -79,7 +98,7 @@ final class Profiles {
     func fingerprintSeed(_ name: String) throws -> [UInt8] {
         let d = try dir(name)
         let file = d.appendingPathComponent("fp_seed")
-        if let data = try? Data(contentsOf: file), data.count == 16 { return [UInt8](data) }
+        if let data = try readKept(file), data.count == 16 { return [UInt8](data) }
         try fm.createDirectory(at: d, withIntermediateDirectories: true)
         var gen = SystemRandomNumberGenerator()
         let seed = (0..<16).map { _ in UInt8.random(in: 0...255, using: &gen) }

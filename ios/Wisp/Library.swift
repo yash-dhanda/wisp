@@ -53,6 +53,8 @@ extension Profiles {
 
     private func writePages(_ file: URL, _ pages: [Page]) {
         let lines = pages.map { $0.url + "\t" + $0.title.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
+        // A list that is there and cannot be read now is longer than `pages`.
+        do { _ = try readKept(file) } catch { return }
         try? lines.joined(separator: "\n").write(to: file, atomically: true, encoding: .utf8)
     }
 

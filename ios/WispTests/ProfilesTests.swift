@@ -25,6 +25,50 @@ final class ProfilesTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.deletingLastPathComponent().appendingPathComponent("x").path))
     }
 
+    /// What is there and cannot be read now (iOS keeps files shut until the first unlock after a restart) is not replaced.
+    private func shut(_ path: String, _ body: () throws -> Void) throws {
+        let file = root.appendingPathComponent(path).path
+        let mode = try XCTUnwrap(FileManager.default.attributesOfItem(atPath: file)[.posixPermissions])
+        try FileManager.default.setAttributes([.posixPermissions: 0o200], ofItemAtPath: file)
+        try body()
+        try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: file)
+    }
+
+    func testAnIdOrLookThatCannotBeReadIsNotReplaced() throws {
+        try p.create("a")
+        let id = try p.storeID("a"), seed = try p.fingerprintSeed("a")
+        try shut("a/store_id") { XCTAssertThrowsError(try p.storeID("a")) }
+        try shut("a/fp_seed") { XCTAssertThrowsError(try p.fingerprintSeed("a")) }
+        XCTAssertEqual(try p.storeID("a"), id)
+        XCTAssertEqual(try p.fingerprintSeed("a"), seed)
+    }
+
+    func testAListThatCannotBeReadIsNotWrittenOver() throws {
+        let a = Page(url: "https://a.test/", title: "a"), b = Page(url: "https://b.test/", title: "b")
+        p.saveBookmarks([a])
+        try shut(".bookmarks") { p.saveBookmarks([b] + p.bookmarks()) }
+        XCTAssertEqual(p.bookmarks(), [a])
+
+        let folder = root.appendingPathComponent(".scripts")
+        func script(_ name: String) -> String { "// ==UserScript==\n// @name \(name)\n// @match *://*/*\n// ==/UserScript==\n1" }
+        func install(_ name: String) throws { _ = try ScriptStore(root: folder).install(script(name), required: "", sourceUrl: "") }
+        try install("one")
+        let id = try XCTUnwrap(ScriptStore(root: folder).list().first).id
+        try shut(".scripts/index") { try? install("two") }
+        try shut(".scripts/\(id).user.js") { try install("three") }
+        XCTAssertEqual(Set(ScriptStore(root: folder).list().map(\.meta.name)), ["one", "three"])
+    }
+
+    /// Stores that are not in this list are removed when wisp starts.
+    func testNoStoreIsLeftOutOfTheOwnedOnesUnseen() throws {
+        try p.create("a"); try p.create("b"); try p.create("new")
+        let ids = Set([try p.storeID("a"), try p.storeID("b")])
+        XCTAssertEqual(try p.ownedStores(), ids)
+        try shut("a/store_id") { XCTAssertThrowsError(try p.ownedStores()) }
+        try shut("") { XCTAssertThrowsError(try p.ownedStores()) }
+        XCTAssertEqual(try p.ownedStores(), ids)
+    }
+
     func testStoreIdIsStablePerProfileAndSurvivesRename() throws {
         try p.create("a"); try p.create("b")
         let id = try p.storeID("a")

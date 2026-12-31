@@ -1000,7 +1000,7 @@ impl App {
             texts,
             pinned: self.pinned.contains(name),
             lite: self.lite.contains(name),
-            seed: Some(crate::fingerprint::seed(&dir)),
+            seed: Some(crate::fingerprint::seed(&dir)?),
             proxy: if choice.proxy { proxy.clone() } else { network::Proxy::default() },
             locked: proxy.is_on(),
             cookies,

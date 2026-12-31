@@ -11,6 +11,7 @@
 //! Scripts are untrusted text: they are shown with `textContent`, embedded in the wrapper only
 //! through `js_string`, and never run by wisp itself.
 
+use crate::network;
 use std::{
     collections::BTreeSet,
     fs,
@@ -459,35 +460,52 @@ pub fn valid_id(id: &str) -> bool {
 pub struct Library {
     dir: PathBuf,
     pub scripts: Vec<Installed>,
+    /// Lines of the index whose script is there and could not be read: they stay in it.
+    unread: Vec<String>,
+    /// The index itself could not be read: it is not written over.
+    closed: bool,
 }
 
 impl Library {
     /// Read the folder: the index says which scripts exist and how they are switched; a script
-    /// whose file is missing or unreadable is dropped.
+    /// whose file is missing or damaged is dropped.
     pub fn open(dir: &Path) -> Library {
-        let mut scripts = Vec::new();
-        for line in fs::read_to_string(dir.join(INDEX)).unwrap_or_default().lines() {
+        let (mut scripts, mut unread) = (Vec::new(), Vec::new());
+        let index = network::text_kept(&dir.join(INDEX));
+        let closed = index.is_err();
+        for line in index.ok().flatten().unwrap_or_default().lines() {
             let mut cols = line.split('\t');
             let (Some(id), Some(on)) = (cols.next(), cols.next()) else { continue };
             if !valid_id(id) || scripts.iter().any(|s: &Installed| s.id == id) {
                 continue;
             }
             let off = cols.next().unwrap_or("").split(',').filter(|n| !n.is_empty()).map(String::from).collect();
-            let Ok(source) = fs::read_to_string(dir.join(format!("{id}.user.js"))) else { continue };
+            let file = |ext: &str| network::text_kept(&dir.join(format!("{id}.{ext}")));
+            let (source, require, resources) = match (file("user.js"), file("req.js"), file("res.js")) {
+                (Ok(Some(source)), Ok(require), Ok(resources)) => (source, require.unwrap_or_default(), resources.unwrap_or_default()),
+                (Ok(None), ..) => continue,
+                _ => {
+                    unread.push(line.to_string());
+                    continue;
+                }
+            };
             let Ok(meta) = parse(&source) else { continue };
-            let require = fs::read_to_string(dir.join(format!("{id}.req.js"))).unwrap_or_default();
-            let resources = fs::read_to_string(dir.join(format!("{id}.res.js"))).unwrap_or_default();
             scripts.push(Installed { id: id.to_string(), meta, source, require, resources, enabled: on == "1", off });
         }
         scripts.truncate(MAX_SCRIPTS);
-        Library { dir: dir.to_path_buf(), scripts }
+        Library { dir: dir.to_path_buf(), scripts, unread, closed }
     }
 
     fn save_index(&self) -> Result<(), String> {
+        if self.closed {
+            return Err("wisp could not read its list of scripts when it started. Quit wisp and open it again.".into());
+        }
+        let listed = |line: &&String| !self.scripts.iter().any(|s| line.starts_with(&s.id));
         let text: String = self
             .scripts
             .iter()
             .map(|s| format!("{}\t{}\t{}\n", s.id, u8::from(s.enabled), s.off.iter().cloned().collect::<Vec<_>>().join(",")))
+            .chain(self.unread.iter().filter(listed).map(|line| format!("{line}\n")))
             .collect();
         write_file(&self.dir.join(INDEX), &text)
     }

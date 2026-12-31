@@ -405,12 +405,12 @@ final class Hub: NSObject, ObservableObject {
     func toggleBookmark() {
         guard let view = current(), let url = address(view) else { return }
         if bookmarks.contains(where: { $0.url == url }) { return removeBookmark(url) }
-        setBookmarks([Page(url: url, title: view.title ?? "")] + bookmarks)
+        setBookmarks([Page(url: url, title: view.title ?? "")] + profiles.bookmarks())
         account?.touchBookmarks()
     }
 
     func removeBookmark(_ url: String) {
-        setBookmarks(bookmarks.filter { $0.url != url })
+        setBookmarks(profiles.bookmarks().filter { $0.url != url })
         account?.touchBookmarks()
     }
 
@@ -760,7 +760,7 @@ final class Hub: NSObject, ObservableObject {
             let ids = await withCheckedContinuation { (k: CheckedContinuation<[UUID], Never>) in
                 WKWebsiteDataStore.fetchAllDataStoreIdentifiers { k.resume(returning: $0) }
             }
-            let keep = Set(self.profiles.names().compactMap { self.profiles.existingStoreID($0) })
+            guard let keep = try? self.profiles.ownedStores() else { return } // not to be told now: next time
             for id in ids where !keep.contains(id) { try? await WKWebsiteDataStore.remove(forIdentifier: id) }
         }
     }

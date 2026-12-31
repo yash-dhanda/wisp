@@ -262,6 +262,26 @@ pub fn with_stored_pass(dir: &Path, mut proxy: Proxy) -> io::Result<Proxy> {
     Ok(proxy)
 }
 
+/// What is in `path`; None: there is no such file. An error means there is one that cannot be read now
+/// (another program has it for a moment, too many files are open): never a reason to make a new one.
+pub fn read_kept(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    let mut tries = 0;
+    loop {
+        match fs::read(path) {
+            Ok(bytes) => return Ok(Some(bytes)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) if tries == 2 => return Err(io::Error::new(e.kind(), format!("{} cannot be read now: {e}", path.file_name().unwrap_or_default().display()))),
+            Err(_) => tries += 1,
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+/// The same for text. Anything that is not text is damaged, and is as good as not there.
+pub fn text_kept(path: &Path) -> io::Result<Option<String>> {
+    Ok(read_kept(path)?.and_then(|bytes| String::from_utf8(bytes).ok()))
+}
+
 /// Write `data` to `path` so a reader sees the old file or the new one, never half of it: write a
 /// sibling `.tmp`, then rename it over. `private` makes it readable by the owner only (unix).
 pub fn write_atomic(path: &Path, data: &[u8], private: bool) -> io::Result<()> {
@@ -910,7 +930,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join(FILE), "kind=http\nhost=proxy.example.com\nport=8080\nuser=alice\n").unwrap();
-        assert!(crate::sync::Files::new(dir.parent().unwrap()).local(dir.file_name().unwrap().to_str().unwrap()).locked, "its record would let another device go direct");
+        assert!(crate::sync::Files::new(dir.parent().unwrap()).local(dir.file_name().unwrap().to_str().unwrap()).unwrap().locked, "its record would let another device go direct");
         fs::write(dir.join(FILE), "kind=nonsense\n").unwrap();
         assert_eq!(load_checked(&dir).unwrap_err(), LOCK_LOST, "a damaged one is not a reason to go direct");
         let _ = fs::remove_dir_all(&dir);

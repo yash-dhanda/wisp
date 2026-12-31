@@ -370,7 +370,8 @@ fn inside_at_depth(dir: &Path, path: &Path, depth: usize) -> bool {
 fn store_id(dir: &Path) -> std::io::Result<[u8; 16]> {
     use std::hash::{BuildHasher, Hasher, RandomState};
     let file = dir.join("store_id");
-    if let Some(id) = fs::read(&file).ok().and_then(|bytes| <[u8; 16]>::try_from(bytes).ok()) {
+    // With another id the profile would be signed out everywhere, and be backed up like that.
+    if let Some(id) = network::read_kept(&file)?.and_then(|bytes| <[u8; 16]>::try_from(bytes).ok()) {
         return Ok(id);
     }
     // Each RandomState carries fresh random keys: unique ids without a dependency. Not a secret.
@@ -378,7 +379,7 @@ fn store_id(dir: &Path) -> std::io::Result<[u8; 16]> {
     let mut id = [0u8; 16];
     id[..8].copy_from_slice(&random());
     id[8..].copy_from_slice(&random());
-    fs::write(&file, id)?;
+    network::write_atomic(&file, &id, false)?;
     #[cfg(target_os = "macos")]
     stores::made(&id);
     Ok(id)
@@ -942,7 +943,7 @@ impl App {
             })
             // Its own device and browser look, kept for the life of the profile (see fingerprint.rs).
             // In every frame: wry's plain call is for the page alone, and a blank frame would tell.
-            .with_initialization_script_for_main_only(fingerprint::script(&fingerprint::seed(&dir), true), false)
+            .with_initialization_script_for_main_only(fingerprint::script(&fingerprint::seed(&dir)?, true), false)
             // Camera and the like: the engine asks the user, for each site. Without this wry tells macOS yes.
             .with_permission_handler(|_| wry::PermissionResponse::Default)
             // Pages are untrusted: this one fixed word is all they can say to wisp.
@@ -1426,7 +1427,7 @@ impl App {
         let _ = if pending.is_empty() {
             fs::remove_file(file)
         } else {
-            fs::write(file, pending.keys().flatten().copied().collect::<Vec<u8>>())
+            network::write_atomic(file, &pending.keys().flatten().copied().collect::<Vec<u8>>(), false)
         };
     }
 
@@ -2773,6 +2774,67 @@ mod tests {
         left.sort();
         assert_eq!(left, ["account_record", "last_url", "network", "proxy_lock"]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Something else can have a file for a moment, or this app too many open.
+    #[cfg(unix)]
+    #[test]
+    fn what_cannot_be_read_now_is_not_replaced() {
+        use crate::{sync::Files, userscripts::Library};
+        use std::{fs, os::unix::fs::PermissionsExt};
+        let root = std::env::temp_dir().join(format!("wisp-unread-{}", std::process::id()));
+        let dir = root.join("work");
+        fs::create_dir_all(&dir).unwrap();
+        let readable = |file: &std::path::Path, yes: bool| fs::set_permissions(file, fs::Permissions::from_mode(if yes { 0o600 } else { 0o200 })).unwrap();
+        let mut wrong = Vec::new();
+        let mut kept = |what: &'static str, file: std::path::PathBuf, change: &mut dyn FnMut() -> bool| {
+            let before = fs::read(&file).unwrap();
+            readable(&file, false);
+            let done = change();
+            readable(&file, true);
+            if done || fs::read(&file).unwrap() != before {
+                wrong.push(what);
+            }
+        };
+        super::store_id(&dir).unwrap();
+        kept("the logins", dir.join("store_id"), &mut || super::store_id(&dir).is_ok());
+        let _ = crate::fingerprint::seed(&dir);
+        kept("the look", dir.join("fp_seed"), &mut || {
+            let _ = crate::fingerprint::seed(&dir);
+            false
+        });
+
+        let files = Files::new(&root);
+        let page = |n: &str| (format!("https://{n}.example/"), n.to_string());
+        files.set_bookmarks(&[page("a"), page("b")]).unwrap();
+        kept("the bookmarks", root.join(".account/common/bookmarks"), &mut || {
+            let mut all = files.bookmarks(None);
+            all.push(page("c"));
+            files.set_bookmarks(&all).is_ok()
+        });
+
+        let scripts = root.join(".scripts");
+        let source = |name: &str| format!("// ==UserScript==\n// @name {name}\n// @match *://*/*\n// ==/UserScript==\n");
+        let mut library = Library::open(&scripts);
+        let first = library.install(&source("one"), "", "").unwrap();
+        kept("the list of scripts", scripts.join("index"), &mut || Library::open(&scripts).install(&source("two"), "", "").is_ok());
+        let file = scripts.join(format!("{first}.user.js"));
+        readable(&file, false);
+        Library::open(&scripts).install(&source("three"), "", "").unwrap();
+        readable(&file, true);
+        if Library::open(&scripts).get(&first).is_none() {
+            wrong.push("a script");
+        }
+
+        files.note(Some("work"), "l").unwrap();
+        let note = dir.join("account_changed");
+        readable(&note, false);
+        if !files.item(Some("work".into())).logins {
+            wrong.push("that a login changed");
+        }
+        readable(&note, true);
+        let _ = fs::remove_dir_all(&root);
+        assert!(wrong.is_empty(), "lost: {wrong:?}");
     }
 
     #[test]

@@ -299,7 +299,7 @@ fn look(app: &mut App, site: &Site) -> Result<(), String> {
     let site = Site::start().map_err(|e| format!("setup: {e}, beside {}", site.port))?;
     turn(|| app.open("look", Some(&site.page("look")))).map_err(|e| e.to_string())?;
     wait(&site, "the page", || site.count("/ck?") == 1)?;
-    let seed = crate::fingerprint::seed(&app.root.join("look"));
+    let seed = crate::fingerprint::seed(&app.root.join("look")).map_err(|e| e.to_string())?;
     let t = crate::fingerprint::traits(&seed);
     let want = format!("\"{} {} {} {}\"", t.cores, t.memory, t.screen.0, t.screen.1);
     const SEES: &str = "(w=>[w.navigator.hardwareConcurrency,w.navigator.deviceMemory,w.screen.width,w.screen.height].join(' '))";
@@ -322,7 +322,7 @@ fn look(app: &mut App, site: &Site) -> Result<(), String> {
         wait(&site, "the second page", || site.count("/ck?") == 2)?;
         let mut pictures = Vec::new();
         for name in ["look", "look2"] {
-            let t = crate::fingerprint::traits(&crate::fingerprint::seed(&app.root.join(name)));
+            let t = crate::fingerprint::traits(&crate::fingerprint::seed(&app.root.join(name)).map_err(|e| e.to_string())?);
             let page = &app.live.get(name).ok_or("the profile is not awake")?.view;
             ask(page, include_str!("looktest.js"))?;
             wait(&site, "the workers", || ask(page, "'n: '+Object.keys(W).length").is_ok_and(|n| n == "\"n: 11\""))

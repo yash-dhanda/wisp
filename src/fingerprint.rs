@@ -10,23 +10,26 @@
 //! It cannot change the network address (that is what the profile's proxy is for), nor what the
 //! engine itself looks like on the wire, nor the fonts the system has.
 
+use crate::network;
+#[cfg(test)]
 use std::fs;
-use std::path::Path;
+use std::{io, path::Path};
 
-/// The profile's seed: 16 random bytes made once, kept in `fp_seed`.
-pub fn seed(dir: &Path) -> [u8; 16] {
+/// The profile's seed: 16 random bytes made once, kept in `fp_seed`. An error when it cannot be read or
+/// kept now: with another one the profile would be another device to the sites it is signed in to.
+pub fn seed(dir: &Path) -> io::Result<[u8; 16]> {
     use std::hash::{BuildHasher, Hasher, RandomState};
     let file = dir.join("fp_seed");
-    if let Some(s) = fs::read(&file).ok().and_then(|b| <[u8; 16]>::try_from(b).ok()) {
-        return s;
+    if let Some(s) = network::read_kept(&file)?.and_then(|b| <[u8; 16]>::try_from(b).ok()) {
+        return Ok(s);
     }
     // Each RandomState carries fresh random keys: no dependency needed. Not a secret.
     let random = || RandomState::new().build_hasher().finish().to_ne_bytes();
     let mut s = [0u8; 16];
     s[..8].copy_from_slice(&random());
     s[8..].copy_from_slice(&random());
-    let _ = fs::write(&file, s);
-    s
+    network::write_atomic(&file, &s, false)?;
+    Ok(s)
 }
 
 /// Screen sizes that real desktops have.
@@ -148,8 +151,8 @@ mod tests {
         let (a, b) = (root.join("a"), root.join("b"));
         fs::create_dir_all(&a).unwrap();
         fs::create_dir_all(&b).unwrap();
-        assert_eq!(seed(&a), seed(&a), "the same profile keeps its seed");
-        assert_ne!(seed(&a), seed(&b), "another profile gets another one");
+        assert_eq!(seed(&a).unwrap(), seed(&a).unwrap(), "the same profile keeps its seed");
+        assert_ne!(seed(&a).unwrap(), seed(&b).unwrap(), "another profile gets another one");
         let _ = fs::remove_dir_all(&root);
     }
 

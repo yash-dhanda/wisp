@@ -40,6 +40,11 @@ impl App {
         self.account.files.bookmarks(self.account.secrets.data.as_ref())
     }
 
+    /// The bookmarks, to change them and save them again.
+    fn bookmarks_kept(&self) -> std::io::Result<Vec<record::Page>> {
+        self.account.files.bookmarks_kept(self.account.secrets.data.as_ref())
+    }
+
     /// The page on screen, if it is one to keep.
     fn page_url(&self) -> Option<String> {
         self.active_view().and_then(|v| v.url().ok()).filter(|u| record::is_page(u))
@@ -57,7 +62,7 @@ impl App {
     /// Add the page on screen to the bookmarks, or take it off.
     fn toggle_bookmark(&mut self) -> Res {
         let Some(url) = self.page_url() else { return Ok(()) };
-        let mut all = self.bookmarks();
+        let mut all = self.bookmarks_kept()?;
         let before = all.len();
         all.retain(|p| p.0 != url);
         if all.len() == before {
@@ -92,8 +97,9 @@ impl App {
 
     fn set_history(&self, name: &str, pages: &[record::Page]) {
         let dir = self.root.join(name);
-        // Never a folder for a profile that is gone. A history that cannot be written is only shorter.
-        if dir.is_dir() {
+        // Never a folder for a profile that is gone. A history that cannot be written is only shorter, and
+        // one that cannot be read now is longer than `pages`.
+        if dir.is_dir() && network::read_kept(&dir.join(HISTORY)).is_ok() {
             let text: String = pages.iter().map(|(url, title)| format!("{url}\t{title}\n")).collect();
             let _ = network::write_atomic(&dir.join(HISTORY), text.as_bytes(), true);
         }
@@ -125,7 +131,7 @@ impl App {
             "star" => self.toggle_bookmark()?,
             "bm_show" => self.show_bookmarks()?,
             "bm_del" => {
-                let mut all = self.bookmarks();
+                let mut all = self.bookmarks_kept()?;
                 all.retain(|p| p.0 != arg);
                 self.account.files.set_bookmarks(&all)?;
                 self.show_bookmarks()?;

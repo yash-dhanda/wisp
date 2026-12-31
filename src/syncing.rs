@@ -664,7 +664,11 @@ impl App {
             }
         }
         let there = files.root.join(name).is_dir();
-        let _ = reply.send(if there { Read::Now(Box::new(Now { local: files.local(name), logins, held: files.held(Some(name)) })) } else { Read::Busy });
+        let _ = reply.send(match files.local(name) {
+            _ if !there => Read::Busy,
+            Ok(local) => Read::Now(Box::new(Now { local, logins, held: files.held(Some(name)) })),
+            Err(_) => Read::Failed,
+        });
     }
 
     /// For `Hand::receive`. None: not now, its logins are being put in place.
