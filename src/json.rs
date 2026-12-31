@@ -97,6 +97,8 @@ pub fn write(value: &Json) -> String {
         Json::Str(s) => js_string(s),
         Json::Obj(pairs) => format!("{{{}}}", list(pairs.iter().map(|(k, v)| format!("{}:{}", js_string(k), write(v))).collect())),
         Json::Arr(items) => format!("[{}]", list(items.iter().map(write).collect())),
+        // "inf" is no JSON; a number too big to hold reads as the same one again.
+        Json::Num(n) if n.is_infinite() => if *n > 0.0 { "1e999" } else { "-1e999" }.to_string(),
         Json::Num(n) => n.to_string(),
         Json::Bool(b) => b.to_string(),
         Json::Null => "null".to_string(),
@@ -272,6 +274,12 @@ mod tests {
         let v = parse(r#"{"a":[1,-2.5,true,null,"x\"<\n\u0001é"],"b":{},"c":[]}"#).unwrap();
         assert_eq!(parse(&write(&v)), Some(v));
         assert_eq!(write(&parse(r#"[ 1.0, "\/" ]"#).unwrap()), r#"[1,"/"]"#);
+    }
+
+    #[test]
+    fn a_number_too_big_to_hold_still_writes_as_json() {
+        let v = parse("[1e999,-1e999]").unwrap();
+        assert_eq!(parse(&write(&v)), Some(v));
     }
 
     #[test]

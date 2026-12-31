@@ -26,6 +26,10 @@ pub const LINK: &str = "https://browser.yashnas.xyz/p/#";
 /// The largest sealed profile the server takes.
 pub const MAX_BYTES: usize = 6 * 1024 * 1024;
 pub const COOKIES_MAX: usize = 5000;
+/// The most sites with saved data taken from a link: more than any wisp sends.
+const SITES_TAKEN: usize = 500;
+/// A cookie file is small: more than this is some other file.
+const PASTE_MAX: usize = 16 * 1024 * 1024;
 const MAGIC: &[u8] = b"WSP1";
 
 /// `domain` has no leading dot; a `host_only` cookie goes to that host alone, others to its
@@ -353,7 +357,9 @@ impl Shared {
         let plain = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(key))
             .decrypt(Nonce::from_slice(&sealed[4..16]), Payload { msg: &sealed[16..], aad: MAGIC })
             .map_err(|_| "The link is incomplete or was changed, so the profile cannot be opened. Ask for a new link.".to_string())?;
-        std::str::from_utf8(&plain).ok().and_then(Shared::from_json).ok_or_else(|| "This profile was made by a wisp this version cannot read. Update wisp.".to_string())
+        let mut got = std::str::from_utf8(&plain).ok().and_then(Shared::from_json).ok_or_else(|| "This profile was made by a wisp this version cannot read. Update wisp.".to_string())?;
+        got.storage.truncate(SITES_TAKEN); // each is visited when the profile is added
+        Ok(got)
     }
 }
 
@@ -413,6 +419,9 @@ pub fn parse_links(text: &str) -> Vec<(String, [u8; 32])> {
 /// go to the whole site, with and without www, and to an http:// site as they are. Expired and
 /// broken ones are left out.
 pub fn parse_cookies(text: &str, site: Option<&str>, now: i64) -> Vec<Cookie> {
+    if text.len() > PASTE_MAX {
+        return Vec::new();
+    }
     let text = text.trim().trim_start_matches('\u{feff}');
     let got: Vec<Cookie> = if text.starts_with(['[', '{']) {
         let root = json::parse(text);
@@ -609,6 +618,23 @@ mod tests {
         assert!(p.locked && !p.proxy.is_on(), "a broken proxy still means never direct");
         assert_eq!(Shared::from_json(r#"{"wisp":"2"}"#), None);
         assert_eq!(Shared::from_json("[]"), None);
+    }
+
+    /// A stranger's profile may name any number of sites; each would be visited when it is added.
+    #[test]
+    fn a_link_cannot_name_endless_sites() {
+        let many = Shared { name: "a".into(), storage: (0..100_000).map(|n| (format!("https://s{n}.example"), Vec::new())).collect(), ..Shared::default() };
+        let key = new_key();
+        let got = Shared::open(&many.seal(&key).unwrap(), &key).unwrap();
+        assert_eq!(got.storage.len(), SITES_TAKEN);
+        assert_eq!(got.storage[..], many.storage[..SITES_TAKEN]);
+    }
+
+    #[test]
+    fn a_huge_paste_is_not_read() {
+        let one = "a=1;";
+        assert!(parse_cookies(&one.repeat(PASTE_MAX / one.len() + 1), Some("https://e.com"), 0).is_empty());
+        assert_eq!(parse_cookies(&one.repeat(1000), Some("https://e.com"), 0).len(), 1);
     }
 
     #[test]

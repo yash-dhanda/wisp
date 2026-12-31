@@ -124,6 +124,29 @@ pub fn merge(base: Option<&str>, local: &Local, logins: Option<&Logins>) -> Opti
     Some(format!("{{{}}}", out.join(",")))
 }
 
+/// Whether each part of a record of the account is of the kind it is in a record. A part of another
+/// kind reads as nothing, and taken in, that would remove what is here (a login, the proxy's lock).
+/// `common`: the record of what belongs to no profile.
+pub fn sound(text: &str, common: bool) -> bool {
+    let Some(all @ Json::Obj(_)) = json::parse(text) else { return false };
+    let list = |key: &str, valid: &dyn Fn(&Json) -> bool| {
+        all.get(key).is_none_or(|v| v.arr().is_some_and(|rows| rows.iter().all(valid)))
+    };
+    let text_rows = |n: usize, row: &Json| row.arr().is_some_and(|a| a.len() == n && a.iter().all(|v| v.str().is_some()));
+    if common {
+        return all.get("wisp").and_then(Json::str) == Some("1") && list("bookmarks", &|row| text_rows(2, row));
+    }
+    let word = |key: &str| all.get(key).is_none_or(|v| v.str().is_some());
+    all.get("name").is_some_and(|v| v.str().is_some())
+        && ["flags", "ads_on", "zoom", "last_url"].into_iter().all(word)
+        && list("cookies", &|row| text_rows(6, row))
+        && list("history", &|row| text_rows(2, row))
+        && list("storage", &|site| {
+            let Some([origin, entries]) = site.arr() else { return false };
+            origin.str().is_some() && entries.arr().is_some_and(|rows| rows.iter().all(|row| text_rows(2, row)))
+        })
+}
+
 /// The shared record `theirs` with what only `ours` has: bookmarks of other addresses, and keys that
 /// `theirs` lacks. None when one of them cannot be read.
 pub fn join(theirs: &str, ours: &str) -> Option<String> {

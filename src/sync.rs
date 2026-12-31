@@ -954,6 +954,10 @@ impl<D: Desk> Sync<'_, D> {
         let Some(text) = account::open_record(&self.data, &r.id, r.version, &sealed) else { return Ok(Some("The server's copy could not be opened, so nothing was taken from it.")) };
         let Some(mark) = record::mark(&text) else { return Ok(Some("The server's copy could not be read, so nothing was taken from it.")) };
         let id = r.id.clone();
+        const DAMAGED: &str = "The server's copy is damaged, so nothing was taken from it.";
+        if id == COMMON && !record::sound(&text, true) {
+            return Ok(Some(DAMAGED));
+        }
         // As it is now, not as the list was before the download: the user may have signed in meanwhile.
         let there = id.clone();
         let now = match mine {
@@ -980,6 +984,9 @@ impl<D: Desk> Sync<'_, D> {
         }
         if Shared::from_json(&text).is_none() {
             return Ok(Some("A newer wisp made this. Update wisp."));
+        }
+        if !record::sound(&text, false) {
+            return Ok(Some(DAMAGED));
         }
         if let Some(item) = mine {
             // This device's own, whose answer got lost. What the user did since is still to be sent.
@@ -1546,6 +1553,44 @@ mod tests {
         assert_eq!(account::open_record(&new, COMMON, 1, &there.1).unwrap(), text);
     }
 
+    /// A record that does not hold what a record holds is not taken: what is here stays, proxy lock too.
+    #[test]
+    fn a_broken_record_takes_nothing_from_this_device() {
+        const GOOD: &str = r#""cookies":[["sid","theirs","example.com","/","0",""]]"#;
+        let whole = format!(r#"{{"wisp":"1","name":"work",{GOOD}}}"#);
+        let mut bad: Vec<String> = [
+            r#"{"wisp":"1","name":"work","cookies":"none"}"#,
+            r#"{"wisp":"1","name":"work","cookies":{}}"#,
+            r#"{"wisp":"1","name":"work","cookies":null}"#,
+            r#"{"wisp":"1","name":"work","cookies":[1,2,3]}"#,
+            r#"{"wisp":"1","name":"work","cookies":[["sid",1,"example.com","/",0,""]]}"#,
+            r#"{"wisp":"1","name":"work","storage":"x"}"#,
+            r#"{"wisp":"1","name":"work","storage":[7]}"#,
+            r#"{"wisp":"1","name":"work","flags":["lock"]}"#,
+            r#"{"wisp":"1","name":7}"#,
+            r#"{"wisp":"1"}"#,
+        ].map(str::to_string).to_vec();
+        bad.push(whole[..whole.len() - 9].to_string());
+        bad.push(format!(r#"{{"wisp":"1","name":"work","x":{}}}"#, "[".repeat(100_000)));
+        for text in bad {
+            let (wire, data) = (Fake::default(), account::random());
+            let mut a = Device::new("a", data).with(&wire, "active");
+            a.sign_in("work", "mine");
+            network::save(&a.files.root.join("work"), &proxy()).unwrap();
+            a.files.note(Some("work"), "s").unwrap();
+            synced(a.sync(&wire, Goal::Quiet));
+            let id = a.files.item(Some("work".into())).id;
+            let version = a.files.item(Some("work".into())).version + 1;
+            wire.kept.lock().unwrap().records.insert(id.clone(), (version, account::seal_record(&data, &id, version, &text), false));
+            let End::Synced(troubles) = a.sync(&wire, Goal::Quiet).unwrap() else { panic!("{text}") };
+            let start: String = text.chars().take(90).collect();
+            assert_eq!(troubles.len(), 1, "{start}");
+            assert_eq!(a.files.names(), ["work"], "{start}");
+            assert_eq!(a.login("work"), "mine", "{start}");
+            assert!(network::locked(&a.files.root.join("work")) && network::settings(&a.files.root.join("work")).is_on(), "{start}");
+        }
+    }
+
     // ---- never lose or leak ----
 
     /// Everything a server, or something in front of it, can say besides the truth.
@@ -1799,7 +1844,7 @@ mod tests {
             assert_eq!(a.files.unsaved(), ["new"], "logging out names it");
         }
         // Another device takes over: it is kept here, for the reason the server gave.
-        wire.set("a", "replaced");
+        wire.set(&a.token, "replaced");
         match a.sync(&wire, Goal::Quiet) {
             Ok(End::Replaced(_, left)) => assert_eq!(left, [Trouble { name: "new".into(), why: WORDS.into() }]),
             other => panic!("{other:?}"),
