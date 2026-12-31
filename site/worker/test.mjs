@@ -1,6 +1,9 @@
 // Checks the share store against a running `wrangler dev`: node site/worker/test.mjs http://127.0.0.1:8799
 import assert from "node:assert/strict";
-const base = process.argv[2] ?? "http://127.0.0.1:8799";
+const args = process.argv.slice(2);
+const base = args.find((arg) => !arg.startsWith("--")) ?? "http://127.0.0.1:8799";
+const local = args.includes("--local");
+if (local && !["127.0.0.1", "localhost", "[::1]"].includes(new URL(base).hostname)) throw new Error("--local requires a loopback server");
 const api = (path, init) => fetch(base + "/api/share" + path, init);
 const sealed = (n) => { const b = crypto.getRandomValues(new Uint8Array(Math.min(n, 65536))); const all = new Uint8Array(n); for (let i = 0; i < n; i += b.length) all.set(b.subarray(0, Math.min(b.length, n - i)), i); all.set(new TextEncoder().encode("WSP1")); return all; };
 const make = async (body, hours = "24") => { const r = await api("", { method: "POST", body, headers: { "x-wisp-hours": hours } }); return [r.status, await r.json()]; };
@@ -28,8 +31,23 @@ assert.equal((await make(sealed(6 * 1024 * 1024 + 1)))[0], 413);
 assert.equal((await api("/" + "A".repeat(22))).status, 404);
 assert.equal((await api("/../../x")).status, 404);
 assert.equal((await api(`/${a.id}/take`)).status, 404, "GET never takes: link previews must not burn a link");
-// The limit is five links a minute, but Cloudflare counts loosely: on the live site it steps in after about twelve. These make no link.
-let s6, full;
-for (let i = 0; i < 25 && s6 !== 429; i++) [s6, full] = await make(new TextEncoder().encode("not a profile, only a try for the limit"));
-assert.equal(s6, 429, "the limit steps in"); assert.match(full.error, /Too many/);
+if (local) {
+  const [, c] = await make(sealed(100));
+  const claim = (key, action) => api(`/${c.id}/${action}`, { method: "POST", headers: { "x-wisp-claim": key } });
+  const one = "A".repeat(32), two = "B".repeat(32);
+  assert.equal((await claim(one, "reserve")).status, 200);
+  assert.equal((await claim(two, "reserve")).status, 409, "another receiver waits");
+  assert.equal((await api(`/${c.id}/take`, { method: "POST" })).status, 409, "an older client waits too");
+  assert.equal((await claim(one, "release")).status, 200, "a failed import gives the link back");
+  assert.equal((await claim(two, "reserve")).status, 200);
+  assert.equal((await claim(two, "finish")).status, 200);
+  assert.equal((await claim(two, "finish")).status, 200, "a lost reply can be retried");
+  assert.equal((await claim(one, "reserve")).status, 404, "no copy remains");
+  console.log("share store: skipped the rate-limit check (local Worker without rate limits)");
+} else {
+  // The limit is five links a minute, but Cloudflare counts loosely: on the live site it steps in after about twelve. These make no link.
+  let s6, full;
+  for (let i = 0; i < 25 && s6 !== 429; i++) [s6, full] = await make(new TextEncoder().encode("not a profile, only a try for the limit"));
+  assert.equal(s6, 429, "the limit steps in"); assert.match(full.error, /Too many/);
+}
 console.log("share store: all checks passed");

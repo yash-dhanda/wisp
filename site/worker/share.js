@@ -4,6 +4,7 @@
 //   POST   /api/share           body: the sealed bytes; X-Wisp-Hours: 1, 24 or 168  -> { id, revoke, expires }
 //   GET    /api/share/<id>      -> { size, expires }; does not use the link up
 //   POST   /api/share/<id>/take -> the bytes, and the share is gone
+//   POST   /api/share/<id>/{reserve,finish,release}  X-Wisp-Claim: a random token of the receiver
 //   DELETE /api/share/<id>      X-Wisp-Revoke: the token the sender got
 import { DurableObject } from "cloudflare:workers";
 import { headers, json, readUpTo, sender } from "./common.js";
@@ -13,6 +14,10 @@ const CHUNK = 1024 * 1024; // a SQLite row in a Durable Object holds at most 2 M
 const HOURS = [1, 24, 168];
 const MAGIC = "WSP1"; // every sealed profile starts with this, so the store is no use as a general file host
 const ID = /^[A-Za-z0-9_-]{22}$/;
+const CLAIM = /^[A-Za-z0-9_-]{32}$/;
+const RESERVE_MS = 5 * 60_000;
+const busy = () => json({ error: "Someone is adding this profile. Try again in a few minutes." }, 409);
+const sealed = (bytes) => new Response(bytes, { headers: { ...headers, "content-type": "application/octet-stream" } });
 
 const token = () => btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16)))).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
 const hash = async (text) => new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)));
@@ -56,15 +61,60 @@ export class Share extends DurableObject {
     return m && { size: m.size, expires: m.expires };
   }
 
-  /** The bytes, once: they are deleted in the same step that reads them, so two people can never both get them. */
-  take() {
-    const m = this.meta();
-    if (!m) return null;
-    const out = new Uint8Array(m.size);
+  claim() {
+    if (!this.sql.exec("SELECT 1 FROM sqlite_master WHERE name = 'claim'").toArray().length) return null;
+    return this.sql.exec("SELECT token, until, finished FROM claim").toArray()[0] ?? null;
+  }
+
+  bytes(size) {
+    const out = new Uint8Array(size);
     let at = 0;
     for (const { bytes } of this.sql.exec("SELECT bytes FROM part ORDER BY n")) { out.set(new Uint8Array(bytes), at); at += bytes.byteLength; }
-    this.wipe();
     return out;
+  }
+
+  /** Receivers that support retry keep the bytes here until they finish adding the profile. */
+  reserve(token) {
+    const m = this.meta();
+    if (!m) return gone();
+    const held = this.claim(), now = Date.now();
+    if (held && held.until > now && held.token !== token) return busy();
+    this.sql.exec("CREATE TABLE IF NOT EXISTS claim (token TEXT, until INTEGER, finished INTEGER)");
+    this.ctx.storage.transactionSync(() => {
+      this.sql.exec("DELETE FROM claim");
+      this.sql.exec("INSERT INTO claim VALUES (?, ?, 0)", token, Math.min(m.expires, now + RESERVE_MS));
+    });
+    return sealed(this.bytes(m.size));
+  }
+
+  finish(token) {
+    const held = this.claim(), m = this.meta();
+    if (held?.token !== token || held.until <= Date.now()) return m ? busy() : gone();
+    if (held.finished) return json({ taken: true });
+    if (!m) return gone();
+    this.ctx.storage.transactionSync(() => {
+      this.sql.exec("DELETE FROM meta");
+      this.sql.exec("DELETE FROM part");
+      this.sql.exec("UPDATE claim SET until = ?, finished = 1", m.expires);
+    });
+    return json({ taken: true });
+  }
+
+  release(token) {
+    const held = this.claim();
+    if (held?.token === token && !held.finished) this.sql.exec("DELETE FROM claim");
+    return json({ released: true });
+  }
+
+  /** Older receivers still take the bytes in one step. */
+  take() {
+    const m = this.meta();
+    if (!m) return gone();
+    const held = this.claim();
+    if (held && held.until > Date.now()) return busy();
+    const out = this.bytes(m.size);
+    this.wipe();
+    return sealed(out);
   }
 
   cancel(revoke) {
@@ -113,9 +163,14 @@ export async function share(request, env) {
     const m = await stub.look();
     return m ? json(m) : gone();
   }
-  if (request.method === "POST" && action === "take") {
-    const bytes = await stub.take();
-    return bytes ? new Response(bytes, { headers: { ...headers, "content-type": "application/octet-stream" } }) : gone();
+  if (request.method === "POST") {
+    if (action === "take") return stub.take();
+    const claim = request.headers.get("x-wisp-claim") ?? "";
+    if (CLAIM.test(claim)) {
+      if (action === "reserve") return stub.reserve(claim);
+      if (action === "finish") return stub.finish(claim);
+      if (action === "release") return stub.release(claim);
+    }
   }
   if (request.method === "DELETE" && action === undefined) {
     return (await stub.cancel(await hash(request.headers.get("x-wisp-revoke") ?? ""))) ? json({ cancelled: true }) : gone();
