@@ -255,7 +255,12 @@ impl Fault {
 /// The JSON object of an answer with status `want`, or why there is none. An answer counts only when
 /// all of it can be read: a page put in between by some network is not wisp's server.
 fn ask(wire: &dyn Wire, method: &str, path: &str, headers: &[(&str, &str)], body: &[u8], want: u16) -> Result<Json, Fault> {
-    let (status, body) = wire.send(method, path, headers, body, ANSWER_MAX).map_err(Fault::Other)?;
+    ask_for(wire, method, path, headers, body, want, ANSWER_MAX)
+}
+
+/// As `ask`, for an answer of up to `most` bytes.
+fn ask_for(wire: &dyn Wire, method: &str, path: &str, headers: &[(&str, &str)], body: &[u8], want: u16, most: usize) -> Result<Json, Fault> {
+    let (status, body) = wire.send(method, path, headers, body, most).map_err(Fault::Other)?;
     if status != want {
         return Err(refused(status, &body));
     }
@@ -319,8 +324,10 @@ fn nonsense() -> Fault {
     Fault::Other(NONSENSE.to_string())
 }
 
-/// The largest answer that is not a record: a list of 2,000 of them.
+/// The largest answer that is neither a record nor the list of them.
 const ANSWER_MAX: usize = 1024 * 1024;
+/// The list of records. It names deleted ones too, for good, at about 100 bytes each.
+const LIST_MAX: usize = 16 * 1024 * 1024;
 const NONSENSE: &str = "The server's answer made no sense.";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -403,11 +410,15 @@ pub struct Session<'a> {
 
 impl Session<'_> {
     fn ask(&self, method: &str, path: &str, version: Option<u64>, body: &[u8]) -> Result<Json, Fault> {
+        self.ask_for(method, path, version, body, ANSWER_MAX)
+    }
+
+    fn ask_for(&self, method: &str, path: &str, version: Option<u64>, body: &[u8], most: usize) -> Result<Json, Fault> {
         let bearer = format!("Bearer {}", self.token);
         let version = version.map(|v| v.to_string());
         let mut headers = vec![("X-Wisp-User", self.user), ("Authorization", bearer.as_str())];
         headers.extend(version.as_deref().map(|v| ("X-Wisp-Version", v)));
-        ask(self.wire, method, path, &headers, body, 200)
+        ask_for(self.wire, method, path, &headers, body, 200, most)
     }
 
     pub fn state(&self) -> Result<Standing, Fault> {
@@ -425,7 +436,7 @@ impl Session<'_> {
     }
 
     pub fn records(&self) -> Result<Vec<Remote>, Fault> {
-        let answer = self.ask("GET", "/records", None, b"")?;
+        let answer = self.ask_for("GET", "/records", None, b"", LIST_MAX)?;
         let one = |r: &Json| {
             let id = r.get("id")?.str().filter(|id| valid_id(id))?.to_string();
             Some(Remote { id, version: whole(r.get("version")?).filter(|v| *v > 0)?, gone: r.get("gone")?.bool()? })
