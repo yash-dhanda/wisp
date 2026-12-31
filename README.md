@@ -269,9 +269,10 @@ not at all. Only choosing None lets it go direct again. In a proxied profile:
   and so learn your network address. wisp cannot stop this; a system-wide VPN covers it.
 - A link that only another app can open asks first. A tapped link to another site never opens that site's
   app. The long-press menu can still offer "Open in" an app, which then uses the normal connection.
-- Identity > Follow proxy uses an address lookup through the proxy for the time zone, language and approximate
+- Identity > Follow proxy asks ipwho.is, through the proxy, where it comes out, for the time zone, language and approximate
   location exposed to page JavaScript. Some WebKit and system settings, including the HTTP language header, can still reflect the device.
 - A profile card and the browser show when an awake profile's proxy stops answering. Proxy settings show its exit address when the lookup succeeds.
+  Both checks go through the proxy, about every 3 minutes for each awake profile. ipwho.is sees the proxy's address, not the phone's.
 
 Leak tests: `ios/leaktest/run.sh` (local HTTP and SOCKS5 proxies, a STUN listener, a name-lookup listener
 and a page that tries to get around them) and `ios/leaktest/http3.sh` (HTTP/3, in a throwaway Simulator).
@@ -386,7 +387,7 @@ and a banner appears when one stops answering.
 Per profile, from the menu: Text size (steps through 80 to 200%) and Identity, which makes the profile
 look like one device: Android Chrome, Windows Chrome or Linux Chrome (user-agent, client hints, platform,
 no touch, a plausible graphics card and PDF viewer for the desktop ones), a chosen language, a timezone and
-WebRTC handling. "Follow proxy" asks the proxy where it exits and sets the timezone (and the place a site
+WebRTC handling. "Follow proxy" asks ipwho.is, through the proxy, where it exits and sets the timezone (and the place a site
 gets if it asks for location, moved a little per profile) to match; it re-checks when the proxy changes.
 With a proxy WebRTC is removed, so the phone's own address cannot leak; Off removes it without one too. wisp also stops sending the `X-Requested-With` header that names the app. Limits: the TLS and
 HTTP/2 fingerprint stays Chromium's (the same family as desktop Chrome), the language header the phone

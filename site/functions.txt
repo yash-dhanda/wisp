@@ -42,7 +42,7 @@ Counts the data | wa | See how much a profile has sent through its proxy. Androi
 Its own device | wa | Each profile reports its own processor count and memory, with its own canvas, graphics and audio signature. On Windows its own screen size too; on Android that comes with a Windows or Linux look. It stays the same every time and differs from every other profile.
 Choose the browser sites see | a | Android Chrome, Windows Chrome or Linux Chrome, with matching details.
 Choose the language | a | The language a page's scripts read.
-Timezone and place follow the proxy | a | wisp looks up where the proxy comes out and matches the clock and location to it. Or set a timezone yourself.
+Timezone and place follow the proxy | a | wisp asks ipwho.is, through the proxy, where it comes out and matches the clock and location to it. That service sees the proxy's address, not yours. Or set a timezone yourself.
 Turn WebRTC off | a | For profiles without a proxy too.
 
 # DNS

@@ -129,6 +129,7 @@ for name, mine in (("no-accounts", ""), ("all-accounts", "wam"), ("all-accounts-
     check(f"{name}: Windows has the per-profile script switch too", chips.get("Off for some profiles") == "wa")
     check(f"{name}: Android is not said to report another screen by itself", "processor, memory and screen" not in text and "processor count, memory and screen" not in text)
     check(f"{name}: the update check can be turned off on both", "turn the check off on Windows" not in text)
+    check(f"{name}: names the service that is asked where a proxy comes out", "ipwho.is" in text)
     check(f"{name}: certificate exception stays", "macOS itself" in text and "On Mac and iPhone, a proxy does not cover everything" in text)
     check(f"{name}: Mac answer", ("It has no accounts" in text) != mac)
     check(f"{name}: Mac version in the answer", f"Version {build.MAC['version']} for Apple Silicon" in text)
