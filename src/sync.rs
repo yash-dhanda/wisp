@@ -939,6 +939,8 @@ impl<D: Desk> Sync<'_, D> {
         match self.session.put(&item.id, version, &sealed) {
             Ok(()) => {}
             Err(Fault::TooBig(why)) => return self.desk.files(too_big(why)),
+            // Nothing is wrong with this one: it goes when there is room.
+            Err(Fault::Full(why)) => return Ok(Some(why)),
             Err(why) => return Err(why),
         }
         let (id, held) = (item.id.clone(), Held { version, mark, waits: item.waits, used: item.used, sealed });
@@ -1776,6 +1778,32 @@ mod tests {
         let mut b = Device::new("b", data).with(&wire, "active");
         synced(b.sync(&wire, Goal::Full));
         assert_eq!(b.all(), pairs(&[("new", "n"), ("work", "2")]));
+    }
+
+    #[test]
+    fn a_profile_refused_because_the_account_is_full_is_not_too_big() {
+        const WORDS: &str = "An account holds 2000 profiles at most.";
+        let (wire, data) = (Fake::default(), account::random());
+        let mut a = Device::new("a", data).with(&wire, "active");
+        a.sign_in("work", "1");
+        synced(a.sync(&wire, Goal::Quiet));
+        a.sign_in("new", "n");
+        wire.lie(|method, _| (method == "PUT").then(|| Ok((413, format!(r#"{{"error":"{WORDS}","code":"full"}}"#).into_bytes()))));
+        let left = |end: Result<End, Fault>| match end {
+            Ok(End::Synced(left)) => left,
+            other => panic!("{other:?}"),
+        };
+        for goal in [Goal::Quiet, Goal::Full] {
+            assert_eq!(left(a.sync(&wire, goal)), [Trouble { name: "new".into(), why: WORDS.into() }]);
+            assert!(!a.files.item(Some("new".into())).big, "it was noted as too big");
+            assert_eq!(a.files.unsaved(), ["new"], "logging out names it");
+        }
+        // Another device takes over: it is kept here, for the reason the server gave.
+        wire.set("a", "replaced");
+        match a.sync(&wire, Goal::Quiet) {
+            Ok(End::Replaced(_, left)) => assert_eq!(left, [Trouble { name: "new".into(), why: WORDS.into() }]),
+            other => panic!("{other:?}"),
+        }
     }
 
     /// A device with one profile and bookmarks of another account, which this server never had.

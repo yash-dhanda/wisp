@@ -236,8 +236,10 @@ pub enum Fault {
     /// Not one more than the version the server has: this one.
     Version(u64),
     NotFound,
-    /// The record is over the limit, or the account is.
+    /// The record is over the limit.
     TooBig(String),
+    /// The account holds as many profiles as it may.
+    Full(String),
     /// Wrong password or recovery code.
     Wrong(String),
     Taken,
@@ -253,7 +255,7 @@ impl Fault {
             Fault::Version(_) => "Another version was saved first.".to_string(),
             Fault::NotFound => "The server does not have that.".to_string(),
             Fault::Taken => "That username is taken. Pick another one, or log in if it is yours.".to_string(),
-            Fault::TooBig(why) | Fault::Wrong(why) | Fault::Other(why) => why.clone(),
+            Fault::TooBig(why) | Fault::Full(why) | Fault::Wrong(why) | Fault::Other(why) => why.clone(),
         }
     }
 }
@@ -290,6 +292,7 @@ fn refused(status: u16, body: &[u8]) -> Fault {
         (404, _) => Fault::NotFound,
         (409, Some("taken")) => Fault::Taken,
         (409, _) => said.as_ref().and_then(|j| whole(j.get("version")?)).map_or(Fault::Other(why), Fault::Version),
+        (413, Some("full")) => Fault::Full(why),
         (413, _) => Fault::TooBig(why),
         _ => Fault::Other(why),
     }
@@ -652,6 +655,7 @@ mod tests {
         assert_eq!(put(403, r#"{"error":"You logged in on another device.","state":"replaced"}"#), Fault::NotActive);
         assert_eq!(put(409, r#"{"error":"Another version was saved first.","version":5}"#), Fault::Version(5));
         assert_eq!(put(413, r#"{"error":"Too big.","code":"big"}"#), Fault::TooBig("Too big.".into()));
+        assert_eq!(put(413, r#"{"error":"Full.","code":"full"}"#), Fault::Full("Full.".into()));
         assert_eq!(put(404, r#"{"error":"Not found"}"#), Fault::NotFound);
         for (status, body) in [(500, "<html>"), (502, ""), (409, "{}"), (409, "<html>"), (200, "<html>"), (200, "{\"version\":2"), (200, r#"{"version":3}"#), (404, "<html>")] {
             assert!(matches!(put(status, body), Fault::Other(_)), "{status} {body}");
