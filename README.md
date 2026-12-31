@@ -70,11 +70,15 @@ Paste several links together and wisp offers them one at a time; none is opened 
 A profile is one page: a link or script that asks for a new window opens in that same page.
 Sign-in popups that report back to the page that opened them may not finish.
 
-## Bookmarks (Windows, macOS, Linux)
+## Bookmarks and history (Windows, macOS, Linux)
 
-The star by the page's controls adds the page you are on, or takes it off (Cmd+D on macOS). "Bookmarks…" (Cmd+Y)
+The star by the page's controls adds the page you are on, or takes it off (Cmd+D on macOS). "Bookmarks and history…" (Cmd+Y)
 lists them; click one to go there in the profile you are on. One list for every profile, the same one the account
 keeps for the iPhone and Android apps.
+
+Under them is the history of the profile you are on: its last 200 pages, with one to remove or all of it. History is
+kept on this computer only. It is not in the account or in a share link, and goes with the profile when that is deleted
+or leaves this computer (logging out, or logging in elsewhere).
 
 ## Accounts
 

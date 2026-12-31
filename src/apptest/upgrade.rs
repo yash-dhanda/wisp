@@ -347,7 +347,15 @@ impl Lab {
             lab.holds("$('star').getAttribute('aria-pressed') === 'true'")?;
             lab.click("$('o-acct').click(); $('a-sync').click()")?;
             lab.within(LONG, "it to be sent", |app, _| (app.account.idle() && app.account.files.unsaved().iter().all(|n| n == "work")).then_some(()))?;
-            lab.click("acctClose()")
+            lab.click("acctClose()")?;
+            // The history stays on this computer.
+            ensure(!lab.app.history("work").is_empty(), "no history was kept")?;
+            let files = &lab.app.account.files;
+            let (item, held) = (files.item(Some("work".to_string())), files.held(Some("work")).ok_or("no record")?);
+            let data = lab.app.account.secrets.data.ok_or("no key")?;
+            let text = crate::account::open_record(&data, &item.id, held.version, &held.sealed).ok_or("it does not open")?;
+            let record = crate::share::Shared::from_json(&text).ok_or("no profile in it")?;
+            ensure(record.pages == 0, &format!("the record holds {} pages of history", record.pages))
         })?;
         self.check("on another device they all arrive, signed in and with their proxies", |lab| {
             let kept = lab.app.bookmarks();
@@ -356,6 +364,7 @@ impl Lab {
             lab.click(&format!("$('a-which-login').click(); $('a-user').value='{user}'; $('a-pass').value='{password}'; $('a-login-go').click()"))?;
             lab.within(LONG, "the profiles", |app, _| (app.names().len() == before.len() && app.account.idle()).then_some(()))?;
             lab.shows("A.gate", "")?;
+            ensure(before.iter().all(|p| lab.app.history(&p.name).is_empty()), "history came along")?;
             ensure(lab.app.bookmarks() == kept, &format!("bookmarks: {:?}", lab.app.bookmarks()))?;
             for was in &before {
                 let now = old(&lab.app.root, &was.name);

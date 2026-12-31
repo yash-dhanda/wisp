@@ -1,8 +1,33 @@
-//! Bookmarks: one list for all profiles, the account's (`sync::Files::bookmarks`), as the sidebar
-//! uses them.
+//! Bookmarks and history, as the sidebar uses them. Bookmarks are one list for all profiles, the
+//! account's (`sync::Files::bookmarks`). History is each profile's own file `history` (a page a line:
+//! address, tab, title; newest first, as on the iPhone). It is kept on this computer only: no record
+//! and no share link takes it along.
 
 use super::{App, Res};
-use crate::{record, userscripts::js_string};
+use crate::{network, record, userscripts::js_string};
+use std::{collections::BTreeSet, fs, path::Path};
+
+const HISTORY: &str = "history";
+const HISTORY_MAX: usize = 200;
+
+fn read(dir: &Path) -> Vec<record::Page> {
+    let text = fs::read_to_string(dir.join(HISTORY)).unwrap_or_default();
+    let mut seen = BTreeSet::new();
+    text.lines().filter_map(|line| line.split_once('\t')).filter(|p| record::is_page(p.0) && seen.insert(p.0)).map(|p| (p.0.to_string(), p.1.to_string())).collect()
+}
+
+/// `pages` with a visit to `url` just now. An empty title keeps the one it had.
+fn visit(mut pages: Vec<record::Page>, url: &str, title: &str) -> Vec<record::Page> {
+    let old = pages.iter().position(|p| p.0 == url).map(|at| pages.remove(at).1);
+    let title = if title.is_empty() { old.unwrap_or_default() } else { title.to_string() };
+    pages.insert(0, (url.to_string(), title));
+    pages.truncate(HISTORY_MAX);
+    pages
+}
+
+fn one_line(title: &str) -> String {
+    title.split_whitespace().collect::<Vec<_>>().join(" ")
+}
 
 /// The pages as the sidebar takes them: [[address, title], ...].
 fn rows(pages: &[record::Page]) -> String {
@@ -45,9 +70,37 @@ impl App {
         Ok(())
     }
 
-    /// Fill the bookmarks' dialog.
+    /// The pages profile `name` visited, newest first.
+    pub fn history(&self, name: &str) -> Vec<record::Page> {
+        read(&self.root.join(name))
+    }
+
+    fn set_history(&self, name: &str, pages: &[record::Page]) {
+        let dir = self.root.join(name);
+        // Never a folder for a profile that is gone. A history that cannot be written is only shorter.
+        if dir.is_dir() {
+            let text: String = pages.iter().map(|(url, title)| format!("{url}\t{title}\n")).collect();
+            let _ = network::write_atomic(&dir.join(HISTORY), text.as_bytes(), true);
+        }
+    }
+
+    /// A page of `name` finished loading.
+    pub fn visited(&mut self, name: &str) {
+        if let Some(url) = self.live.get(name).and_then(|p| p.view.url().ok()).filter(|u| record::is_page(u)) {
+            let title = self.live.get(name).filter(|p| p.title.0 == url).map(|p| p.title.1.clone()).unwrap_or_default();
+            if let Some(p) = self.live.get_mut(name) {
+                p.title = (url.clone(), title.clone()); // listed now: a later title is no new visit
+            }
+            self.set_history(name, &visit(self.history(name), &url, &title));
+        }
+    }
+
+    /// Fill the dialog of bookmarks and history.
     fn show_bookmarks(&self) -> Res {
-        Ok(self.ui.evaluate_script(&format!("bookmarks({})", rows(&self.bookmarks())))?)
+        let name = self.active.as_deref().unwrap_or("");
+        let past = if name.is_empty() { Vec::new() } else { self.history(name) };
+        let js = format!("bookmarks({},{},{})", rows(&self.bookmarks()), rows(&past), js_string(name));
+        Ok(self.ui.evaluate_script(&js)?)
     }
 
     /// Sidebar commands of this file. False for a command that is not one of them.
@@ -61,17 +114,55 @@ impl App {
                 self.account.files.set_bookmarks(&all)?;
                 self.show_bookmarks()?;
             }
+            "hist_del" | "hist_clear" => {
+                if let Some(name) = self.active.clone() {
+                    let mut past = self.history(&name);
+                    past.retain(|p| cmd == "hist_del" && p.0 != arg);
+                    self.set_history(&name, &past);
+                    self.show_bookmarks()?;
+                }
+            }
             _ => return Ok(false),
         }
         Ok(true)
     }
 
-    /// A profile's page has another title.
+    /// A profile's page has another title. With another address it is a visit (a site that changes its
+    /// address by itself loads no new page); else it only names a page that is listed.
     pub fn titled(&mut self, name: &str, title: String) {
-        if let Some(p) = self.live.get_mut(name)
-            && let Ok(url) = p.view.url()
-        {
-            p.title = (url, title);
+        let Some(p) = self.live.get_mut(name) else { return };
+        let Some(url) = p.view.url().ok().filter(|u| record::is_page(u)) else { return };
+        let title = one_line(&title);
+        if title.is_empty() {
+            return; // a page on its way; `visited` lists one that never gets a title
         }
+        let moved = p.title.0 != url;
+        p.title = (url.clone(), title.clone());
+        let mut past = self.history(name);
+        if moved {
+            past = visit(past, &url, &title);
+        } else {
+            match past.iter_mut().find(|p| p.0 == url) {
+                Some(page) => page.1 = title,
+                None => return,
+            }
+        }
+        self.set_history(name, &past);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_newest_comes_first_once_and_the_oldest_go() {
+        let mut pages = Vec::new();
+        for n in 0..HISTORY_MAX + 5 {
+            pages = visit(pages, &format!("https://{n}.example/"), "t");
+        }
+        assert_eq!((pages.len(), pages[0].0.as_str()), (HISTORY_MAX, "https://204.example/"));
+        pages = visit(pages, "https://100.example/", "");
+        assert_eq!((pages.len(), pages[0].clone()), (HISTORY_MAX, ("https://100.example/".to_string(), "t".to_string())));
     }
 }

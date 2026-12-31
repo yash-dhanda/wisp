@@ -1261,6 +1261,7 @@ impl App {
             }
             self.touch(name, "l");
         }
+        self.visited(name);
         self.hub_loaded(name);
         self.refresh()
     }

@@ -31,7 +31,7 @@ const SHORTCUTS: [(&str, &str, &str, &str); 20] = [
     ("Go", "Back", "back", "["),
     ("Go", "Forward", "fwd", "]"),
     ("Go", "Add or Remove Bookmark", "bookmark", "d"),
-    ("Go", "Bookmarks…", "bookmarks", "y"),
+    ("Go", "Bookmarks and History…", "bookmarks", "y"),
     ("Go", "Awake Profile 1", "nth1", "1"),
     ("Go", "Awake Profile 2", "nth2", "2"),
     ("Go", "Awake Profile 3", "nth3", "3"),
