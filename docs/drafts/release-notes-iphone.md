@@ -1,0 +1,41 @@
+# Release notes: iPhone, first release
+
+Draft, not published. Publish only after the account server is deployed. No version number chosen yet. Before publishing: the accounts build has not been run on a real iPhone, and the website needs its iPhone card and answer. `dist/wisp-ios.ipa` from `ios/build-ipa.sh` is unsigned, for sideloading. Add here whatever else is merged for the iPhone before the release.
+
+---
+
+**wisp for iPhone: many profiles, each signed in on its own, each with its own proxy if you want. Read the part about the recovery code first.**
+
+**Before you start: your account**
+- wisp now needs an account: a username (3 to 32 characters) and a password (10 or more). No email. You need the server only to make the account and to log in; after that wisp works offline too.
+- **Save the recovery code.** It is shown when you make the account. Without your password or this code nobody can open the account, us included. You cannot get a new code later.
+- **One device at a time.** Logging in on another device logs this one out, and the profiles move there.
+- **Back up before you switch.** The other device gets the last backup. wisp backs up when you press Back Up in Settings, when you leave the app, and when you log in or out. Nothing is backed up on a timer. It says what is not backed up yet.
+- Profiles you already have move into the account you make. If you log in to an account made elsewhere, they join it; a profile whose name is taken there is renamed.
+- **Anyone who logs in to your account gets all your profiles, already signed in to your sites. Do not share it.** To hand over one profile, use Share.
+- A forgotten password is set anew with the recovery code. That logs the other device out, and what it had not backed up is not in the account.
+
+**What it does**
+- **Profiles** that keep their logins apart.
+- **A proxy for each profile**, HTTP or SOCKS5, with or without a login. If it fails, pages do not load. Only choosing None lets the profile go direct again.
+- **Ads and trackers blocked**, with the same list of about 92,000 hosts as on Android, and a switch per site.
+- **Choose your DNS** for profiles without a proxy: Cloudflare, AdGuard, Google or a service of your own.
+- **Share a profile**, or several at once, by links that open once. Whoever opens one is signed in to the same accounts as you, so wisp warns you first.
+- **Import cookies**, bookmarks and history, a data counter per profile, and a notice when there is a newer version.
+
+**In a profile with a proxy**
+- Video calls do not work, and link previews and Safe Browsing warnings are off.
+- Sites still see your iPhone's time zone and language. They do not follow the proxy.
+- The long-press menu can still offer "Open in" an app, which then uses your normal connection.
+
+**Proxy: one gap wisp cannot close.** A site can make iOS itself fetch a certificate's missing issuer from an address the site names, and iOS does that over your own connection, not the profile's proxy. A site set up to do this learns your network address. Only a system-wide VPN covers it. 
+
+**Good to know**
+- Profiles are locked on your iPhone before they are sent. The server sees your username, your device names, and the number, sizes and times of profiles, not what is in them or what they are called.
+- wisp talks to its account server directly, not through any profile's proxy.
+- A profile's proxy, with its password, travels with the profile.
+- Downloads do not travel. Sites that keep their login in IndexedDB (WhatsApp Web, for one) ask you to sign in again, and others may when they see another kind of device.
+- A profile over 6 MB is not backed up; wisp names it. An account holds up to 2,000 profiles.
+- Pages in the background pause until you come back, unless one is playing audio.
+
+**Install:** iOS 17 or newer. wisp is not in the App Store: install `wisp-ios.ipa` with SideStore or iloader, which sign it with your Apple ID. With a free Apple ID you have to sign it again every 7 days, and only 3 such apps fit on the phone. The notice about a newer version opens the download page; iOS does not let an app update itself.
