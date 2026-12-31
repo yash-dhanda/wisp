@@ -20,9 +20,8 @@ Nothing is deployed or published without your yes. Each numbered step below is a
 - The hand test below on the build you release.
 - Release notes: [drafts](drafts). Remove the lines above `---`, and use the rest as the GitHub release text (the website
   shows it under "What changed", leaving out numbered lines and lines that mention GitHub).
-- Share links: a retry after a lost answer from the server needs the app to keep its claim token. The iPhone
-  app keeps one for each link until it is closed (51505be). The desktop app makes a new one each time, so such a retry is told
-  the link was used: fix before releasing it (Android uses the older one-step request).
+- Share links: a retry after a lost answer from the server needs the app to keep its claim token. The iPhone and desktop apps
+  keep one for each link while they run. Android uses the older one-step request, so there a lost answer still loses the link.
 
 ### Windows
 - Raise `version` in `Cargo.toml` from 0.4.0, which is released, to 0.5.0, and remake `assets/wisp.res` for it
@@ -87,8 +86,7 @@ About 20 minutes. Make a new test account; use only sites and logins you do not 
 
 10. Mac (log in again): the share button on "one". Read the warning, tick trust, Make link, Copy link.
 11. iPhone: paste the link in the address bar, open the preview and add the profile. Check that the site is signed in. (Do not dismiss
-    the preview first: the link belongs to that first opening. Only an app that kept its claim token can open it again; see
-    "All four" above.)
+    the preview first: the link belongs to that first opening, and once wisp is closed nothing can open it again.)
 12. Open the same link again: it should say it was already used.
 
 **A proxied profile** (needs a proxy of your own)

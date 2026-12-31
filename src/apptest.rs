@@ -270,7 +270,29 @@ impl Lab {
             lab.shows("X.view", "ask")?;
             lab.click("$('x-take').click()")?;
             lab.holds("!$('x-err').hidden && $('x-err').textContent.length > 0")?;
-            lab.shows("X.view", "ask")
+            lab.shows("X.view", "ask")?;
+            lab.click("shareClose()")
+        })?;
+        self.share_retry()
+    }
+
+    /// The server gives a link to the first claim token it sees, for good (site/worker/share.js), so every
+    /// further try of this wisp must say the same one. Needs a profile `giver`.
+    fn share_retry(&mut self) -> Check {
+        self.check("a link whose answer got lost opens on the next try, and again after its preview was closed", |lab| {
+            let link = lab.make_link("giver")?;
+            lab.click("shareClose()")?;
+            lab.site.limit.lose.store(1, SeqCst);
+            lab.paste_link(&link)?;
+            lab.holds("!$('x-err').hidden && $('x-err').textContent.length > 0")?;
+            ensure(lab.site.limit.lose.load(SeqCst) == 0, "no answer was lost")?;
+            lab.click("$('x-take').click()")?;
+            lab.shows("X.view", "got")?;
+            lab.holds("$('x-got-view').innerText.includes('link cannot be used again')")?;
+            lab.click("shareClose()")?;
+            lab.paste_link(&link)?;
+            lab.shows("X.view", "got")?;
+            lab.click("shareClose()")
         })
     }
 
@@ -338,6 +360,7 @@ impl Lab {
             lab.holds("$('x-err').textContent.includes('gone')")?;
             lab.click("shareClose()")
         })?;
+        self.share_retry()?;
         self.check("a cancelled link opens nothing", |lab| {
             let link = lab.make_link("giver")?;
             lab.click("$('x-revoke').click()")?;
@@ -1390,6 +1413,10 @@ struct Site {
 struct Limit {
     refuse: AtomicUsize,
     room: AtomicUsize,
+    /// Not 0: the next answer to opening a link never arrives.
+    lose: AtomicUsize,
+    /// Whose each link is: the claim token of whoever opened it first.
+    claims: Mutex<HashMap<String, String>>,
 }
 
 impl Limit {
@@ -1408,7 +1435,7 @@ impl Limit {
 
 impl Default for Limit {
     fn default() -> Limit {
-        Limit { refuse: AtomicUsize::new(0), room: AtomicUsize::new(usize::MAX) }
+        Limit { refuse: AtomicUsize::new(0), room: AtomicUsize::new(usize::MAX), lose: AtomicUsize::new(0), claims: Mutex::default() }
     }
 }
 
@@ -1477,9 +1504,15 @@ fn answer(mut s: TcpStream, seen: &Mutex<Vec<(String, String)>>, shares: &Mutex<
                 shares.insert(id, got[end..].to_vec());
                 status = "201 Created";
             }
+            // Whoever asks first has it. The answer to this can get lost on the way.
             "POST" if action == "reserve" => match shares.get(id) {
-                Some(sealed) => body = sealed.clone(),
-                None => (status, body) = ("404 Not Found", gone),
+                Some(sealed) if *limit.claims.lock().unwrap().entry(id.to_string()).or_insert_with(|| header("x-wisp-claim")) == header("x-wisp-claim") => {
+                    if limit.lose.swap(0, SeqCst) > 0 {
+                        return None;
+                    }
+                    body = sealed.clone();
+                }
+                _ => (status, body) = ("404 Not Found", gone),
             },
             "POST" if action == "finish" => {
                 shares.remove(id);

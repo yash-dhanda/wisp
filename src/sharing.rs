@@ -244,6 +244,9 @@ pub struct Sharing {
     at: (usize, usize),
     got: Option<Box<Shared>>,
     claim: Option<Claim>,
+    /// The claim token of each link opened since wisp started. The server gives a link to the first token it sees and
+    /// frees it for nobody, so another try must say the same one.
+    tokens: HashMap<String, String>,
     incoming_profile: Option<String>,
     incoming_route: network::Proxy,
     /// A profile written to disk whose link still needs confirmation.
@@ -1205,10 +1208,10 @@ impl App {
     fn share_take(&mut self) -> Res {
         let (link, key) = self.sharing.link.clone().ok_or("There is no link to open.")?;
         let id = self.share_turn();
-        let claim = Claim {
-            link, token: account::random::<16>().iter().map(|byte| format!("{byte:02x}")).collect(),
-            route: self.share_receiver_route()?,
-        };
+        let route = self.share_receiver_route()?;
+        let new = || account::random::<16>().iter().map(|byte| format!("{byte:02x}")).collect();
+        let token = self.sharing.tokens.entry(link.clone()).or_insert_with(new).clone();
+        let claim = Claim { link, token, route };
         self.share_busy("sharein", "Opening…");
         let (tx, api) = (self.proxy.clone(), self.sharing.api());
         std::thread::spawn(move || {
