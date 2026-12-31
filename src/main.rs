@@ -886,7 +886,10 @@ impl App {
                 true
             })
             // Its own device and browser look, kept for the life of the profile (see fingerprint.rs).
-            .with_initialization_script(fingerprint::script(&fingerprint::seed(&dir), true))
+            // In every frame: wry's plain call is for the page alone, and a blank frame would tell.
+            .with_initialization_script_for_main_only(fingerprint::script(&fingerprint::seed(&dir), true), false)
+            // Camera and the like: the engine asks the user, for each site. Without this wry tells macOS yes.
+            .with_permission_handler(|_| wry::PermissionResponse::Default)
             // Pages are untrusted: this one fixed word is all they can say to wisp.
             .with_ipc_handler(move |request| {
                 let word = request.body();
@@ -2420,7 +2423,7 @@ fn main() -> Res {
         // Runs here rather than under `cargo test`: AppKit needs the main thread, which libtest
         // never gives a test.
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        ["--selftest"] | ["--selftest", "leaks"] => {
+        ["--selftest"] | ["--selftest", "leaks" | "look"] => {
             if let Err(failed) = selftest::run(args.get(1).map_or("", String::as_str)) {
                 println!("FAIL {failed}");
                 std::process::exit(1);

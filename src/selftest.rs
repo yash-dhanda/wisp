@@ -50,7 +50,11 @@ pub fn run(only: &str) -> Result<(), String> {
         Ok(mut app) => {
             app.account.free = true;
             #[cfg(target_os = "macos")]
-            let result = if only == "leaks" { settle(800); leaks::checks(&mut app) } else { checks(&mut app, &site, &root) };
+            let result = match only {
+                "leaks" => { settle(800); leaks::checks(&mut app) }
+                "look" => { settle(800); look(&mut app, &site) }
+                _ => checks(&mut app, &site, &root),
+            };
             #[cfg(not(target_os = "macos"))]
             let result = checks(&mut app, &site, &root);
             turn(|| app.close_all());
@@ -92,6 +96,8 @@ fn checks(app: &mut App, site: &Site, root: &Path) -> Result<(), String> {
     check("a proxy given to a used profile holds also when wisp ends while its logins move", || proxy_while_moving(app, root))?;
     #[cfg(target_os = "macos")]
     leaks::checks(app)?;
+    #[cfg(target_os = "macos")]
+    look(app, site)?;
 
     check("three profiles load", || {
         // Only the cap decides who sleeps here, not the free-RAM floor of whatever machine runs this.
@@ -283,6 +289,53 @@ fn checks(app: &mut App, site: &Site, root: &Path) -> Result<(), String> {
         settle(600);
         same("profiles", app.names(), ["b"])
     })
+}
+
+/// What a page can measure is the profile's own in its frames too, and a site has to ask for the camera.
+#[cfg(target_os = "macos")]
+fn look(app: &mut App, site: &Site) -> Result<(), String> {
+    use wry::WebViewExtMacOS;
+    // The checks after this one count what the site was asked.
+    let site = Site::start().map_err(|e| format!("setup: {e}, beside {}", site.port))?;
+    turn(|| app.open("look", Some(&site.page("look")))).map_err(|e| e.to_string())?;
+    wait(&site, "the page", || site.count("/ck?") == 1)?;
+    let seed = crate::fingerprint::seed(&app.root.join("look"));
+    let t = crate::fingerprint::traits(&seed);
+    let want = format!("\"{} {} {} {}\"", t.cores, t.memory, t.screen.0, t.screen.1);
+    const SEES: &str = "(w=>[w.navigator.hardwareConcurrency,w.navigator.deviceMemory,w.screen.width,w.screen.height].join(' '))";
+    let view = |app: &App| app.live.get("look").map(|l| l.view.webview()).ok_or("the profile is not awake".to_string());
+    check("a frame sees the same device as its page", || {
+        let page = &app.live.get("look").ok_or("the profile is not awake")?.view;
+        same("the page", ask(page, &format!("{SEES}(window)"))?, want.clone())?;
+        ask(page, "(()=>{window.F={};for(const [k,a] of [['blank',{}],['srcdoc',{srcdoc:'<p>x'}],['site',{src:'/page-frame'}]])\
+                   {const f=document.createElement('iframe');Object.assign(f,a);document.body.append(f);F[k]=f;\
+                   if(k==='blank')window.FIRST=[f.contentWindow.navigator.hardwareConcurrency,f.contentWindow.screen.width].join(' ')}return 1})()")?;
+        settle(800);
+        same("a blank frame, at once", ask(page, "FIRST")?, format!("\"{} {}\"", t.cores, t.screen.0))?;
+        for kind in ["blank", "srcdoc", "site"] {
+            same(&format!("a {kind} frame"), ask(page, &format!("{SEES}(F.{kind}.contentWindow)"))?, want.clone())?;
+        }
+        Ok(())
+    })?;
+    check("a site has to ask for the camera and microphone", || {
+        use objc2::{msg_send, rc::Retained, runtime::{AnyObject, NSObject}};
+        let view = view(app)?;
+        // WKMediaCaptureType: camera, microphone, both. WKPermissionDecision: 0 lets WebKit ask the user, 1 grants.
+        for kind in 0..3isize {
+            let told = std::rc::Rc::new(std::cell::Cell::new(-1));
+            let hear = told.clone();
+            let done = block2::RcBlock::new(move |answer: isize| hear.set(answer));
+            let unused = NSObject::new();
+            // SAFETY: on the main thread; the message WebKit sends, whose origin and frame wry does not read.
+            unsafe {
+                let delegate: Retained<AnyObject> = msg_send![&*view, UIDelegate];
+                let _: () = msg_send![&*delegate, webView: &*view, requestMediaCapturePermissionForOrigin: &*unused, initiatedByFrame: &*unused, type: kind, decisionHandler: &*done];
+            }
+            same(&format!("kind {kind}: the answer"), told.get(), 0)?;
+        }
+        Ok(())
+    })?;
+    ui(app, "del:look")
 }
 
 /// WebRTC and WebTransport send UDP from this Mac's own address, around any proxy. A profile without
