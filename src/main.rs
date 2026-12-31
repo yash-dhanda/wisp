@@ -1754,6 +1754,33 @@ impl App {
         Ok(())
     }
 
+    /// Sign a profile out of every site. It gets a new, empty data store, so nothing is left behind: no
+    /// cookies, site storage, cache or workers. Its name, settings and last address stay.
+    #[cfg(target_os = "macos")]
+    fn clear_data(&mut self, name: &str) -> Res {
+        if self.sharing.moving(name) {
+            return Err(format!("{name}'s logins are still being put in place. One moment.").into());
+        }
+        self.account.files.cleared(name)?;
+        let (awake, shown) = (self.live.contains_key(name), self.active.as_deref() == Some(name));
+        self.shut(name);
+        self.sharing.session.remove(name);
+        self.drop_store(name);
+        for file in ["store_id", "history"] {
+            let file = self.root.join(name).join(file);
+            if file.exists() {
+                fs::remove_file(file)?;
+            }
+        }
+        self.touch(name, "sl");
+        if shown {
+            self.open(name, None)?;
+        } else if awake {
+            self.load(name, None)?;
+        }
+        Ok(())
+    }
+
     /// Have the profile's site data removed, which is not in its folder.
     #[cfg_attr(target_os = "linux", allow(clippy::unused_self))]
     fn drop_store(&self, name: &str) {
@@ -1877,6 +1904,8 @@ impl App {
                 self.account.files.deleting(arg)?;
                 self.remove(arg)?;
             }
+            #[cfg(target_os = "macos")]
+            "cleardata" if valid_name(arg) && self.root.join(arg).is_dir() => self.clear_data(arg)?,
             "ren" => {
                 let (old, new) = arg.split_once(':').ok_or("bad rename")?;
                 if !valid_name(old) || !valid_name(new) {

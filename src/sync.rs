@@ -467,6 +467,16 @@ impl Files {
         }
     }
 
+    /// The user cleared the profile's data: nothing that waits for it, or was kept for it, may come back.
+    #[cfg(target_os = "macos")]
+    pub fn cleared(&self, name: &str) -> io::Result<()> {
+        self.placed(name)?;
+        match fs::remove_file(self.root.join(name).join(MISSED)) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    }
+
     /// The sites whose saved data the browser did not take when the profile was put in place: that they
     /// have nothing now is no reason to erase what the account has.
     pub fn missed(&self, name: &str) -> Vec<String> {

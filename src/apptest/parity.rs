@@ -41,6 +41,47 @@ impl Lab {
             lab.holds("!$('o-else-box').hidden")?;
             lab.click("$('o-else').value = 'fresh'; $('o-else').onchange({ target: $('o-else') })")?;
             lab.until("the page there", |app, _| (app.active.as_deref() == Some("fresh") && app.live.get("fresh")?.title.1 == "moved").then_some(()))
-        })
+        })?;
+        #[cfg(target_os = "macos")]
+        {
+            self.check("clearing a profile signs it out of every site, and it stays", |lab| {
+                lab.say("open:from")?;
+                lab.say(&format!("go:{base}/title?kept"))?;
+                lab.until("the page", |app, _| (app.live.get("from")?.title.1 == "kept").then_some(()))?;
+                lab.settled("from")?;
+                lab.say("pin:from")?;
+                lab.page_runs("from", "localStorage.setItem('k', 'v'); document.cookie = 'sid=1; max-age=999'")?;
+                lab.page_runs("from", "document.title = 'has ' + localStorage.getItem('k') + document.cookie")?;
+                lab.until("the logins", |app, _| (app.live.get("from")?.title.1 == "has vsid=1").then_some(()))?;
+                let before = fs::read(lab.app.root.join("from/store_id")).map_err(|e| e.to_string())?;
+                lab.click("$('o-clear').click()")?;
+                lab.holds("$('o-clear').textContent.includes('again')")?;
+                lab.click("$('o-clear').click()")?;
+                lab.until("another store, on the same page", |app, _| {
+                    let other = fs::read(app.root.join("from/store_id")).is_ok_and(|id| id != before);
+                    (other && app.live.get("from")?.title.1 == "kept").then_some(())
+                })?;
+                lab.settled("from")?;
+                lab.page_runs("from", "document.title = 'now ' + localStorage.getItem('k') + document.cookie")?;
+                lab.until("nothing left", |app, _| (app.live.get("from")?.title.1 == "now null").then_some(()))?;
+                ensure(lab.app.pinned.contains("from"), "it is no longer pinned")
+            })?;
+            self.check("a site's own name and password box is asked in the sidebar, in each profile by itself", |lab| {
+                lab.say("open:from")?;
+                lab.say(&format!("go:{base}/router"))?;
+                lab.shows("$('ask').hidden + '|' + $('ask-who').textContent + '|' + $('ask-pass').hidden", "false|127.0.0.1 wants a name and password:|false")?;
+                lab.click("$('ask-in').value = 'admin'; $('ask-pass').value = 'secret'; $('ask-yes').click()")?;
+                lab.until("to be let in", |app, _| (app.live.get("from")?.title.1 == "In").then_some(()))?;
+                lab.settled("from")?;
+                lab.say("open:fresh")?;
+                lab.say(&format!("go:{base}/router"))?;
+                lab.shows("$('ask').hidden + $('ask-pass').value", "false")?;
+                lab.click("$('ask-no').click()")?;
+                lab.idle(800);
+                lab.holds("$('ask').hidden")?;
+                ensure(lab.app.live["fresh"].title.1 != "In", "it was let in with another profile's password")
+            })?;
+        }
+        Ok(())
     }
 }

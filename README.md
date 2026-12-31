@@ -84,6 +84,8 @@ same way. Words are searched with DuckDuckGo, or Google with "Search with Google
 on this page" sets what a new profile opens, and "Open this page in" moves the page on screen to another profile. On
 macOS, View > Print (Cmd+P) prints or saves as PDF, and Go > Copy Page Link (Cmd+Shift+C) copies the address without
 its tracking parts.
+"Clear this profile's data" (macOS) signs it out of every site; its name and settings stay. A site's own name and
+password box is asked in the sidebar.
 
 ## Downloads (macOS)
 

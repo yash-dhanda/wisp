@@ -8,6 +8,7 @@
 use crate::Msg;
 use block2::{DynBlock, RcBlock};
 use objc2::{
+    class,
     ffi::class_addMethod,
     msg_send,
     rc::Retained,
@@ -19,6 +20,11 @@ use objc2_web_kit::WKWebView;
 use std::cell::RefCell;
 use tao::event_loop::EventLoopProxy;
 
+/// What to do about a challenge (NSURLSessionAuthChallengeDisposition).
+const USE: isize = 0;
+const DEFAULT: isize = 1;
+const REFUSE: isize = 3;
+
 /// So much of a question is shown.
 const LONGEST: usize = 2000;
 
@@ -26,7 +32,7 @@ const LONGEST: usize = 2000;
 #[derive(Debug, Clone)]
 pub struct Question {
     pub number: usize,
-    /// "alert", "confirm" or "prompt".
+    /// "alert", "confirm", "prompt" or "login".
     pub kind: &'static str,
     /// The site that asks.
     pub host: String,
@@ -41,6 +47,7 @@ enum Answer {
     Alert(RcBlock<dyn Fn()>),
     Confirm(RcBlock<dyn Fn(Bool)>),
     Prompt(RcBlock<dyn Fn(*const NSString)>),
+    Login(RcBlock<dyn Fn(isize, *const AnyObject)>),
 }
 
 impl Answer {
@@ -51,6 +58,16 @@ impl Answer {
             Answer::Prompt(done) => match said {
                 Some(text) => done.call((Retained::as_ptr(&NSString::from_str(text)),)),
                 None => done.call((std::ptr::null(),)),
+            },
+            // The answer is the name, a tab and the password. "No" shows the site's own refusal.
+            Answer::Login(done) => match said.and_then(|said| said.split_once('\t')) {
+                Some((user, password)) => {
+                    let (user, password) = (NSString::from_str(user), NSString::from_str(password));
+                    // SAFETY: the class method has these arguments; 1 is "for as long as wisp runs".
+                    let login: Retained<AnyObject> = unsafe { msg_send![class!(NSURLCredential), credentialWithUser: &*user, password: &*password, persistence: 1_usize] };
+                    done.call((USE, Retained::as_ptr(&login)));
+                }
+                None => done.call((REFUSE, std::ptr::null())),
             },
         }
     }
@@ -97,6 +114,13 @@ pub fn allow(view: &wry::WebView, name: &str, tell: EventLoopProxy<Msg>) -> Resu
         class_addMethod(class, sel!(webView:runJavaScriptAlertPanelWithMessage:initiatedByFrame:completionHandler:), std::mem::transmute::<Tell, Imp>(tells), c"v@:@@@@?".as_ptr());
         class_addMethod(class, sel!(webView:runJavaScriptConfirmPanelWithMessage:initiatedByFrame:completionHandler:), std::mem::transmute::<Sure, Imp>(sure), c"v@:@@@@?".as_ptr());
         class_addMethod(class, sel!(webView:runJavaScriptTextInputPanelWithPrompt:defaultText:initiatedByFrame:completionHandler:), std::mem::transmute::<Text, Imp>(text), c"v@:@@@@@?".as_ptr());
+        let pages: Option<Retained<AnyObject>> = msg_send![&*view, navigationDelegate];
+        let pages = pages.ok_or("the page has no navigation delegate for its questions")?;
+        let their: &AnyClass = msg_send![&*pages, class];
+        let login: Login = login;
+        class_addMethod(std::ptr::from_ref(their).cast_mut(), sel!(webView:didReceiveAuthenticationChallenge:completionHandler:), std::mem::transmute::<Login, Imp>(login), c"v@:@@@?".as_ptr());
+        let _: () = msg_send![&*view, setNavigationDelegate: None::<&AnyObject>];
+        let _: () = msg_send![&*view, setNavigationDelegate: &*pages];
         // WebKit looks at what a delegate can do when it is set.
         let _: () = msg_send![&*view, setUIDelegate: None::<&AnyObject>];
         let _: () = msg_send![&*view, setUIDelegate: &*delegate];
@@ -120,6 +144,31 @@ extern "C-unwind" fn prompt(_: &AnyObject, _: Sel, view: &WKWebView, text: &NSSt
     ask(view, "prompt", text, preset, frame, Answer::Prompt(done.copy()));
 }
 
+type Login = extern "C-unwind" fn(&AnyObject, Sel, &WKWebView, &AnyObject, &DynBlock<dyn Fn(isize, *const AnyObject)>);
+
+/// A site, not the proxy, asks for a name and a password in the browser's own box.
+extern "C-unwind" fn login(_: &AnyObject, _: Sel, view: &WKWebView, challenge: &AnyObject, done: &DynBlock<dyn Fn(isize, *const AnyObject)>) {
+    // SAFETY: WebKit hands over an NSURLAuthenticationChallenge; these are its plain getters.
+    let (method, host, safe, proxy, wrong) = unsafe {
+        let space: Retained<AnyObject> = msg_send![challenge, protectionSpace];
+        let method: Retained<NSString> = msg_send![&*space, authenticationMethod];
+        let host: Retained<NSString> = msg_send![&*space, host];
+        let scheme: Option<Retained<NSString>> = msg_send![&*space, protocol];
+        let proxy: Bool = msg_send![&*space, isProxy];
+        let wrong: isize = msg_send![challenge, previousFailureCount];
+        (method.to_string(), host.to_string(), scheme.is_some_and(|s| s.to_string() == "https"), proxy.as_bool(), wrong)
+    };
+    let password = ["HTTPBasic", "HTTPDigest", "NTLM"].iter().any(|kind| method == format!("NSURLAuthenticationMethod{kind}"));
+    if !password || proxy {
+        return done.call((DEFAULT, std::ptr::null()));
+    }
+    if wrong >= 3 {
+        return done.call((REFUSE, std::ptr::null()));
+    }
+    let note = if safe { "" } else { "The connection is not encrypted." };
+    put(view, "login", note.to_string(), String::new(), host, Answer::Login(done.copy()));
+}
+
 fn ask(view: &WKWebView, kind: &'static str, text: &NSString, preset: Option<&NSString>, frame: &AnyObject, answer: Answer) {
     // SAFETY: WebKit hands over a WKFrameInfo; its origin and the origin's host are never nil.
     let host = unsafe {
@@ -128,6 +177,10 @@ fn ask(view: &WKWebView, kind: &'static str, text: &NSString, preset: Option<&NS
         host.to_string()
     };
     let short = |text: &NSString| text.to_string().chars().take(LONGEST).collect::<String>();
+    put(view, kind, short(text), preset.map(short).unwrap_or_default(), host, answer);
+}
+
+fn put(view: &WKWebView, kind: &'static str, text: String, preset: String, host: String, answer: Answer) {
     let number = LAST.with_borrow_mut(|last| {
         *last += 1;
         *last
@@ -145,7 +198,7 @@ fn ask(view: &WKWebView, kind: &'static str, text: &NSString, preset: Option<&NS
         Some((page.name.clone(), page.tell.clone(), again))
     });
     let Some((name, tell, again)) = known else { return answer.give(None) };
-    let question = Question { number, kind, host: host.clone(), text: short(text), preset: preset.map(short).unwrap_or_default(), again };
+    let question = Question { number, kind, host: host.clone(), text, preset, again };
     OPEN.with_borrow_mut(|open| open.push((number, name.clone(), host, answer)));
     if tell.send_event(Msg::Ask(name, question)).is_err() {
         reply(number, None, false);

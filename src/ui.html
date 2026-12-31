@@ -506,6 +506,7 @@
   <b id="ask-who"></b>
   <p id="ask-text" tabindex="0"></p>
   <input id="ask-in" type="text" aria-labelledby="ask-text" autocomplete="off" spellcheck="false">
+  <input id="ask-pass" type="password" aria-label="Password" placeholder="Password" autocomplete="off">
   <label id="ask-more"><input type="checkbox" id="ask-hush"> Stop this page from asking</label>
   <div><button class="btn" id="ask-no">Cancel</button> <button class="btn primary" id="ask-yes">OK</button></div>
 </div>
@@ -555,6 +556,7 @@
     </div>
     <label class="knob" id="o-else-box" hidden title="Open the page on screen in another profile">Open this page in <select id="o-else"></select></label>
     <button class="btn" id="o-home" title="The page a new profile opens first"></button>
+    <button class="btn" id="o-clear" hidden title="Sign this profile out of every site. Its name and settings stay."></button>
     <button class="btn" id="o-marks" title="Your bookmarks, and where this profile has been">Bookmarks and history…</button>
     <button class="btn" id="o-scripts" title="Userscripts: add, switch on and off, update">Scripts…</button>
     <button class="btn" id="o-press" title="The script button by the page's controls, and the websites where its script always runs">Script button…</button>
@@ -1019,27 +1021,33 @@
     asked = { number, name };
     $('ask').hidden = !number;
     if (!number) return;
-    $('ask-who').textContent = (host || 'This page') + (kind === 'alert' ? ' says:' : ' asks:');
+    const login = kind === 'login';
+    $('ask-who').textContent = (host || 'This page') + (login ? ' wants a name and password:' : kind === 'alert' ? ' says:' : ' asks:');
     $('ask-text').textContent = text;
-    $('ask-in').hidden = kind !== 'prompt';
+    $('ask-in').hidden = kind !== 'prompt' && !login;
+    $('ask-in').placeholder = login ? 'Name' : '';
+    $('ask-pass').hidden = !login;
+    $('ask-pass').value = '';
     $('ask-in').value = preset;
     $('ask-no').hidden = kind === 'alert';
     $('ask-more').hidden = !again;
     $('ask-hush').checked = false;
-    const at = kind === 'prompt' ? $('ask-in') : $('ask-yes');
+    const at = kind === 'prompt' || login ? $('ask-in') : $('ask-yes');
     at.focus();
     if (kind === 'prompt') at.select();
   }
   function said(yes) {
     const number = asked.number, hush = $('ask-hush').checked ? 'hush' : '';
     if (!number) return;
+    const answer = $('ask-pass').hidden ? $('ask-in').value : $('ask-in').value + '\t' + $('ask-pass').value;
     asks(0);
-    post(['said:' + number, yes ? 'yes' : 'no', hush, $('ask-in').value].join('\t'));
+    $('ask-pass').value = '';
+    post(['said:' + number, yes ? 'yes' : 'no', hush, answer].join('\t'));
   }
   $('ask-yes').onclick = () => said(true);
   $('ask-no').onclick = () => said(false);
   $('ask').onkeydown = e => {
-    if (e.isComposing || !(e.key === 'Escape' || e.key === 'Enter' && e.target === $('ask-in'))) return;
+    if (e.isComposing || !(e.key === 'Escape' || e.key === 'Enter' && (e.target === $('ask-in') || e.target === $('ask-pass')))) return;
     e.preventDefault();
     e.stopPropagation();
     said(e.key === 'Enter');
@@ -1758,12 +1766,16 @@
 
   // ---- update notice, settings, userscripts. Everything from scripts is shown as text, never as markup.
   const SC = { open: false, view: 'list', list: [], profile: '', pend: null, from: null, waiting: false };
+  let clearing = ''; // the profile whose data the next click clears
   function hub() {
     $('o-pull').checked = S.pull;
     $('o-google').checked = S.google;
     const page = /^https?:/.test(S.address), others = S.all.filter(n => n !== S.active);
     $('o-home').hidden = !S.home && !page;
     $('o-home').textContent = S.home && (S.home === S.address || !page) ? 'New profiles start on search again' : 'New profiles start on this page';
+    $('o-clear').hidden = !MAC() || !S.active;
+    if (clearing !== S.active) clearing = '';
+    $('o-clear').textContent = clearing ? 'Click again to sign ' + clearing + ' out everywhere' : 'Clear this profile’s data…';
     $('o-else-box').hidden = !S.active || !page || !others.length;
     if (document.activeElement !== $('o-else'))
       $('o-else').replaceChildren(el('option', { value: '', textContent: 'choose…' }), ...others.map(n => el('option', { value: n, textContent: n })));
@@ -1799,6 +1811,10 @@
   $('o-dns-form').onsubmit = () => { const u = $('o-dns-url').value.trim(); if (u) { picked = false; $('o-dns-url').blur(); post('dns:' + u); } return false; };
   $('o-pull').onchange = e => post('pull:' + (e.target.checked ? 1 : 0));
   $('o-google').onchange = e => post('google:' + (e.target.checked ? 1 : 0));
+  $('o-clear').onclick = () => {
+    if (clearing === S.active) { clearing = ''; post('cleardata:' + S.active); } else clearing = S.active;
+    hub();
+  };
   $('o-home').onclick = () => post('homeset:' + ($('o-home').textContent.includes('search') ? '' : S.address));
   $('o-else').onchange = e => { const n = e.target.value; e.target.value = ''; e.target.blur(); if (n) post('elsewhere:' + n); };
   $('o-upd').onchange = e => post('checkupd:' + (e.target.checked ? 1 : 0));

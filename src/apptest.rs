@@ -1633,6 +1633,17 @@ fn answer(mut s: TcpStream, seen: &Mutex<Vec<(String, String)>>, shares: &Mutex<
             thread::sleep(Duration::from_secs(20));
             return None;
         }
+        // A router's page: in only with its name and password.
+        if path == "/router" {
+            more = "Content-Type: text/html\r\nCache-Control: no-store\r\n".to_string();
+            if header("authorization") == "Basic YWRtaW46c2VjcmV0" {
+                body = b"<link rel=icon href='data:,'><title>In</title>welcome".to_vec();
+            } else {
+                status = "401 Unauthorized";
+                more += "WWW-Authenticate: Basic realm=\"router\"\r\n";
+                body = b"<link rel=icon href='data:,'><title>Out</title>no".to_vec();
+            }
+        }
         // Its button starts disabled, and tells the site each time it is pressed.
         if let Some(word) = path.strip_prefix("/button?") {
             more = "Content-Type: text/html\r\nCache-Control: no-store\r\n".to_string();
