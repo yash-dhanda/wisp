@@ -106,6 +106,40 @@ final class FeatureScreens: XCTestCase {
         XCTAssertFalse(line.exists)
     }
 
+    func testTheScriptButtonPressesOnlyWhenAskedAndOnListedWebsites() {
+        create("work")
+        go(site.base + "button")
+        XCTAssertTrue(shows("/button"))
+        let pressed = app.webViews.buttons["pressed"]
+        XCTAssertFalse(pressed.waitForExistence(timeout: 3), "it ran unasked")
+        let button = app.buttons["Script button"]
+        XCTAssertEqual(button.value as? String, "Off")
+        tap(button, "the script button")
+        XCTAssertEqual(button.value as? String, "Running")
+        XCTAssertTrue(pressed.waitForExistence(timeout: 8), "nothing was pressed")
+        picture("running")
+        tap(button, "the script button")
+        XCTAssertEqual(button.value as? String, "Off")
+        settings()
+        let link = app.textFields["Paste a link"]
+        for _ in 0..<4 where !link.isHittable { app.swipeUp() }
+        tap(link, "the link box")
+        let intro = app.buttons["Continue"]
+        if intro.waitForExistence(timeout: 1) { intro.tap() }
+        link.typeText(site.base + "anything\n")
+        XCTAssertTrue(app.staticTexts["127.0.0.1"].waitForExistence(timeout: 5), "not listed")
+        picture("listed")
+        tap(app.buttons["Done"], "Done")
+        XCTAssertEqual(button.value as? String, "Running")
+        settings()
+        let have = app.switches["Have the script button"]
+        for _ in 0..<4 where !have.isHittable { app.swipeUp() }
+        have.switches.firstMatch.tap()
+        XCTAssertFalse(app.textFields["Paste a link"].exists, "the list is offered without the button")
+        tap(app.buttons["Done"], "Done")
+        XCTAssertFalse(button.exists, "the button is still there")
+    }
+
     func testAUserscriptIsInstalledRunsAndCanBeTurnedOff() {
         create("work")
         go(site.base + "one")

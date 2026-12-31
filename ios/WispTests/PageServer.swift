@@ -33,7 +33,8 @@ final class PageServer {
                     self?.lock.withLock { self?.silent.append(c) }
                     return
                 }
-                let body = "<!doctype html><title>Page \(path.dropFirst())</title><p>\(path)"
+                var body = "<!doctype html><title>Page \(path.dropFirst())</title><p>\(path)"
+                if path == "/button" { body += "<button onclick=\"this.textContent = 'pressed'\">press me</button>" }
                 var set = ""
                 if path == "/signin" { set = "Set-Cookie: sid=screen; Path=/; HttpOnly\r\n" }
                 if path == "/signout" { set = "Set-Cookie: sid=; Path=/; Max-Age=0\r\n" }

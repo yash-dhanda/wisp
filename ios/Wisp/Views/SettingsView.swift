@@ -9,6 +9,7 @@ struct SettingsView: View {
         NavigationStack {
             Form {
                 NavigationLink("Userscripts…") { ScriptListView(scripts: hub.scripting) }
+                ScriptButtonSection(button: hub.scriptButton)
 
                 AccountSection()
                 DnsSection()

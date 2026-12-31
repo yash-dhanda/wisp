@@ -92,6 +92,17 @@ struct BrowserView: View {
                     .disabled(active == nil)
                     .accessibilityIdentifier("address")
                 }
+                if s.scriptHave {
+                    Button { hub.pressScript() } label: {
+                        Image(systemName: "cursorarrow.rays")
+                            .frame(minWidth: 28, minHeight: 28)
+                            .foregroundStyle(s.scriptRuns ? Color.white : s.scriptCan ? Color.accentColor : Color.secondary)
+                            .background(s.scriptRuns ? Color.accentColor : .clear, in: RoundedRectangle(cornerRadius: 7))
+                    }
+                    .disabled(!s.scriptCan)
+                    .accessibilityLabel("Script button")
+                    .accessibilityValue(s.scriptRuns ? "Running" : "Off")
+                }
                 // The switcher button shows how many profiles are awake, like a browser's tab count.
                 Button(action: openSwitcher) {
                     Text("\(s.live.count)")

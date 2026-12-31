@@ -40,6 +40,10 @@ struct HubState {
     var counting = false
     /// The console under the page on screen, or nil when it has none.
     var console: ConsoleLog?
+    /// The script button: whether wisp has one, whether it can be used on the page on screen, whether it runs there.
+    var scriptHave = false
+    var scriptCan = false
+    var scriptRuns = false
 }
 
 /// Every awake profile's page. Each is a WKWebView with a WKWebsiteDataStore of its own (iOS 17), so
@@ -56,6 +60,9 @@ final class Hub: NSObject, ObservableObject {
         var wanted: URL?    // the address asked for meanwhile
         var asked: URL?     // the address wisp or the user asked for, until a page comes: shown meanwhile
         var console: ConsoleLog?
+        /// Where the script button was tapped last, and whether the script runs there since.
+        var pressed: (host: String, on: Bool)?
+        var pressing = false    // it runs in the page that is there
         init(view: WKWebView, used: Int) { self.view = view; self.used = used }
     }
 
@@ -63,6 +70,7 @@ final class Hub: NSObject, ObservableObject {
     let proxies: ProxyStore
     let ads = AdBlock()
     let data: DataUse
+    let scriptButton: ScriptButton
     /// The cookies that would be gone with a sleeping profile's store.
     let sessionCookies: SessionCookies
     var proxyChecks: [String: ProxyCheck] = [:]
@@ -101,7 +109,7 @@ final class Hub: NSObject, ObservableObject {
     private var active: String?
     private var previous: String?
     private var tick = 0
-    private var message: String?
+    var message: String?
     private var snapshots = 0
     private var died = 0
     private var restored = false
@@ -117,6 +125,7 @@ final class Hub: NSObject, ObservableObject {
         self.profiles = profiles
         proxies = ProxyStore(profiles: profiles)
         data = DataUse(profiles, proxies)
+        scriptButton = ScriptButton(root: profiles.root)
         sessionCookies = SessionCookies(profiles)
         bookmarks = profiles.bookmarks()
         lookup = Hub.savedLookup(profiles) // before any page loads
@@ -457,6 +466,7 @@ final class Hub: NSObject, ObservableObject {
     func arrived(_ view: WKWebView) {
         guard let name = owner[ObjectIdentifier(view)], let l = live[name] else { return }
         l.asked = nil
+        press(l, fresh: true)
         changed(view)
     }
 
@@ -852,7 +862,10 @@ final class Hub: NSObject, ObservableObject {
             dataSession: data.traffic.all(),
             dataAll: dataAll,
             counting: data.counting,
-            console: active.flatMap { live[$0]?.console }
+            console: active.flatMap { live[$0]?.console },
+            scriptHave: scriptButton.have,
+            scriptCan: active.flatMap { live[$0] }.flatMap { pageHost($0.view) } != nil,
+            scriptRuns: active.flatMap { live[$0]?.pressing } ?? false
         )
     }
 }
