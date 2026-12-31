@@ -385,6 +385,12 @@ fn store_id(dir: &Path) -> std::io::Result<[u8; 16]> {
     Ok(id)
 }
 
+/// Whether the sidebar may show `url`: only its own page, which comes `first`. What is in the sidebar can
+/// tell wisp to do anything, and a link or file dropped on it would be opened there (WebView2 does that).
+fn own_page(url: &str, first: bool) -> bool {
+    url == "about:blank" || first && !["http:", "https:", "file:", "blob:", "ftp:"].iter().any(|from| url.to_ascii_lowercase().starts_with(from))
+}
+
 /// The window plus whatever the platform needs to host several webviews in it.
 /// Windows: the name of the profile's WebView2 profile, which stays when wisp's is renamed.
 #[cfg(windows)]
@@ -602,9 +608,11 @@ impl App {
         };
         #[cfg(not(windows))]
         let builder = WebViewBuilder::new();
+        let first = std::cell::Cell::new(true);
         let ui = host.attach(
             builder
                 .with_html(html)
+                .with_navigation_handler(move |url| own_page(&url, first.replace(false)))
                 .with_bounds(host.rects(true).0)
                 .with_ipc_handler(move |req| drop(ipc.send_event(Msg::Ui(req.into_body())))),
         )?;
@@ -2774,6 +2782,17 @@ mod tests {
         left.sort();
         assert_eq!(left, ["account_record", "last_url", "network", "proxy_lock"]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_sidebar_shows_no_page_but_its_own() {
+        use super::own_page;
+        // How the engines name a page given as text.
+        assert!(own_page("about:blank", true) && own_page("data:text/html;charset=utf-8;base64,PGh0bWw+", true) && own_page("about:blank", false));
+        for url in ["https://evil.example/", "HTTP://evil.example/", "file:///C:/evil.html", "blob:https://evil.example/1", "data:text/html,evil"] {
+            assert!(!own_page(url, false), "{url}");
+        }
+        assert!(!own_page("https://evil.example/", true));
     }
 
     /// Something else can have a file for a moment, or this app too many open.

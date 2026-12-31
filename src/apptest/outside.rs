@@ -43,6 +43,17 @@ impl Lab {
             lab.asked("/shares?now-function", &[], 0)?;
             lab.say("del:clicker")
         })?;
+        self.check("a link dropped on the sidebar does not put its page there", |lab| {
+            let ear = Outside::start()?;
+            for to in [format!("{}/evil", ear.base), "data:text/html,<title>evil</title>".to_string()] {
+                let _ = lab.app.ui.evaluate_script(&format!("location.href = {to:?}"));
+                lab.idle(1500);
+                ensure(ear.heard() == 0, "the sidebar asked a site for a page")?;
+                let still = lab.js("return document.title + typeof acct + typeof bookmarks")?;
+                ensure(still.contains("functionfunction"), &format!("the sidebar is gone: {still}"))?;
+            }
+            Ok(())
+        })?;
         self.check("nor what the newer and rarer parts of a page load", |lab| {
             let mock = relay::upstream(Kind::Socks5, lab.site.port, "alice", "s3cret");
             let mut heard = Vec::new();
