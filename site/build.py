@@ -151,12 +151,12 @@ def about_iphone(entry):
     if entry:
         return {
             "DOWNLOAD_INTRO": "Four apps with the same idea of a profile. Each uses the web engine your system already has and keeps up to date, which is why they are so small.",
-            "FUNCTIONS_INTRO": "The complete list for Windows and Android, and which of the two does it.",
+            "FUNCTIONS_INTRO": "The complete list for Windows, Mac and Android, and which of them does each thing.",
             "IPHONE_ANSWER": 'Yes, for iOS 17 or newer. It is not in the App Store, so you install it yourself with your own Apple ID; <a href="#get-ios">the download says how</a>. It does not yet do everything the other apps do.',
         }
     return {
         "DOWNLOAD_INTRO": "Three apps with the same idea of a profile. Each uses the web engine your system already has and keeps up to date, which is why they are so small.",
-        "FUNCTIONS_INTRO": "The complete list for Windows and Android, and which of the two does it.",
+        "FUNCTIONS_INTRO": "The complete list for Windows, Mac and Android, and which of them does each thing.",
         "IPHONE_ANSWER": "Not to download yet. An iPhone app is being made, and none is published.",
     }
 
@@ -164,7 +164,7 @@ def about_iphone(entry):
 # The last release of each app that has no account. A newer one has accounts, and only then does the site say so.
 NO_ACCOUNTS_UP_TO = {"windows": "0.4.0", "android": "0.3.1", "macos": "0.3.2"}
 NAMES = {"windows": "Windows", "android": "Android", "macos": "Mac", "ios": "iPhone"}
-APPS = {"w": "Windows", "a": "Android"}  # those of the function list
+APPS = {"w": "Windows", "m": "Mac", "a": "Android"}  # those of the function list
 
 
 def listed(names):
@@ -178,7 +178,7 @@ def newer(version, than):
 
 def about_accounts(releases):
     """The words that depend on which of the released apps have accounts. Returns (the letters of the function list for
-    those of Windows and Android that do, the words)."""
+    those of Windows, Mac and Android that do, the words)."""
     with_one = [pid for pid in NAMES if pid in releases and (pid not in NO_ACCOUNTS_UP_TO or newer(releases[pid]["version"], NO_ACCOUNTS_UP_TO[pid]))]
     have = [NAMES[pid] for pid in with_one]
     lack = [NAMES[pid] for pid in NAMES if pid in releases and pid not in with_one]
@@ -191,7 +191,7 @@ def about_accounts(releases):
         "MAC_ACCOUNT": "" if "macos" in with_one else " It has no accounts.",
         "ACCOUNT_NOTE": "<b>Accounts are not out yet.</b> The wisp you can download today works without an account and has no sync. This page is about the next version, which asks you to make an account or log in before it opens a profile.",
     }
-    marks = "".join(mark for mark, pid in (("w", "windows"), ("a", "android")) if pid in with_one)
+    marks = "".join(mark for mark, pid in (("w", "windows"), ("m", "macos"), ("a", "android")) if pid in with_one)
     if not have:
         return marks, words
     several = len(have) > 1
@@ -222,8 +222,8 @@ def windows_note(released):
 
 
 def functions(accounts):
-    """The list in functions.txt as HTML. `accounts` are those of "wa" whose released app has accounts: a line that
-    starts with @ holds only for those, one that starts with ! only for the others. A capital W or A: that app has the
+    """The list in functions.txt as HTML. `accounts` are those of "wma" whose released app has accounts: a line that
+    starts with @ holds only for those, one that starts with ! only for the others. A capital W, M or A: that app has the
     function once it is one of those."""
     out, group = [], None
     for line in (SITE / "functions.txt").read_text().splitlines():
@@ -343,6 +343,7 @@ def main():
         "CARDS": "\n".join(cards),
         "SMALL": f"About {max(round(app['bytes'] / 1_000_000) for app in (win, mac, droid))} MB on Windows, Mac and Android.",
         "WINDOWS_META": f'Version {win["version"]}, {win["size"]}',
+        "MAC_CLICKS": "" if newer(mac["version"], "0.4.0") else f"<p>A second one is open in {mac['version']}: a click on an ad link made for Apple's click measurement makes macOS ask that site for a key outside the proxy, which shows it your network address. The next version closes it. Until then, do not count on a proxy to hide your address in wisp for Mac.</p>",
         "MAC_META": f'Version {mac["version"]}, {mac["size"]}',
         "ANDROID_META": f'Version {droid["version"]}, {droid["size"]}',
         "FUNCTIONS": windows_note(win["version"]) + functions(accounts),

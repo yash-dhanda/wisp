@@ -1,14 +1,14 @@
-# Every function on the site's list. "# Group", then: name | w and/or a (Windows, Android) | what it does.
+# Every function on the site's list. "# Group", then: name | w, m and/or a (Windows, Mac, Android) | what it does.
 # Keep it true: a line belongs here only once the released app on that system does it.
 # A line that starts with @ is shown only for the apps whose released version has accounts, one with ! only for the others.
-# A capital letter (W, A): that app gets the function with its first release that has accounts.
+# A capital letter (W, M, A): that app gets the function with its first release that has accounts.
 
 # Profiles
-A separate login per profile | wa | Cookies, sign-ins, site data and cache stay inside one profile. Open the same site as ten different people and none of them meet.
-Make one by typing a name | wa | The box that finds profiles also creates them: type a new name, press Enter. Names use letters, digits, - and _.
-Find by name or by site | wa | Type part of a name, or of the site a profile is on.
-Pick from a full page | wa | With no profile open, the whole window lists them: awake ones first, each with its colour and site. It stays quick with thousands.
-Rename or delete | wa | Deleting takes the profile's logins and site data with it.
+A separate login per profile | wma | Cookies, sign-ins, site data and cache stay inside one profile. Open the same site as ten different people and none of them meet.
+Make one by typing a name | wma | The box that finds profiles also creates them: type a new name, press Enter. Names use letters, digits, - and _.
+Find by name or by site | wma | Type part of a name, or of the site a profile is on.
+Pick from a full page | wma | With no profile open, the whole window lists them: awake ones first, each with its colour and site. It stays quick with thousands.
+Rename or delete | wma | Deleting takes the profile's logins and site data with it.
 Clear a profile's data | a | Signs it out of every site and forgets its history. The profile and its settings stay.
 Choose the page new profiles start on | a | Search, or the page you are looking at.
 Open a link in another profile | a | Hold a link to choose the profile it opens in.
@@ -16,30 +16,30 @@ Links from other apps ask first | a | wisp waits for you to tap the profile a li
 Export settings to a file | a | A zip with a profile's settings, history and device look, without its logins. Import makes a profile from one.
 
 # Sharing and cookies
-Share a whole profile by link | wa | Logins, the open page, and the proxy if you want. Whoever opens the link is signed in to the same accounts, without a password.
-A warning before every link | wa | wisp says what the other person will be able to do, and makes no link until you confirm that you trust them.
-Choose what goes along | wa | Logins, page and proxy each have their own switch.
-Sealed on your device | wa | The profile is encrypted before it leaves. The key is only in the link, so the server stores bytes it cannot read.
-Opens once, for one person | wa | A link lasts 1 hour, 1 day or 7 days and belongs to whoever opens it first. Anyone who tries after that is told it was already used.
-Cancel a link | wa | Until someone opens it, one click deletes the profile from the server.
-See inside before you add it | wa | The receiver sees the name, sites, cookies and proxy first, then adds the profile or throws it away.
-Import cookies | wa | Paste what a cookie extension exports as JSON, a cookies.txt file, or plain name=value pairs.
+Share a whole profile by link | wma | Logins, the open page, and the proxy if you want. Whoever opens the link is signed in to the same accounts, without a password.
+A warning before every link | wma | wisp says what the other person will be able to do, and makes no link until you confirm that you trust them.
+Choose what goes along | wma | Logins, page and proxy each have their own switch.
+Sealed on your device | wma | The profile is encrypted before it leaves. The key is only in the link, so the server stores bytes it cannot read.
+Opens once, for one person | wma | A link lasts 1 hour, 1 day or 7 days and belongs to whoever opens it first. Anyone who tries after that is told it was already used.
+Cancel a link | wma | Until someone opens it, one click deletes the profile from the server.
+See inside before you add it | wma | The receiver sees the name, sites, cookies and proxy first, then adds the profile or throws it away.
+Import cookies | wma | Paste what a cookie extension exports as JSON, a cookies.txt file, or plain name=value pairs.
 
 # Proxy
-A proxy for each profile | wa | HTTP or SOCKS5, with a user name and password if it needs them. Set it when you create the profile or later.
-Never falls back to your connection | wa | If the proxy fails, pages stop loading and wisp says why. Only turning the proxy off in the profile's settings lets it connect directly.
+A proxy for each profile | wma | HTTP or SOCKS5, with a user name and password if it needs them. Set it when you create the profile or later.
+Never falls back to your connection | wma | If the proxy fails, pages stop loading and wisp says why. Only turning the proxy off in the profile's settings lets it connect directly.
 Downloads take the proxy too | wa | A file comes through the profile's proxy, or not at all.
-Test it first | wa | One button makes a single request through the proxy and tells you if it works, and what is wrong if it does not.
+Test it first | wma | One button makes a single request through the proxy and tells you if it works, and what is wrong if it does not.
 Paste the whole proxy | a | Any common form, such as user:pass@host:port, fills in the fields.
 Finds the proxy's type | a | Leave it on Auto and wisp asks the proxy whether it is HTTP or SOCKS5.
 Watches your proxies | a | It checks the proxy of every awake profile every few minutes and marks the ones that are down.
-Change proxy, stay signed in | wa | A new proxy, or none, leaves the profile's logins where they are.
-No name lookups around the proxy | wa | A page can ask the engine to look up a site in advance. With a proxy, it gets no answer from your device.
-No address leak through WebRTC | wa | Video-call code can reveal your own address to a page. With a proxy, Windows allows it only through the proxy and Android blocks it completely.
+Change proxy, stay signed in | wma | A new proxy, or none, leaves the profile's logins where they are.
+No name lookups around the proxy | wma | A page can ask the engine to look up a site in advance. With a proxy, it gets no answer from your device.
+No address leak through WebRTC | wma | Video-call code can reveal your own address to a page. With a proxy, Windows allows it only through the proxy; Mac and Android block it completely.
 Counts the data | wa | See how much a profile has sent through its proxy. Android adds a list of the sites that used most.
 
 # Device look
-Its own device | wa | Each profile reports its own processor count and memory, with its own canvas, graphics and audio signature. On Windows its own screen size too; on Android that comes with a Windows or Linux look. It stays the same every time and differs from every other profile.
+Its own device | wma | Each profile reports its own processor count and memory, with its own canvas, graphics and audio signature. On Windows and Mac its own screen size too; on Android that comes with a Windows or Linux look. It stays the same every time and differs from every other profile.
 Choose the browser sites see | a | Android Chrome, Windows Chrome or Linux Chrome, with matching details.
 Choose the language | a | The language a page's scripts read.
 Timezone and place follow the proxy | a | wisp asks ipwho.is, through the proxy, where it comes out and matches the clock and location to it. That service sees the proxy's address, not yours. Or set a timezone yourself.
@@ -50,23 +50,23 @@ Choose who looks up names | wa | Cloudflare, AdGuard, Google or your own DNS ove
 Tried before it is saved | wa | A service that does not answer is not accepted, so you cannot cut yourself off by a typing mistake.
 
 # Memory
-Asleep instead of closed | wa | A sleeping profile is only files on disk. It uses no memory, keeps its logins, and wakes on the page it was on.
-A limit on awake profiles | w | 30 to start with. Set any number, or none. The one you used longest ago sleeps first.
-Keeps memory free | wa | When free memory drops under your line, profiles go to sleep before the computer or phone slows down.
-Pin a profile | wa | A pinned profile is never put to sleep automatically.
-Lite mode | wa | Blocks images, video, fonts and other sites' scripts in one profile, to save memory and data.
-Picks up where you left | wa | Starting wisp again brings back your profiles on the pages they were on.
-A crash stays in one profile | wa | If a page's engine dies, that profile goes to sleep and wisp tells you. The others carry on.
+Asleep instead of closed | wma | A sleeping profile is only files on disk. It uses no memory, keeps its logins, and wakes on the page it was on.
+A limit on awake profiles | wm | 30 to start with. Set any number, or none. The one you used longest ago sleeps first.
+Keeps memory free | wma | When free memory drops under your line, profiles go to sleep before the computer or phone slows down.
+Pin a profile | wma | A pinned profile is never put to sleep automatically.
+Lite mode | wma | Blocks images, video, fonts and other sites' scripts in one profile, to save memory and data.
+Picks up where you left | wma | Starting wisp again brings back your profiles on the pages they were on.
+A crash stays in one profile | wma | If a page's engine dies, that profile goes to sleep and wisp tells you. The others carry on.
 Keeps running with the screen off | a | Awake profiles go on working in the background. A notification shows it, with a button to sleep them all.
 
 # Browsing
-One box for addresses and search | wa | Searches with DuckDuckGo. On Android you can switch to Google.
-Pull down to refresh | wa | At the top of a page, pull or scroll down to reload. You can switch it off.
-Find in page | wa | Jumps between matches.
-Zoom | wa | Remembered for each profile.
+One box for addresses and search | wma | Searches with DuckDuckGo. On Android you can switch to Google.
+Pull down to refresh | wma | At the top of a page, pull or scroll down to reload. You can switch it off.
+Find in page | wma | Jumps between matches.
+Zoom | wma | Remembered for each profile.
 Swipe between profiles | a | Along the bottom bar. Hold the counter to go back to the last one.
-History for each profile | Wa | The last 200 pages. Remove one page or all of them.
-Bookmarks for all profiles | Wa | One list that every profile can open.
+History for each profile | WMa | The last 200 pages. Remove one page or all of them.
+Bookmarks for all profiles | WMa | One list that every profile can open.
 Print or save as PDF | a | With the phone's own print screen.
 Default browser | a | Make wisp the app that opens links. It asks which profile to use.
 Sites with a name and password box | a | wisp asks you, and only for the site you are on.
@@ -77,11 +77,11 @@ Full-screen video | a | Hides the system bars and turns with the phone.
 Stops at bad certificates | a | A page whose security certificate is not trusted is not loaded.
 
 # Account
-@Your profiles on another device | wa | Log in and they are there, signed in, with their proxies. An account is on one device at a time.
-@Sealed before it is sent | wa | The server stores profiles it cannot read. It does see your username, your device names, and how many profiles you have and how big.
-@Recovery code | wa | Sets a new password if you forget yours. Lose both and nobody can open the account.
-@Back up | wa | Profiles stay on the device until backed up: with the button, when you close or leave wisp, and at log in and out.
-!No account | wa | There is no sign-up and no sync.
+@Your profiles on another device | wma | Log in and they are there, signed in, with their proxies. An account is on one device at a time.
+@Sealed before it is sent | wma | The server stores profiles it cannot read. It does see your username, your device names, and how many profiles you have and how big.
+@Recovery code | wma | Sets a new password if you forget yours. Lose both and nobody can open the account.
+@Back up | wma | Profiles stay on the device until backed up: with the button, when you close or leave wisp, and at log in and out.
+!No account | wma | There is no sign-up and no sync.
 
 # Keyboard
 Ctrl K: switch profile | w | The last profile is already picked, so Ctrl K, Enter flips between two.
@@ -89,21 +89,27 @@ Ctrl 1 to 9: go to an awake profile | w | In the order of the sidebar, like tabs
 Ctrl L, Ctrl R, Ctrl F | w | Address, reload, find in page.
 Alt ← and Alt → | w | Back and forward. Ctrl [ and Ctrl ] do the same.
 Ctrl +, Ctrl −, Ctrl 0 | w | Zoom in, zoom out, normal size.
+Cmd K: switch profile | m | The last profile is already picked, so Cmd K, Enter flips between two.
+Cmd 1 to 9: go to an awake profile | m | In the order of the sidebar, like tabs.
+Cmd L, Cmd R, Cmd F | m | Address, reload, find in page.
+Cmd D and Cmd Y | m | Bookmark the page, and open bookmarks and history.
+Cmd [ and Cmd ] | m | Back and forward.
+Cmd +, Cmd −, Cmd 0 | m | Zoom in, zoom out, normal size.
 
 # Blocking
-Blocks ads and trackers | wa | A built-in list of ad and tracking hosts is blocked before anything is requested. It has about 92,000 of them.
+Blocks ads and trackers | wma | A built-in list of ad and tracking hosts is blocked before anything is requested. On Windows and Android it has about 92,000 of them; the Mac has a shorter list.
 Switch it off for one site | wa | For a site that does not work without its ads. wisp also counts what was stopped on the page.
-No sound until you play it | wa | Pages cannot start video or audio on their own.
+No sound until you play it | wma | Pages cannot start video or audio on their own.
 
 # Scripts
-Userscripts | wa | Run your own JavaScript on the sites you choose. Works with scripts written for Greasemonkey and Tampermonkey.
-Install from Greasy Fork | wa | Open a script's page and install it. wisp shows what it can use and where it runs before you agree.
-Paste your own | wa | Paste a whole script and review it before it is added.
-Off for some profiles | wa | Switch a script off in the profiles that should not run it.
+Userscripts | wma | Run your own JavaScript on the sites you choose. Works with scripts written for Greasemonkey and Tampermonkey.
+Install from Greasy Fork | wma | Open a script's page and install it. wisp shows what it can use and where it runs before you agree.
+Paste your own | wma | Paste a whole script and review it before it is added.
+Off for some profiles | wma | Switch a script off in the profiles that should not run it.
 
 # Updates and privacy
 Tells you about updates | wa | wisp asks this site whether there is a newer version. Nothing is installed until you say so, and you can turn the check off.
-@No email | wa | An account is a username and a password.
-No analytics | wa | Neither the apps nor this website count you or report crashes.
-!Your profiles stay with you | wa | They live on your device. The only time one leaves is when you make a share link.
-@Your profiles stay yours | wa | A copy leaves your device only sealed: for your account, or when you make a share link.
+@No email | wma | An account is a username and a password.
+No analytics | wma | Neither the apps nor this website count you or report crashes.
+!Your profiles stay with you | wma | They live on your device. The only time one leaves is when you make a share link.
+@Your profiles stay yours | wma | A copy leaves your device only sealed: for your account, or when you make a share link.

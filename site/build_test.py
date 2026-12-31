@@ -126,18 +126,26 @@ for name, mine in (("no-accounts", ""), ("all-accounts", "wam"), ("all-accounts-
     build.MAC = MAC | {"version": "0.4.0" if mac else "0.3.2"}
     text, page = site(iphone, name)
     note = text_of((build.OUT / "account" / "index.html").read_text())
-    chips = {fn: apps for apps, fn in re.findall(r'<li data-on="([wa]+)"><b>([^<]+)</b>', page)}
-    listed = "".join(c for c in "wa" if c in mine)  # the function list is about these two
+    chips = {fn: apps for apps, fn in re.findall(r'<li data-on="([wma]+)"><b>([^<]+)</b>', page)}
+    listed = "".join(c for c in "wma" if c in mine)  # the function list is about these three
     check(f"{name}: account functions are marked for the apps that have them", chips.get("Your profiles on another device") == (listed or None))
-    check(f"{name}: 'no account' is marked for the apps without one", chips.get("No account") == ("".join(c for c in "wa" if c not in mine) or None))
+    check(f"{name}: 'no account' is marked for the apps without one", chips.get("No account") == ("".join(c for c in "wma" if c not in mine) or None))
     for row in ("History for each profile", "Bookmarks for all profiles"):
-        check(f"{name}: '{row}' is Windows' only once its release has it", chips.get(row) == ("wa" if windows else "a"))
-    check(f"{name}: Windows has the per-profile script switch too", chips.get("Off for some profiles") == "wa")
+        check(f"{name}: '{row}' is Windows' and Mac's only once their release has it", chips.get(row) == ("w" if windows else "") + ("m" if mac else "") + "a")
+    check(f"{name}: Windows and Mac have the per-profile script switch too", chips.get("Off for some profiles") == "wma")
+    # What the published Mac app lacks, from its code. A line leaves this list with the release that has it.
+    for row in ("Downloads take the proxy too", "Counts the data", "Choose who looks up names", "Tried before it is saved", "Switch it off for one site", "Tells you about updates"):
+        check(f"{name}: '{row}' is not said of the Mac app", row in chips and "m" not in chips[row])
+    for row in ("A proxy for each profile", "Never falls back to your connection", "Share a whole profile by link", "A limit on awake profiles", "Userscripts"):
+        check(f"{name}: '{row}' is said of the Mac app", "m" in chips.get(row, ""))
+    check(f"{name}: the function list can be narrowed to each app", re.findall(r'name="on" value="(\w*)"', page) == ["", "w", "m", "a"])
+    check(f"{name}: the long blocklist is not said to be the Mac's", "Mac has a shorter list" in text)
     check(f"{name}: Android is not said to report another screen by itself", "processor, memory and screen" not in text and "processor count, memory and screen" not in text)
     check(f"{name}: the update check can be turned off on both", "turn the check off on Windows" not in text)
     check(f"{name}: names the service that is asked where a proxy comes out", "ipwho.is" in text)
     check(f"{name}: Mac users are told which version to leave", "do not use 0.3.1" in text)
     check(f"{name}: certificate exception stays", "macOS itself" in text and "On Mac and iPhone, a proxy does not cover everything" in text)
+    check(f"{name}: says that click measurement goes round a proxy on Mac 0.4.0", "do not count on a proxy to hide your address in wisp for Mac" in text)
     check(f"{name}: Mac answer", ("It has no accounts" in text) != mac)
     check(f"{name}: Mac version in the answer", f"Version {build.MAC['version']} for Apple Silicon" in text)
     have = [app for app in APPS if app[0].lower() in mine]

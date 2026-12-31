@@ -102,6 +102,7 @@
       <div class="warn">
         <p><b>Mac users with a proxy: do not use 0.3.1.</b> In that version a profile with a proxy could show sites your own network address, through in-page video calls or a connection left open from before the proxy was set. Later versions close both. <a href="/downloads/wisp-macos-arm64.zip" download>Get {{MAC_VERSION}}</a>, quit wisp and replace the old app; your profiles and sign-ins stay.</p>
         <p>One way around a proxy stays open on Mac, in {{MAC_VERSION}} too: a site can make macOS itself fetch a certificate's missing issuer outside the proxy, and so learn your network address. wisp cannot stop it; a system-wide VPN covers it.</p>
+        {{MAC_CLICKS}}
       </div>
       <div class="get" data-first>
 {{CARDS}}
@@ -115,14 +116,15 @@
         <label class="sr" for="find">Search the functions</label>
         <input type="search" id="find" placeholder="Search: proxy, cookies, keyboard..." autocomplete="off">
         <fieldset class="seg" style="border:0"><legend class="sr">Show functions of</legend>
-          <label><input class="sr" type="radio" name="on" value="" checked><span>Both</span></label>
+          <label><input class="sr" type="radio" name="on" value="" checked><span>All</span></label>
           <label><input class="sr" type="radio" name="on" value="w"><span>Windows</span></label>
+          <label><input class="sr" type="radio" name="on" value="m"><span>Mac</span></label>
           <label><input class="sr" type="radio" name="on" value="a"><span>Android</span></label>
         </fieldset>
         <span class="count" id="count" role="status"></span>
       </form>
 {{FUNCTIONS}}
-      <p class="none" id="none" hidden>Nothing matches. Try a shorter word, or set the switch to Both.</p>
+      <p class="none" id="none" hidden>Nothing matches. Try a shorter word, or set the switch to All.</p>
     </section>
 
     <section id="limits" aria-labelledby="h-li">
