@@ -94,7 +94,10 @@ final class AccountScreens: XCTestCase {
         shot.lifetime = .keepAlways
         add(shot)
         // What VoiceOver reads: every control has a name and says what it is.
-        do { try app.performAccessibilityAudit(for: [.sufficientElementDescription, .trait, .elementDetection]) }
+        // Behind an alert VoiceOver rightly reads nothing, and the text seen there would count as missed.
+        var kinds: XCUIAccessibilityAuditType = [.sufficientElementDescription, .trait]
+        if !app.alerts.firstMatch.exists { kinds.insert(.elementDetection) }
+        do { try app.performAccessibilityAudit(for: kinds) }
         catch { XCTFail("\(name): the audit did not run: \(error)") }
     }
 

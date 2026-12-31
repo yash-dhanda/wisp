@@ -67,8 +67,9 @@ final class ScreensTests: XCTestCase {
         let field = app.textFields["addressField"]
         _ = field.waitForExistence(timeout: 5)
         dismissKeyboardIntro()
+        // The cursor is at the end already. A tap there opens iOS's edit menu, and when typing closes that XCUITest
+        // can lose track of the animation and wait a minute before every step that follows.
         if let old = field.value as? String, old.hasPrefix("http") {
-            field.coordinate(withNormalizedOffset: CGVector(dx: 0.99, dy: 0.5)).tap()
             field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: old.count))
         }
         field.typeText(url + "\n")
