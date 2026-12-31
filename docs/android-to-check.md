@@ -118,3 +118,20 @@ does by reading, `Account.kt:316`), so that `job` is placed when opened.
 
 The two flaky tests in `HANDOFF.md` are desktop tests (`--apptest`, and a Rust test seen on the PC's GNU toolchain). The 10 s
 quit limit is the desktop's; wisp sets no such limit in `Account.foreground` (`Account.kt:233-243`).
+
+## From the wider review of 2026-12-31 (read only, verify first)
+
+**H1, HIGH: a proxied profile can lose its proxy.** Phone A backed up `work`, then gets a proxy on it without backing up;
+phone B takes over, changes anything but a sign-in in `work`, and backs up; A logs in again. `replaced()` keeps `work`,
+`pull()` sees a newer version, `signedInSince` is false, so `take()` overwrites it (`Account.kt` about 505-512) and
+`Hub.applyRecord` (about 577) calls `setProxy(name, ProxySpec())`, removing proxy and lock. `work` then loads directly.
+Test in `AccountTest`. Fix: if the local profile is not clean, has a proxy, and the incoming copy has none and no lock,
+keep proxy and lock, as desktop `proxy_stays` does.
+
+**H2: an old record can replace a newer profile (needs a hostile server).** An id missing from `GET /records` is handled with
+`forgetSaved` (`Account.kt` about 461 and 365), which keeps the id; the spec, Swift and Rust give a new one. Omit a profile
+once, let the phone upload it again as version 1, then serve the old version 7 bytes: they overwrite a clean sleeping profile.
+Fix: write a fresh id there, as `AccountKeeper.exchange` does.
+
+**H3: a lost answer to Change password.** The retry sends the old password (`Account.kt` about 158-165) and is told it is
+wrong. A server change is being made for this; the phone should also try the new password when the old one fails.
