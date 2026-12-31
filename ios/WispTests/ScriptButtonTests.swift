@@ -84,7 +84,7 @@ final class ScriptButtonTests: XCTestCase {
         for (link, host) in [("https://www.Example.com/a?b#c", "example.com"), ("example.com", "example.com"),
                              (" shop.example.com/x ", "shop.example.com"), ("http://127.0.0.1:8080/", "127.0.0.1"),
                              ("https://www.com/", "www.com"), ("https://user:pw@example.com:8443/", "example.com"),
-                             ("https://example.com./", "example.com"), ("https://bücher.example", "xn--bcher-kva.example")] {
+                             ("https://example.com./", "example.com"), ("https://bücher.example", "xn--bcher-kva.example"), ("http://[::1]:8080/", "::1")] {
             XCTAssertEqual(ScriptButton.host(of: link), host, link)
         }
         for link in ["", "about:blank", "https://", "file:///etc/hosts", "two words", "javascript:alert(1)", "a\nb.com"] {
