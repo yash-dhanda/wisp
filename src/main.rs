@@ -1077,6 +1077,7 @@ impl App {
     /// `close` for good, when wisp ends or the profile's data goes: nothing is kept for its next waking.
     fn shut(&mut self, name: &str) {
         self.queue.retain(|n| n != name);
+        self.keep_title(name);
         if let Some(p) = self.live.remove(name) {
             // Only web addresses: a page that has not got far enough to have one keeps the last.
             if let Some(url) = p.view.url().ok().filter(|u| u.starts_with("http")) {
@@ -1945,7 +1946,9 @@ impl App {
             },
             Msg::Loaded(name) => self.loaded(&name),
             Msg::Titled(name, title) => {
-                self.titled(&name, title);
+                if !self.titled(&name, &title) {
+                    return;
+                }
                 Ok(())
             }
             Msg::Died(name, reason) => {

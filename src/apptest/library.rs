@@ -84,6 +84,21 @@ impl Lab {
             lab.click("$('b-clear').click()")?;
             lab.shows(PAST, "")?;
             lab.click("$('b-close').click()")?;
+            // A page that keeps changing its title costs no write and no redraw each time, which would also take an
+            // error off the screen. The last title is the one that stays.
+            lab.say(&format!("go:{}/title?Five", lab.site.base()))?;
+            lab.until("Five to be listed", |app, _| (app.live["reader"].loading.is_none() && app.history("reader").first().is_some_and(|p| p.1 == "Five")).then_some(()))?;
+            lab.idle(300);
+            let file = lab.app.root.join("reader/history");
+            let on_disk = || fs::read_to_string(&file).unwrap_or_default();
+            let before = on_disk();
+            lab.act(|app| app.sync("Read this first."))?;
+            lab.act(|app| app.live["reader"].view.evaluate_script("for (let i = 0; i < 40; i++) setTimeout(() => document.title = 'tick ' + i, i * 10)").map_err(|e| e.to_string()))??;
+            lab.until("the last title", |app, _| app.history("reader").first().is_some_and(|p| p.1 == "tick 39").then_some(()))?;
+            ensure(on_disk() == before, "each title was written to the disk")?;
+            lab.holds("$('err').textContent.includes('Read this first.')")?;
+            lab.say("close:reader")?;
+            ensure(on_disk().contains("\ttick 39\n"), "the last title is lost when the profile sleeps")?;
             lab.say("open:other")?;
             lab.click("$('o-marks').click()")?;
             lab.shows(PAST, "Three")?;

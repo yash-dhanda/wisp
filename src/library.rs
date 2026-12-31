@@ -70,9 +70,24 @@ impl App {
         Ok(())
     }
 
-    /// The pages profile `name` visited, newest first.
+    /// The pages profile `name` visited, newest first. The page it is on has the title it has now: that is
+    /// written down only when the profile goes on to another page or sleeps, for a page can change its title all the time.
     pub fn history(&self, name: &str) -> Vec<record::Page> {
-        read(&self.root.join(name))
+        let mut pages = read(&self.root.join(name));
+        if let Some((url, title)) = self.live.get(name).map(|p| &p.title).filter(|t| !t.1.is_empty())
+            && let Some(page) = pages.iter_mut().find(|p| p.0 == *url)
+        {
+            page.1.clone_from(title);
+        }
+        pages
+    }
+
+    /// `name` is going to sleep: write down the title its page has now.
+    pub fn keep_title(&self, name: &str) {
+        let pages = self.history(name);
+        if pages != read(&self.root.join(name)) {
+            self.set_history(name, &pages);
+        }
     }
 
     fn set_history(&self, name: &str, pages: &[record::Page]) {
@@ -88,10 +103,11 @@ impl App {
     pub fn visited(&mut self, name: &str) {
         if let Some(url) = self.live.get(name).and_then(|p| p.view.url().ok()).filter(|u| record::is_page(u)) {
             let title = self.live.get(name).filter(|p| p.title.0 == url).map(|p| p.title.1.clone()).unwrap_or_default();
+            let past = visit(self.history(name), &url, &title); // before the title of the page before goes
             if let Some(p) = self.live.get_mut(name) {
-                p.title = (url.clone(), title.clone()); // listed now: a later title is no new visit
+                p.title = (url, title); // listed now: a later title is no new visit
             }
-            self.set_history(name, &visit(self.history(name), &url, &title));
+            self.set_history(name, &past);
         }
     }
 
@@ -128,26 +144,23 @@ impl App {
     }
 
     /// A profile's page has another title. With another address it is a visit (a site that changes its
-    /// address by itself loads no new page); else it only names a page that is listed.
-    pub fn titled(&mut self, name: &str, title: String) {
-        let Some(p) = self.live.get_mut(name) else { return };
-        let Some(url) = p.view.url().ok().filter(|u| record::is_page(u)) else { return };
-        let title = one_line(&title);
+    /// address by itself loads no new page); else it only names a page that is listed (`history`).
+    /// Returns whether the sidebar needs redrawing.
+    pub fn titled(&mut self, name: &str, title: &str) -> bool {
+        let Some(url) = self.live.get(name).and_then(|p| p.view.url().ok()).filter(|u| record::is_page(u)) else { return false };
+        let title = one_line(title);
         if title.is_empty() {
-            return; // a page on its way; `visited` lists one that never gets a title
+            return false; // a page on its way; `visited` lists one that never gets a title
         }
-        let moved = p.title.0 != url;
-        p.title = (url.clone(), title.clone());
-        let mut past = self.history(name);
-        if moved {
-            past = visit(past, &url, &title);
-        } else {
-            match past.iter_mut().find(|p| p.0 == url) {
-                Some(page) => page.1 = title,
-                None => return,
-            }
+        let moved = self.live.get(name).is_some_and(|p| p.title.0 != url);
+        let past = moved.then(|| visit(self.history(name), &url, &title)); // before the title of the page before goes
+        if let Some(p) = self.live.get_mut(name) {
+            p.title = (url, title);
         }
-        self.set_history(name, &past);
+        if let Some(past) = past {
+            self.set_history(name, &past);
+        }
+        moved
     }
 }
 
