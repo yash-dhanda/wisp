@@ -1169,7 +1169,7 @@ impl App {
                 quiet::hidden(&p.view);
             }
             if let Some(site) = p.view.url().ok().and_then(|url| share::origin_of(&url)) {
-                self.account.seen.entry(name.to_string()).or_default().insert(site);
+                let _ = self.account.files.saw(name, &site); // lost: only sites with a cookie are asked
             }
             self.touch(name, "l");
         }
