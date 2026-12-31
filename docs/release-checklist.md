@@ -8,7 +8,7 @@ Nothing is deployed or published without your yes. Each numbered step below is a
   lose sign-ins (`docs/android-accounts-findings.md`). Do not release it with accounts until both are fixed.
 - **iPhone:** the website has no iPhone download card and says there is no iPhone app. Both must be written before an iPhone
   release.
-- **Mac:** the website serves a fixed old file (0.3.1, no accounts) from `site/mac`. A new Mac release means replacing that file
+- **Mac:** the website serves a fixed old file (0.3.2, no accounts) from `site/mac`. A new Mac release means replacing that file
   and `MAC` in `site/build.py`. The app is signed for your own Mac only and is not notarized, so other Macs will block it.
 - **Versions** must go up: Windows is 0.4.0 (`Cargo.toml`, also used by the Mac), Android 0.3.1 (code 17), iPhone 0.1.0.
 
@@ -71,11 +71,7 @@ About 20 minutes. Make a new test account; use only sites and logins you do not 
 
 Note the macOS and iOS versions, and anything odd, before saying yes to a release.
 
-## Mac 0.3.2 (proxy leaks in 0.3.1): ready, waiting for your yes
+## Mac 0.3.2 (proxy leaks in 0.3.1): published 2026-12-31
 
-1. Copy `/Users/yash/wisp-work/mac-0.3.2-ready/wisp-macos-arm64.zip` over `site/mac/wisp-macos-arm64.zip`, and set the version and date in
-   `MAC` in `site/build.py`.
-2. Add the warning from `docs/drafts/mac-0.3.1-warning.md` to the website.
-3. Deploy the website **from `master`, not `next`**: `next` also deploys the account server.
-4. By hand, on the Mac: add a proxy to a profile you have used; wisp must say to quit it first. Quit, open, and check the
-   address the site shows.
+Published with its warning, on Yash's approval (master 87a9878). By hand, on a Mac, if not yet done: add a proxy to a profile
+you have used; wisp must say to quit it first. Quit, open, and check the address the site shows.

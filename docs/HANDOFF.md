@@ -22,7 +22,7 @@ iPhone is Swift (`ios/`). Website and profile-sharing server: `site/`.
 |---|---|---|
 | Android | 0.3.1 | tag `android-0.3.1` on 6ac38b9, versionCode 17, APK sha256 45b3e27155682294ec87374e8d2633ccc1d8f9b0dd14484d5759b6394a9c08d1 |
 | Windows | 0.4.0 | tag `v0.4.0` |
-| macOS | 0.3.1 | on the website, older than the others |
+| macOS | 0.3.2 | on the website (master 87a9878), with a warning for 0.3.1; no accounts |
 | iPhone | none | the website says "not published yet" until `dist/wisp-ios.ipa` exists |
 
 Website: https://browser.yashnas.xyz (Cloudflare Worker `wisp-site`, in Yash's account).
@@ -145,7 +145,7 @@ proxy); (2) a proxy added or changed while wisp ran, on a used profile, was got 
 page was asked for directly and the proxy heard nothing. Quitting wisp ends (2). Requests to the Mac's own bare address are
 never proxied, so test with its `.local` name, and keep the connection open.
 
-A fixed **0.3.2 is built and NOT published**: branch `fix/mac-0.3.2` (0.3.1 and only these two fixes; its self-test checks both,
+**0.3.2 fixes both and is published** (2026-12-31, Yash approved; master 87a9878, with the warning on the website): branch `fix/mac-0.3.2` (0.3.1 and only these two fixes; its self-test checks both,
 34 pass), app and zip in `/Users/yash/wisp-work/mac-0.3.2-ready/` on the Mac, sha256
 c3697626ec039d615443df23bfb808c15c338831fd0a29d4dc2df83259428d26. Website warning: `docs/drafts/mac-0.3.1-warning.md`.
 `next` has neither leak (both are in its `--selftest`).
@@ -183,7 +183,7 @@ Open on Android, not from accounts: while a profile has a proxy, a profile whose
 
 Next, in this order:
 
-1. Yash: publish Mac 0.3.2 and its warning (above), and answer the free-plan questions.
+1. Yash: answer the free-plan questions (`docs/deploy-accounts.md`).
 2. Fix Android: the two losses and the new protocol (below), on the Windows PC.
 3. Ask Yash before deploying the Worker, and again before each release (`docs/release-checklist.md`). Before an iPhone release:
    the website's card and answer, above.

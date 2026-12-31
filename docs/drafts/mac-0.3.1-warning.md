@@ -1,6 +1,6 @@
-# Draft: website warning for Mac 0.3.1 (NOT published)
+# Website warning for Mac 0.3.1 (published 2026-12-31, master 87a9878)
 
-Publish only with Yash's yes, together with the 0.3.2 download.
+What is on the website is in `site/page.html`; this was its draft.
 
 ---
 
