@@ -1194,8 +1194,9 @@ mod proxy {
     /// stores are removed here.
     fn end_to_end(app: &mut App, site: &Site) -> Result<(), String> {
         let mut ids = Vec::new();
-        app.keeps_store = true;
+        let kept = std::mem::replace(&mut app.keeps_store, true);
         let result = commands(app, site, &mut ids);
+        app.keeps_store = kept;
         for name in app.names().into_iter().filter(|n| n.starts_with("px-")) {
             drop(ui(app, &format!("del:{name}")));
         }
@@ -1305,7 +1306,23 @@ mod proxy {
         check("netset with the keep-password mark keeps the stored password, and the new proxy gets the login", || {
             ui(app, "open:px-socks")?;
             let (d, old) = (dir("px-socks"), socks.seen());
+            // The old WebKit session may still hold an authenticated connection.
+            // Use the same store migration as a proxy change in the app.
+            app.keeps_store = false;
             ui(app, &format!("netset:px-socks\tsocks5\t127.0.0.1\t{}\t{USER}\t\u{1}", socks2.port))?;
+            let deadline = Instant::now() + Duration::from_secs(90);
+            while app.sharing.busy() && Instant::now() < deadline {
+                if app.sharing.due().is_some_and(|at| at <= Instant::now()) {
+                    // No tao events are delivered in a self-test. Advance the storage
+                    // job when a site times out, then check the live page on the new store.
+                    let _ = turn(|| app.share_step());
+                }
+                pump();
+            }
+            app.keeps_store = true;
+            ensure(!app.sharing.busy(), || "the proxy change did not finish".into())?;
+            let new_store = remember(ids, &d)?;
+            ensure(new_store != socks_id, || "the profile kept the old network session".into())?;
             let saved = read(&d.join("network"))?;
             ensure(saved.lines().any(|l| l == format!("port={}", socks2.port)), || format!("the network file is {saved:?}"))?;
             ensure(!saved.contains(SECRET) && !saved.contains('\u{1}'), || "the network file holds the password or the mark".into())?;
@@ -1315,7 +1332,7 @@ mod proxy {
             })?;
             settle(300);
             same("what the old proxy saw", socks.seen(), old)?;
-            same("proxies on the profile's store", proxies_on(&socks_id)?, 1)
+            same("proxies on the profile's store", proxies_on(&new_store)?, 1)
         })?;
 
         check("netset none also removes the stored password", || {

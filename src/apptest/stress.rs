@@ -127,7 +127,13 @@ impl Lab {
     }
 
     fn backed_up(&mut self) -> Check {
-        self.within(LONG, "everything to be backed up", |app, _| (app.account.idle() && app.account.files.unsaved().is_empty()).then_some(()))
+        // This may send hundreds of records. The separate quit assertion still checks its 10-second budget.
+        self.within(Duration::from_secs(300), "everything to be backed up", |app, _| {
+            (app.account.idle() && app.account.files.unsaved().is_empty()).then_some(())
+        }).map_err(|why| {
+            let left = self.app.account.files.unsaved().len();
+            format!("{why} ({left} records left, account idle: {})", self.app.account.idle())
+        })
     }
 
     fn open_up(&mut self, name: &str) -> Check {
