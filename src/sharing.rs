@@ -234,7 +234,7 @@ pub struct Sharing {
     links: VecDeque<(String, [u8; 32])>,
     at: (usize, usize),
     got: Option<Box<Shared>>,
-    /// Cookies of profiles that are asleep. Empty on other systems than Windows.
+    /// Cookies of profiles that are asleep, on Windows and Linux. Empty on macOS.
     pub session: HashMap<String, Kept>,
     /// The server to use instead of `API` (self-test only).
     pub server: Option<String>,
@@ -247,7 +247,7 @@ impl Sharing {
         self.server.clone().unwrap_or_else(|| API.to_string())
     }
 
-    #[cfg_attr(not(windows), allow(dead_code))]
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub fn keep(&mut self, name: &str, cookies: Vec<Cookie>, whole: bool) {
         self.session.insert(name.to_string(), Kept { cookies, closed: Instant::now(), whole });
     }
@@ -521,16 +521,24 @@ impl App {
 
     /// `view` is the last one of `name` and is about to close: keep its cookies (see `Kept`).
     pub fn keep_session(&mut self, name: &str, view: &WebView) {
-        #[cfg(windows)]
-        match crate::win::cookies(view, SESSION_LIMIT) {
-            Ok(list) => self.sharing.keep(name, list, false),
-            // What was known before is better than nothing.
-            Err(_) => {
-                let list = self.sharing.session.remove(name).map(|kept| kept.cookies).unwrap_or_default();
-                self.sharing.keep(name, list, false);
+        // Linux: WebKitGTK writes only cookies with an end date to the profile's folder, and every view
+        // has a jar of its own, so also what the porter puts in place would be gone when it closes.
+        #[cfg(any(windows, target_os = "linux"))]
+        {
+            #[cfg(windows)]
+            let list = crate::win::cookies(view, SESSION_LIMIT);
+            #[cfg(target_os = "linux")]
+            let list = all_cookies(view);
+            match list {
+                Ok(list) => self.sharing.keep(name, list, false),
+                // What was known before is better than nothing.
+                Err(_) => {
+                    let list = self.sharing.session.remove(name).map(|kept| kept.cookies).unwrap_or_default();
+                    self.sharing.keep(name, list, false);
+                }
             }
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "macos")]
         let _ = (name, view);
     }
 
@@ -729,7 +737,13 @@ impl App {
         let id = self.sharing.quiet_id();
         let porter = self.porter(name, id, network::locked(&self.root.join(name)))?;
         // All of them: a profile with too many is named (`sync`), never cut short and called saved.
-        let cookies = all_cookies(&porter.view)?;
+        // Linux: the porter does not see the session cookies of an awake profile's own view, and what it
+        // reads replaces the account's.
+        let from = match self.live.get(name) {
+            Some(p) if cfg!(target_os = "linux") => &p.view,
+            _ => &porter.view,
+        };
+        let cookies = all_cookies(from)?;
         let todo = self.share_sites(name, &cookies);
         self.begin(id, name, porter, todo, false, Then::Read { cookies, reply })
     }
