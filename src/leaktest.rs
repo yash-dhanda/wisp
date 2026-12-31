@@ -582,7 +582,7 @@ fn service_worker(lab: &Lab, app: &mut App) -> Result<(), String> {
 /// Another wisp, started on the same folder, wakes what was awake: the proxy must be on from its
 /// first request.
 fn restart(lab: &Lab, app: &mut App) -> Result<(), String> {
-    let root = app.root.join("restart-root");
+    let root = app.root.join(".restart-root");
     let url = lab.page("tick.html");
     for proxied in [false, true] {
         let proxy = lab.proxy()?;
