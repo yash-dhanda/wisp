@@ -63,7 +63,7 @@ final class UpdateScreens: XCTestCase {
         for _ in 0..<8 where !(settings.exists && settings.isHittable) { app.swipeUp() }
         settings.tap()
         _ = app.navigationBars["Settings"].waitForExistence(timeout: 5)
-        for _ in 0..<4 where !(app.buttons["Check Now"].exists && app.buttons["Check Now"].isHittable) { app.swipeUp() }
+        for _ in 0..<12 where !(app.buttons["Check Now"].exists && app.buttons["Check Now"].isHittable && app.buttons["Check Now"].frame.maxY < app.windows.firstMatch.frame.maxY) { app.swipeUp() }
         sleep(1)
         picture("\(look)-3-settings")
         check(app.buttons["Check Now"], "\(look): Check Now")
