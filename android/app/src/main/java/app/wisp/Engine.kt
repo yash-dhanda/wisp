@@ -84,6 +84,8 @@ class Page(val view: WebView) {
     /** The userscripts' saved values and the sources that run at document start (see Engine.installScripts). */
     var bridge: ScriptBridge? = null
     var bridgeName: String? = null
+    /** What wisp shows the scripts' menu commands to. */
+    var menuKey = ""
     val scriptHandles = mutableListOf<ScriptHandler>()
     // Pull to refresh must stay out of a pinch and out of a zoomed-in page. Main thread only.
     var pinching = false
@@ -162,8 +164,9 @@ object Engine {
                 val bridge = ScriptBridge(store, profile, valuesDir) { u -> Handler(Looper.getMainLooper()).post { guarded("GM_openInTab") { page.view.loadUrl(u) } } }
                 page.view.addJavascriptInterface(bridge, name)
                 page.bridge = bridge; page.bridgeName = name
+                page.menuKey = java.util.UUID.randomUUID().toString().replace("-", "")
                 for (s in list) page.scriptHandles.add(
-                    WebViewCompat.addDocumentStartJavaScript(page.view, UserscriptJs.script(s, store.tokenFor(s.id), name), setOf("*")),
+                    WebViewCompat.addDocumentStartJavaScript(page.view, UserscriptJs.script(s, store.tokenFor(s.id), name, page.menuKey), setOf("*")),
                 )
             }
         }

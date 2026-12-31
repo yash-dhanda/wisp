@@ -76,6 +76,9 @@ data class ScriptOffer(
     val usesXhr: Boolean get() = grants.any { it == "GM_xmlhttpRequest" || it == "GM.xmlHttpRequest" }
 }
 
+/** A command a script put in wisp's menu, by GM_registerMenuCommand. */
+data class ScriptCommand(val number: Int, val script: String, val text: String)
+
 data class HubState(
     val all: List<String> = emptyList(),
     val live: Set<String> = emptySet(),
@@ -128,6 +131,8 @@ data class HubState(
     val pullRefresh: Boolean = true,
     val scripts: List<ScriptInfo> = emptyList(),
     val offer: ScriptOffer? = null,
+    /** The menu commands of the scripts on the page on screen, as last read. */
+    val commands: List<ScriptCommand> = emptyList(),
     /** What the script screen is waiting for (fetching @require files, an update), or null. */
     val scriptBusy: String? = null,
     /** The newer version of wisp that is out, if the user has not dismissed it. */
@@ -220,6 +225,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
     // ---- userscripts, pull to refresh and updates (state) ----
     val scripts = ScriptStore(File(app.filesDir, "scripts"))
     private var offer: ScriptOffer? = null
+    private var commands: List<ScriptCommand> = emptyList() // here: publish() runs before the class is through
     private var scriptBusy: String? = null
     private var offerGen = 0
     private var fullscreenOn = false
@@ -1205,6 +1211,30 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
     /** Scripts changed: awake pages get the new set for their next load. */
     private fun refreshScripts() { for ((n, l) in live) guarded("userscripts") { installScriptsIn(n, l.page) } }
 
+    private fun menuCall(page: Page, what: String) = "window['${page.bridgeName}m']?window['${page.bridgeName}m']('${page.menuKey}',$what):''"
+
+    /** Ask the page on screen which commands its scripts have, for the menu. */
+    fun readScriptMenu() {
+        commands = emptyList()
+        val name = active
+        val page = name?.let { live[it]?.page }
+        if (page?.bridgeName == null) return publish()
+        page.view.evaluateJavascript(menuCall(page, "'list'")) { raw ->
+            if (active != name) return@evaluateJavascript
+            commands = runCatching {
+                val list = org.json.JSONArray(org.json.JSONTokener(raw).nextValue() as String)
+                (0 until minOf(list.length(), 50)).map { i -> list.getJSONArray(i).let { ScriptCommand(it.getInt(0), it.getString(1), it.getString(2)) } }
+            }.getOrDefault(emptyList())
+            publish()
+        }
+        publish()
+    }
+
+    fun runScriptCommand(number: Int) {
+        val page = active?.let { live[it]?.page }?.takeIf { it.bridgeName != null } ?: return
+        page.view.evaluateJavascript(menuCall(page, "'run',$number"), null)
+    }
+
     fun scriptSource(id: String): String? = scripts.get(id)?.source
 
     fun setScriptEnabled(id: String, on: Boolean) { scripts.setEnabled(id, on); refreshScripts(); publish() }
@@ -1242,31 +1272,31 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
 
     fun cancelOffer() { offerGen++; offer = null; scriptBusy = null; publish() }
 
-    private fun finishInstall(o: ScriptOffer, required: String) {
-        message = try { val s = scripts.install(o.text, required, o.sourceUrl); "Installed ${s.meta.name}." }
+    private fun finishInstall(o: ScriptOffer, required: String, resources: String) {
+        message = try { val s = scripts.install(o.text, required, o.sourceUrl, resources); "Installed ${s.meta.name}." }
         catch (e: Exception) { "Not installed: ${e.message}" }
         offer = null; scriptBusy = null
         refreshScripts()
         publish()
     }
 
-    /** The user said yes. @require files are fetched first, through the profile the script came from; one that fails stops the install. */
+    /** The user said yes. @require and @resource files are fetched first, through the profile the script came from; one that fails stops the install. */
     fun acceptOffer() {
         val o = offer ?: return
         if (scriptBusy != null) return
         val meta = parseMetadata(o.text) ?: return cancelOffer()
-        if (meta.requires.isEmpty()) return finishInstall(o, "")
+        if (meta.requires.isEmpty() && meta.resources.isEmpty()) return finishInstall(o, "", "")
         val profile = o.profile?.takeIf { profiles.exists(it) } ?: active
-        if (profile == null) { offer = null; message = "Not installed: open a profile first, its page fetches the @require files."; return publish() }
+        if (profile == null) { offer = null; message = "Not installed: open a profile first, the files the script needs are fetched through it."; return publish() }
         try { requireNetwork(profile) } catch (e: Exception) { offer = null; message = "Not installed: ${e.message}"; return publish() }
         val gen = ++offerGen
-        scriptBusy = "Fetching the @require files through $profile..."
+        scriptBusy = "Fetching the files it needs through $profile..."
         publish()
         val parts = ArrayList<String>()
         fun fail(why: String) { offer = null; scriptBusy = null; message = "Not installed: $why"; publish() }
         fun next(i: Int) {
             if (gen != offerGen) return
-            if (i >= meta.requires.size) return finishInstall(o, parts.joinToString("\n;\n"))
+            if (i >= meta.requires.size) return fetchResources(o, meta, profile, gen, parts.joinToString("\n;\n"), ::fail)
             val u = resolveUrl(o.sourceUrl, meta.requires[i])
             if (u == null) return fail("@require ${meta.requires[i]} is not a web address.")
             Engine.fetchText(context, profiles.engineId(profile), lookOf(profile), u) { text, err ->
@@ -1279,6 +1309,32 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
             }
         }
         next(0)
+    }
+
+    /** The @resource files are bytes, which a page cannot hand over: wisp fetches them itself, the way the profile goes out. */
+    private fun fetchResources(o: ScriptOffer, meta: ScriptMeta, profile: String, gen: Int, required: String, fail: (String) -> Unit) {
+        if (meta.resources.isEmpty()) return finishInstall(o, required, "")
+        val urls = meta.resources.map { (name, ref) -> name to (resolveUrl(o.sourceUrl, ref) ?: return fail("@resource $name is not a web address.")) }
+        val look = lookOf(profile)
+        val phone = android.webkit.WebSettings.getDefaultUserAgent(context)
+        val agent = UserAgents.build(look.ua, phone) ?: phone
+        val dns = doh
+        Thread {
+            val got = runCatching {
+                var left = 2 * SCRIPT_MAX_BYTES
+                urls.map { (name, url) ->
+                    val (bytes, type) = try {
+                        Downloads.read(url, { listOf("User-Agent" to agent, "Accept" to "*/*") }, { routeOf(profile) }, left, dns?.let { d -> d::lookup })
+                    } catch (e: Exception) { throw java.io.IOException("@resource $url failed: ${e.message}.") }
+                    left -= bytes.size
+                    Triple(name, type.filter { it.isLetterOrDigit() || it in "/+.-" }.ifEmpty { "application/octet-stream" }, java.util.Base64.getEncoder().encodeToString(bytes))
+                }
+            }
+            main.post {
+                if (gen != offerGen) return@post
+                got.fold({ finishInstall(o, required, UserscriptJs.resources(it)) }, { fail(it.message ?: "a @resource file could not be fetched.") })
+            }
+        }.apply { isDaemon = true }.start()
     }
 
     private fun resolveUrl(base: String, ref: String): String? {
@@ -1452,7 +1508,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
             dns = doh?.url,
             pullRefresh = pullOn(),
             scripts = scripts.list().map { ScriptInfo(it.id, it.meta.name, it.meta.version, it.meta.description, it.enabled, it.off, scriptUrl(it) != null) },
-            offer = offer,
+            offer = offer, commands = commands,
             scriptBusy = scriptBusy,
             update = release?.version?.takeIf { it != dismissedUpdate && updatesOn() },
             updating = updating,

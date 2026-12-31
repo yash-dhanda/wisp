@@ -39,8 +39,8 @@ object Fingerprint {
     fun script(seed: ByteArray, desktop: Boolean): String {
         val w = words(seed)
         val t = traits(seed)
-        return "(()=>{const S=[${w[0]},${w[1]},${w[2]},${w[3]}],HC=${t.cores},DM=${t.memory},DESK=$desktop," +
-            "SW=${t.screen.first},SH=${t.screen.second};$BODY})();"
+        return "(function boot(window,Navigator){const S=[${w[0]},${w[1]},${w[2]},${w[3]}],HC=${t.cores},DM=${t.memory},DESK=$desktop," +
+            "SW=${t.screen.first},SH=${t.screen.second};$BODY$WORKERS})(self,self.Navigator||self.WorkerNavigator);"
     }
 
     /** Identical to BODY in src/fingerprint.rs (FingerprintTest checks that when the repo is there). */
@@ -76,6 +76,41 @@ if(window.AudioBuffer){
 }
 if(window.AnalyserNode){
   wrap(AnalyserNode.prototype,'getFloatFrequencyData',o=>function(a){const r=o.apply(this,arguments);for(let i=0;i<a.length;i++)a[i]+=((h(i)&1)?1:-1)*1e-4;return r});
+}
+"""
+
+    /**
+     * A canvas that is not on the page, and workers, which WebView lets no app put a script into: one made of a `blob:` or
+     * `data:` address gets the whole script in front of its own. One loaded from the site still sees the real core count.
+     * Identical to WORKERS in src/fingerprint.rs (FingerprintTest checks).
+     */
+    internal val WORKERS = """
+const O2=self.OffscreenCanvasRenderingContext2D&&OffscreenCanvasRenderingContext2D.prototype;
+if(O2){
+  const read=O2.getImageData,dots=d=>{if(d.data.BYTES_PER_ELEMENT===1)noisy(d.data);return d};
+  wrap(O2,'getImageData',o=>function(){return dots(o.apply(this,arguments))});
+  wrap(OffscreenCanvas.prototype,'convertToBlob',o=>function(){let c=this;try{const k=new OffscreenCanvas(c.width,c.height),x=k.getContext('2d');x.drawImage(c,0,0);x.putImageData(dots(read.call(x,0,0,k.width,k.height)),0,0);c=k}catch(e){}return o.apply(c,arguments)});
+}
+const front='('+ts.call(boot)+')(self,self.Navigator||self.WorkerNavigator);\n';
+// Address: {b: what is in it, u: the address of the same with this in front}. WebKit can still start a worker from
+// an address that was just revoked, so `u` stays known.
+const blobs=new Map(),create=URL.createObjectURL,revoke=URL.revokeObjectURL;
+if(create&&self.Blob){
+  wrap(URL,'createObjectURL',o=>function(b){const u=o.apply(this,arguments);if(b instanceof Blob)blobs.set(u,{b});return u});
+  wrap(URL,'revokeObjectURL',o=>function(u){const k=String(u),m=blobs.get(k);if(m){if(m.u){m.b=0;revoke.call(URL,m.u)}else blobs.delete(k)}return o.apply(this,arguments)});
+}
+const fronted=a=>{try{
+  if(typeof a!=='string'&&!(a instanceof URL))return a;
+  const u=String(a),m=blobs.get(u);
+  if(m)return m.u||(m.u=create.call(URL,new Blob([front,m.b],{type:m.b.type})));
+  const d=/^data:([^,]*?)(;base64)?,([^]*)${'$'}/i.exec(u);
+  if(d)return 'data:'+d[1]+(d[2]?';base64,'+btoa(front+atob(decodeURIComponent(d[3]))):','+encodeURIComponent(front)+d[3]);
+}catch(e){}return a};
+for(const n of ['Worker','SharedWorker']){
+  const W=self[n];if(typeof W!=='function')continue;
+  const P=new Proxy(W,{construct:(t,a,as)=>Reflect.construct(t,a.length?[fronted(a[0]),...a.slice(1)]:a,as)});
+  fake.set(P,ts.call(W));
+  try{Object.defineProperty(self,n,{value:P,writable:true,configurable:true});W.prototype.constructor=P}catch(e){}
 }
 """
 }

@@ -3,6 +3,8 @@ package app.wisp
 import java.io.ByteArrayInputStream
 import java.io.Closeable
 import java.io.IOException
+import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.io.InputStream
 import java.net.Socket
 import java.net.URI
@@ -33,7 +35,7 @@ object Http {
         }
     }
 
-    fun send(route: Route, method: String, url: String, headers: List<Pair<String, String>> = emptyList(), body: ByteArray? = null): Reply {
+    fun send(route: Route, method: String, url: String, headers: List<Pair<String, String>> = emptyList(), body: ByteArray? = null, lookup: ((String) -> List<InetAddress>)? = null): Reply {
         val u = URI(url)
         val tls = u.scheme.equals("https", true)
         if (!tls && !u.scheme.equals("http", true)) throw IOException("not a web address")
@@ -42,7 +44,9 @@ object Http {
         var sock = when (route) {
             is Route.Refuse -> throw IOException(route.why)
             is Route.Via -> Upstream.open(route.spec, host.trim('[', ']'), port, MS)
-            Route.Direct -> Upstream.tcp(host.trim('[', ']'), port, MS)
+            // `lookup`: who looks the name up straight out, when the user chose someone other than the phone.
+            Route.Direct -> if (lookup == null) Upstream.tcp(host.trim('[', ']'), port, MS)
+                else Upstream.tcp(InetSocketAddress(lookup(host.trim('[', ']')).firstOrNull() ?: throw IOException("there is no such site"), port), MS)
         }
         try {
             sock.soTimeout = MS

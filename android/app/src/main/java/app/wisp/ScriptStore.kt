@@ -13,7 +13,7 @@ import java.util.concurrent.TimeUnit
 
 /**
  * The userscripts, shared by every profile, in one folder: `index` (one line per script: id, enabled, the profiles it is off in,
- * where it came from), `<id>.user.js` and `<id>.req`. Safe to call from any thread.
+ * where it came from), `<id>.user.js`, `<id>.req` and `<id>.res`. Safe to call from any thread.
  */
 class ScriptStore(private val root: File) {
     private val scripts = LinkedHashMap<String, UserScript>()
@@ -31,13 +31,15 @@ class ScriptStore(private val root: File) {
             val id = p.getOrNull(0)?.takeIf { validId(it) } ?: continue
             val source: String
             val req: String
+            val res: String
             try {
                 source = readKept(File(root, "$id.user.js")) ?: continue
                 req = readKept(File(root, "$id.req")).orEmpty()
+                res = readKept(File(root, "$id.res")).orEmpty()
             } catch (e: IOException) { unread.add(line); continue }
             val meta = parseMetadata(source) ?: continue
             val off = p.getOrNull(2).orEmpty().split(',').filter { validName(it) }.toSet()
-            scripts[id] = UserScript(id, meta, source, req, p.getOrNull(1) != "0", off, p.getOrNull(3).orEmpty())
+            scripts[id] = UserScript(id, meta, source, req, p.getOrNull(1) != "0", off, p.getOrNull(3).orEmpty(), res)
         }
     }
 
@@ -68,18 +70,21 @@ class ScriptStore(private val root: File) {
     }
 
     /** Add a script, or replace the one with the same @name and @namespace (keeping its switches). Throws with the reason when it cannot. */
-    @Synchronized fun install(source: String, required: String, sourceUrl: String): UserScript {
+    @Synchronized fun install(source: String, required: String, sourceUrl: String, resources: String = ""): UserScript {
         val meta = parseMetadata(source) ?: throw IllegalArgumentException("There is no ==UserScript== block.")
         check(!closed) { "wisp could not read its list of scripts when it started. Close wisp and open it again." }
         require(source.toByteArray().size <= SCRIPT_MAX_BYTES) { "The script is over 2 MB." }
         require(required.toByteArray().size <= 2 * SCRIPT_MAX_BYTES) { "The @require files are over 4 MB." }
+        require(resources.length <= 3 * SCRIPT_MAX_BYTES) { "The @resource files are over 4 MB." }
         val old = scripts.values.firstOrNull { it.meta.name == meta.name && it.meta.namespace == meta.namespace }
         val id = old?.id ?: ByteArray(6).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
         root.mkdirs()
         File(root, "$id.user.js").writeText(source)
         val req = File(root, "$id.req")
         if (required.isEmpty()) req.delete() else req.writeText(required)
-        val s = UserScript(id, meta, source, required, old?.enabled ?: true, old?.off ?: emptySet(), sourceUrl.ifEmpty { old?.sourceUrl.orEmpty() })
+        val res = File(root, "$id.res")
+        if (resources.isEmpty()) res.delete() else res.writeText(resources)
+        val s = UserScript(id, meta, source, required, old?.enabled ?: true, old?.off ?: emptySet(), sourceUrl.ifEmpty { old?.sourceUrl.orEmpty() }, resources)
         scripts[id] = s
         saveIndex()
         return s
@@ -96,7 +101,7 @@ class ScriptStore(private val root: File) {
     @Synchronized fun remove(id: String) {
         if (scripts.remove(id) == null) return
         tokens.remove(id)
-        File(root, "$id.user.js").delete(); File(root, "$id.req").delete()
+        File(root, "$id.user.js").delete(); File(root, "$id.req").delete(); File(root, "$id.res").delete()
         saveIndex()
     }
 

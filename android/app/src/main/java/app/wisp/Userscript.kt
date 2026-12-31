@@ -20,6 +20,8 @@ data class ScriptMeta(
     val updateUrl: String = "",
     /** The block as written, for GM_info.scriptMetaStr. */
     val block: String = "",
+    /** `@resource name address`: files the script reads by name. */
+    val resources: List<Pair<String, String>> = emptyList(),
 ) {
     /** Where the script runs: any @match or @include, and no @exclude or @exclude-match. A script with neither runs nowhere. */
     private val inc: List<Rx> by lazy { matches.mapNotNull { Match.pattern(it) } + includes.mapNotNull { Match.include(it) } }
@@ -128,6 +130,7 @@ fun parseMetadata(text: String): ScriptMeta? {
         requires = all("require"),
         downloadUrl = one("downloadurl"), updateUrl = one("updateurl"),
         block = "// ==UserScript==\n" + m.groupValues[1].lines().joinToString("\n") { it.trimEnd('\r') } + "\n// ==/UserScript==",
+        resources = all("resource").mapNotNull { r -> r.split(Regex("\\s+"), 2).takeIf { it.size == 2 }?.let { it[0] to it[1] } },
     )
 }
 
@@ -151,6 +154,8 @@ data class UserScript(
     val off: Set<String>,
     /** Where it was installed from (the page's address), or "" when pasted. */
     val sourceUrl: String,
+    /** The @resource files, from [UserscriptJs.resources]; "" for none. */
+    val resources: String = "",
 )
 
 /** Writes the JavaScript the page runs: one source per script, so a script that does not parse never takes another down. */
@@ -173,14 +178,19 @@ object UserscriptJs {
 
     private fun rxList(l: List<Rx>) = l.joinToString(",", "[", "]") { "rx(" + jsString(it.source) + "," + jsString(it.flags) + ")" }
 
+    /** The @resource files as the JavaScript list the page gets: (name, type, base64). */
+    fun resources(files: List<Triple<String, String, String>>): String =
+        if (files.isEmpty()) "" else files.joinToString(",", "[", "]") { (name, type, data) -> jsList(listOf(name, type, data)) }
+
     /** What a script can be given; `GM_x` and `GM.x` forms are both ways of asking for the same thing. */
     private val PARAMS = listOf(
         "unsafeWindow", "GM", "GM_info", "GM_addStyle", "GM_getValue", "GM_setValue", "GM_deleteValue", "GM_listValues",
         "GM_openInTab", "GM_xmlhttpRequest", "GM_log", "GM_registerMenuCommand", "GM_unregisterMenuCommand", "GM_setClipboard",
+        "GM_getResourceText", "GM_getResourceURL",
     )
 
     private val PRELUDE = """
-var NAME=__NAME__,TOK=__TOK__;
+var NAME=__NAME__,TOK=__TOK__,MKEY=__MKEY__,MENU=NAME+'m';
 var P=location.protocol;if(P!=='http:'&&P!=='https:')return;
 var topWin;try{topWin=window.top===window;}catch(e){topWin=false;}
 var url=location.href.split('#')[0];
@@ -190,8 +200,27 @@ function bridge(){if(!B){try{B=window[NAME]||null;}catch(e){}}return B;}
 function rx(s,f){try{return new RegExp(s,f);}catch(e){return null;}}
 function any(l){for(var i=0;i<l.length;i++){if(l[i]&&l[i].test(url))return true;}return false;}
 function ready(fn){if(document.readyState!=='loading')fn();else{var h=function(){document.removeEventListener('DOMContentLoaded',h);fn();};document.addEventListener('DOMContentLoaded',h);}}
-function mk(info,g){
+function mk(info,g,res){
   var mem={};
+  function file(n){for(var i=0;i<res.length;i++){if(res[i][0]===String(n))return res[i];}throw new Error('there is no @resource '+n);}
+  function resText(n){var b=atob(file(n)[2]),a=new Uint8Array(b.length);for(var i=0;i<b.length;i++)a[i]=b.charCodeAt(i);return new TextDecoder().decode(a);}
+  function resUrl(n){var f=file(n);return 'data:'+f[1]+';base64,'+f[2];}
+  // The commands of every script on the page, for wisp's menu. Only who has the key, wisp and the scripts, can use them.
+  var menu=null;
+  if(topWin&&MKEY&&(g.GM_registerMenuCommand||g.GM_unregisterMenuCommand||g['GM.registerMenuCommand'])){
+    if(!window[MENU]){(function(){var all={},n=0,key=MKEY;Object.defineProperty(window,MENU,{value:function(k,what,a,b,c,d,e){
+      if(k!==key)return;var i,m;
+      if(what==='list'){var out='';for(i in all){m=all[i];out+=(out?',':'')+'['+i+','+JSON.stringify(m.script)+','+JSON.stringify(m.text)+']';}return '['+out+']';}
+      if(what==='run'){m=all[a];if(m){try{m.run();}catch(e){console.error(e);}}return;}
+      var at=0;for(i in all){if(all[i].uuid===a&&all[i].id===b)at=+i;}
+      if(what==='del'){if(at)delete all[at];return;}
+      all[at||++n]={uuid:a,id:b,script:e,text:String(c).slice(0,100),run:d};
+    }});})();}
+    menu=window[MENU];
+  }
+  var own=0;
+  function register(text,fn,o){var id=o&&typeof o==='object'&&o.id!=null?o.id:++own;if(menu)menu(MKEY,'add',info.script.uuid,id,text,fn,info.script.name);return id;}
+  function unregister(id){if(menu)menu(MKEY,'del',info.script.uuid,id);}
   function getV(k,d){var r=null;try{var b=bridge();r=b?b.get(TOK,String(k)):(Object.prototype.hasOwnProperty.call(mem,k)?mem[k]:null);}catch(e){r=null;}
     if(r==null)return d;try{return JSON.parse(r);}catch(e){return d;}}
   function setV(k,v){var j;try{j=JSON.stringify(v);}catch(e){return;}
@@ -242,8 +271,10 @@ function mk(info,g){
   if(g.GM_openInTab)api.GM_openInTab=openTab;
   if(g.GM_xmlhttpRequest)api.GM_xmlhttpRequest=xhr;
   if(g.GM_log)api.GM_log=log;
-  if(g.GM_registerMenuCommand)api.GM_registerMenuCommand=noop;
-  if(g.GM_unregisterMenuCommand)api.GM_unregisterMenuCommand=noop;
+  if(g.GM_registerMenuCommand)api.GM_registerMenuCommand=register;
+  if(g.GM_unregisterMenuCommand)api.GM_unregisterMenuCommand=unregister;
+  if(g.GM_getResourceText)api.GM_getResourceText=resText;
+  if(g.GM_getResourceURL)api.GM_getResourceURL=resUrl;
   if(g.GM_setClipboard)api.GM_setClipboard=clip;
   var gm={},any_=false;
   function put(n,v){if(g['GM.'+n]){gm[n]=v;any_=true;}}
@@ -255,7 +286,9 @@ function mk(info,g){
   put('addStyle',function(c){return Promise.resolve(addStyle(c));});
   put('openInTab',function(u){return Promise.resolve(openTab(u));});
   put('log',log);
-  put('registerMenuCommand',noop);
+  put('registerMenuCommand',register);
+  put('getResourceText',function(n){return new Promise(function(ok){ok(resText(n));});});
+  put('getResourceUrl',function(n){return new Promise(function(ok){ok(resUrl(n));});});
   put('setClipboard',function(t){clip(t);return Promise.resolve();});
   put('xmlHttpRequest',function(d){return new Promise(function(res,rej){var o={};for(var k in d)o[k]=d[k];o.onload=res;o.onerror=rej;o.ontimeout=rej;o.onabort=rej;xhr(o);});});
   if(any_)api.GM=gm;
@@ -266,7 +299,7 @@ function mk(info,g){
     private fun grantMap(grants: List<String>) = grants.joinToString(",", "{", "}") { jsString(it) + ":true" }
 
     /** The JavaScript for one script. It checks the page's address itself, so the same text can be installed in every frame. */
-    fun script(s: UserScript, token: String, bridgeName: String): String {
+    fun script(s: UserScript, token: String, bridgeName: String, menuKey: String = ""): String {
         val m = s.meta
         val info = "{script:{name:" + jsString(m.name) + ",namespace:" + jsString(m.namespace) + ",version:" + jsString(m.version) +
             ",description:" + jsString(m.description) + ",matches:" + jsList(m.matches) + ",includes:" + jsList(m.includes) +
@@ -279,12 +312,12 @@ function mk(info,g){
             "document-idle" -> "ready(function(){setTimeout(go,0);});"
             else -> "ready(go);"
         }
-        val prelude = PRELUDE.replace("__NAME__", jsString(bridgeName)).replace("__TOK__", jsString(token))
+        val prelude = PRELUDE.replace("__NAME__", jsString(bridgeName)).replace("__TOK__", jsString(token)).replace("__MKEY__", jsString(menuKey))
         return "(function(){\n" + prelude + "\n" +
             (if (m.noFrames) "if(!topWin)return;\n" else "") +
             "var inc=" + rxList(m.includeRx()) + ",exc=" + rxList(m.excludeRx()) + ";\n" +
             "if(any(exc)||!any(inc))return;\n" +
-            "var api=mk(" + info + "," + grantMap(m.grants) + ");\n" +
+            "var api=mk(" + info + "," + grantMap(m.grants) + "," + s.resources.ifEmpty { "[]" } + ");\n" +
             "var names=" + jsList(PARAMS) + ";\n" +
             "function run(" + PARAMS.joinToString(",") + "){\n" + s.required + (if (s.required.isNotEmpty()) "\n;\n" else "") + s.source + "\n}\n" +
             "function go(){try{run.apply(window,names.map(function(n){return api[n];}));}catch(e){console.error('wisp userscript '+" + jsString(m.name) + "+':',e);}}\n" +

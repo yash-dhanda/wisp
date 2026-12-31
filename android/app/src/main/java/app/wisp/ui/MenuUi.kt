@@ -35,6 +35,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -62,6 +63,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun Menu(hub: Hub, s: HubState, onFind: () -> Unit, onBattery: () -> Unit, onShare: () -> Unit, onElsewhere: () -> Unit, onDownloads: () -> Unit, onPrint: () -> Unit, onDefault: () -> Unit) {
     var open by remember { mutableStateOf(false) }
+    LaunchedEffect(open) { if (open) hub.readScriptMenu() }
     var settings by remember { mutableStateOf(false) }
     var proxyOpen by remember { mutableStateOf(false) }
     var lookOpen by remember { mutableStateOf(false) }
@@ -129,6 +131,8 @@ fun Menu(hub: Hub, s: HubState, onFind: () -> Unit, onBattery: () -> Unit, onSha
                 Head("wisp")
                 Line("Bookmarks and history", null, onClick = then { pagesOpen = true })
                 Line("Downloads", null, onClick = then(onDownloads))
+                // What the scripts on this page put in the menu, by GM_registerMenuCommand.
+                for (c in s.commands) Line(c.text, c.script, more = false, onClick = then { hub.runScriptCommand(c.number) })
                 Line("Scripts (${s.scripts.size})", "Small programs that change pages", onClick = then { scriptsOpen = true })
                 if (active != null) Line("Find scripts on Greasy Fork", null, more = false, onClick = then { hub.go("https://greasyfork.org") })
                 Line("Settings", "Search, DNS, memory, updates", onClick = { settings = true })
