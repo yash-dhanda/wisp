@@ -211,6 +211,8 @@ final class Hub: NSObject, ObservableObject {
         sessions[id] = Session(store: store, way: way)
         sessionCookies.watch(store, of: name) // after the proxy: the profile's way out is on the store before anything touches it
         config.allowsInlineMediaPlayback = true
+        // AirPlay hands a video's address to another device, which would fetch it around the proxy.
+        config.allowsAirPlayForMediaPlayback = proxy.kind == .none
         config.preferences.isElementFullscreenEnabled = true
         config.mediaTypesRequiringUserActionForPlayback = .all
         // Each profile gets its own core count, memory and rendering noise; the screen is left alone on iPhone.

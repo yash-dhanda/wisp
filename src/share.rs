@@ -320,11 +320,16 @@ impl Shared {
     }
 
     /// The sites it signs you in to, for the receiver to read before saying yes: domains with a
-    /// cookie, most cookies first.
+    /// cookie or something saved, most cookies first.
     pub fn sites(&self) -> Vec<String> {
         let mut count: BTreeMap<&str, usize> = BTreeMap::new();
         for c in &self.cookies {
             *count.entry(c.domain.strip_prefix("www.").unwrap_or(&c.domain)).or_default() += 1;
+        }
+        for (origin, _) in self.storage.iter().filter(|(_, rows)| !rows.is_empty()) {
+            let host = origin.split_once("://").map_or(origin.as_str(), |(_, rest)| rest);
+            let host = host.split(':').next().unwrap_or(host);
+            count.entry(host.strip_prefix("www.").unwrap_or(host)).or_default();
         }
         let mut sites: Vec<_> = count.into_iter().collect();
         sites.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
@@ -648,6 +653,9 @@ mod tests {
 
     #[test]
     fn origins_and_sites() {
+        // A login kept in a site's storage alone is a login too.
+        let shared = Shared { storage: vec![("https://www.stored.example".into(), vec![("k".into(), "v".into())])], ..Shared::default() };
+        assert_eq!(shared.sites(), ["stored.example"]);
         assert_eq!(origin_of("HTTPS://user@Example.com:8443/a?b#c").as_deref(), Some("https://example.com:8443"));
         for bad in ["about:blank", "file:///etc", "https://", "https://a b/", "https://e.com:99999/"] {
             assert_eq!(origin_of(bad), None, "{bad}");

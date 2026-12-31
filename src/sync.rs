@@ -1055,8 +1055,9 @@ impl<D: Desk> Sync<'_, D> {
         const REFUSED: &str = "The server has another version of it, so this one is only here.";
         match self.send(item, 1, false, true) {
             // The server has one with this id. Only when all that was ever sent is what is here now, that
-            // is this one, and just the answer was lost.
-            Err(Fault::NotActive) if item.sending.is_some() => {
+            // is this one, and just the answer was lost. A profile's id is its own; the bookmarks have
+            // the same one on every device.
+            Err(Fault::NotActive) if item.name.is_some() && item.sending.is_some() => {
                 let (name, data) = (item.name.clone(), self.data);
                 self.desk.files(move |f| {
                     let now = f.item(name.clone());
@@ -1783,6 +1784,24 @@ mod tests {
         wire.honest();
         synced(a.sync(&wire, Goal::Quiet));
         assert!(a.files.unsaved().is_empty() && wire.kept.lock().unwrap().records.contains_key(COMMON));
+    }
+
+    /// Every device has the bookmarks under the one id, so "not from you any more" says nothing about ours.
+    #[test]
+    fn a_replaced_device_does_not_take_another_devices_bookmarks_for_its_own_arrived() {
+        let wire = Fake::default();
+        let mut a = with_bookmarks(&wire);
+        wire.lie(|method, path| (method == "PUT" && path.ends_with(COMMON)).then(|| Err("The connection to the server was lost.".into())));
+        assert!(a.sync(&wire, Goal::Full).is_err());
+        let theirs = r#"{"wisp":"1","bookmarks":[["https://b.example","B"]]}"#;
+        wire.kept.lock().unwrap().records.insert(COMMON.into(), (1, account::seal_record(&a.data, COMMON, 1, theirs), false));
+        wire.honest();
+        wire.set(&a.token, "replaced");
+        let Ok(End::Replaced(_, left)) = a.sync(&wire, Goal::Look) else { panic!() };
+        assert_eq!(left.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), [SHARED]);
+        a.leave().unwrap();
+        assert_eq!(bookmarks(&a).as_deref(), Some(BOOKMARKS));
+        assert_eq!(a.files.unsaved(), [SHARED]);
     }
 
     #[test]

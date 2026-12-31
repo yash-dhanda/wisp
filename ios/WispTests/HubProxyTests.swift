@@ -50,6 +50,8 @@ final class HubProxyTests: XCTestCase {
         let v = try page()
         XCTAssertEqual(v.configuration.preferences.value(forKey: "peerConnectionEnabled") as? Bool, false)
         XCTAssertFalse(v.allowsLinkPreview)
+        // AirPlay hands the video's address to another device, which fetches it its own way.
+        XCTAssertFalse(v.configuration.allowsAirPlayForMediaPlayback)
         XCTAssertFalse(v.configuration.preferences.isFraudulentWebsiteWarningEnabled)
     }
 
