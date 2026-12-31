@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.."
 TMP=$(mktemp -d)
 trap 'rm -r "$TMP"' EXIT
 TAG=$(curl -fsSL -m 60 https://api.github.com/repos/StevenBlack/hosts/releases/latest | sed -n 's/^ *"tag_name": *"\([0-9.]*\)".*/\1/p')
-[ -n "$TAG" ]
+[ -n "$TAG" ] || { echo "update-adlist: GitHub names no newest release of StevenBlack/hosts; the list stays as it is" >&2; exit 1; }
 curl -fsSL -m 120 -o "$TMP/hosts" "https://raw.githubusercontent.com/StevenBlack/hosts/$TAG/hosts"
 curl -fsSL -m 60 -o "$TMP/license" "https://raw.githubusercontent.com/StevenBlack/hosts/$TAG/license.txt"
 python3 -I - "$TMP" "$TAG" android/app/src/main/assets/adlist.txt <<'P'

@@ -8,6 +8,10 @@ cd "$root"
 
 # Homebrew's rustup puts no cargo on the PATH, but knows where it is.
 cargo="$(command -v cargo || rustup which cargo 2>/dev/null || /opt/homebrew/bin/rustup which cargo 2>/dev/null || echo "$HOME/.cargo/bin/cargo")"
+if [[ ! -x "$cargo" ]]; then
+    echo "bundle-macos: Rust is missing: no cargo on the PATH and none from rustup (https://rustup.rs)" >&2
+    exit 1
+fi
 # rustup's cargo looks for rustc on the PATH.
 PATH="$(dirname "$cargo"):$PATH"
 export PATH
@@ -31,8 +35,11 @@ if grep -aqF -e "$HOME/" "$release/wisp"; then
     echo "bundle-macos: the app names this Mac's user folder ($HOME)" >&2
     exit 1
 fi
-app="$(cd "$release" && pwd)/wisp.app"
-rm -rf "$app"
+# Made beside the last one, and in its place only when it is whole and signed.
+done="$(cd "$release" && pwd)/wisp.app"
+new="$(mktemp -d "$done.XXXXXX")"
+trap 'rm -rf "$new"' EXIT
+app="$new/wisp.app"
 mkdir -p "$app/Contents/MacOS"
 cp "$release/wisp" "$app/Contents/MacOS/wisp"
 
@@ -73,7 +80,9 @@ cat > "$app/Contents/Info.plist" <<EOF
 EOF
 
 codesign --force --sign - --timestamp=none "$app"
+rm -rf "$done"
+mv "$app" "$done"
 
-echo "built $app (version $version)"
-echo "open it with: open \"$app\""
+echo "built $done (version $version)"
+echo "open it with: open \"$done\""
 echo "or double-click it in Finder; drag it to /Applications to keep it"

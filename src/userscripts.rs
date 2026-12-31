@@ -21,7 +21,7 @@ use std::{
 pub const FOLDER: &str = ".scripts";
 const INDEX: &str = "index";
 /// Limits, so a hostile or mistaken script cannot fill the disk or the page.
-pub const MAX_SOURCE: usize = 2 * 1024 * 1024;
+pub const MAX_SOURCE: usize = 6 * 1024 * 1024;
 pub const MAX_REQUIRE_TOTAL: usize = 6 * 1024 * 1024;
 const MAX_SCRIPTS: usize = 500;
 /// What a script finds by name. `userscripts.js` has each of them.

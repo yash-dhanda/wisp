@@ -6,8 +6,10 @@ cd "$(dirname "$0")/../android/app/src/main"
 LD=$(command -v ld.lld || true)
 if [ -z "$LD" ]; then
     PATH="$HOME/.cargo/bin:$PATH"
-    LD=$(ls "$(rustc --print sysroot)"/lib/rustlib/*/bin/gcc-ld/ld.lld | head -1)
+    LD=$(ls "$(rustc --print sysroot)"/lib/rustlib/*/bin/gcc-ld/ld.lld 2> /dev/null | head -1 || true)
 fi
+[ -n "$LD" ] || { echo "build-wall: no ELF linker: install lld, or Rust with rustup" >&2; exit 1; }
+command -v clang > /dev/null || { echo "build-wall: it needs clang" >&2; exit 1; }
 TMP=$(mktemp -d)
 trap 'rm -r "$TMP"' EXIT
 # The phone's own libdl.so has these; here only the names count, so that a misspelt one is an error now and not on the phone.

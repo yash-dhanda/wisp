@@ -350,6 +350,7 @@ It cross-builds with zig (needs nightly Rust with the `x86_64-pc-windows-gnu` ta
 plus `WebView2Loader.dll`, which the GNU target links as a DLL. It also remakes `assets/wisp.res`
 (icon and version info, from `assets/wisp.rc.in`) for the version in Cargo.toml; commit that file
 after a version bump. The GitHub workflow is there as well, but Actions does not run on this account.
+`python3 scripts/scripts_test.py` tests the build scripts and `site/worker/dev.sh` in two seconds, with stand-ins for the compilers.
 On Windows all profiles share one WebView2 folder (`profiles\.webview2`), so they also share one
 browser and GPU process instead of starting their own; each profile is a separate WebView2 profile
 in it, which keeps cookies and site data apart. Deleting a profile removes its site data, or does
