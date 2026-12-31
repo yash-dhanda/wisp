@@ -473,6 +473,21 @@ mod tests {
         v.get(key).and_then(Json::str).unwrap().to_string()
     }
 
+    /// The list names deleted records too, for good, so it grows past what 2,000 live ones take.
+    #[test]
+    fn a_list_of_many_records_is_still_read() {
+        struct Long(String);
+        impl Wire for Long {
+            fn send(&self, _: &str, _: &str, _: &[(&str, &str)], _: &[u8], most: usize) -> Result<(u16, Vec<u8>), String> {
+                if self.0.len() > most { Err("The server's answer is too big.".to_string()) } else { Ok((200, self.0.clone().into_bytes())) }
+            }
+        }
+        let one = |n: u32| format!(r#"{{"id":"{n:032x}","version":2,"size":6291456,"at":1798000000000,"gone":true}}"#);
+        let wire = Long(format!(r#"{{"records":[{}]}}"#, (0..20_000).map(one).collect::<Vec<_>>().join(",")));
+        let session = Session { wire: &wire, user: "someone", token: "t" };
+        assert_eq!(session.records().map(|all| all.len()), Ok(20_000));
+    }
+
     #[test]
     fn the_password_gives_the_keys_every_platform_gets() {
         let v = vectors();
