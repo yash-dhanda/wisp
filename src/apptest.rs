@@ -359,6 +359,7 @@ impl Lab {
             links = lab.js(&format!("return {LINKS}"))?.split(' ').map(str::to_string).collect();
             let names: Vec<_> = links.iter().filter_map(|l| open(lab, l)).collect();
             ensure(names == ["giver", "giver-2"], &format!("the links hold {names:?}: {links:?}"))?;
+            lab.holds("[...document.querySelectorAll('#x-list .made')].every(d => /cookie.* from .*site/.test(d.textContent))")?;
             ensure(lab.site.limit.refuse.load(SeqCst) == 0, "it did not try again")
         })?;
         self.check("several pasted links are offered one at a time", |lab| {

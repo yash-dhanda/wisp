@@ -1894,7 +1894,12 @@
   function shareMany(s) {
     if (s.name) $('x-list').append(el('div', { className: 'made' }, el('b', { textContent: s.name }),
       s.link ? Object.assign(el('input', { className: 'tx', readOnly: true, value: s.link, onfocus: e => e.target.select() }), { ariaLabel: 'Share link for ' + s.name }) : el('p', { className: 'ferr', textContent: s.error })));
-    if (s.link) $('x-list').lastElementChild.querySelector('input').dataset.name = s.name;
+    if (s.link) {
+      $('x-list').lastElementChild.querySelector('input').dataset.name = s.name;
+      // What this link holds, and what had to be left out of it, as the one-link view says.
+      if (X.summary) $('x-list').lastElementChild.append(el('p', { className: 'note', textContent: X.summary }));
+      X.summary = '';
+    }
     if (s.cancelled) { $('x-list').replaceChildren(); shareView('done'); $('x-done').textContent = 'The links are cancelled. They open nothing any more.'; return; }
     const failed = s.error && !s.name;
     if (failed) shareErr(s.error);
