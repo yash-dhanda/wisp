@@ -87,7 +87,7 @@
 
     <section class="shot last" id="scene-6"><div class="hold"><div class="cap mid" data-at=".16 1">
       <h2>That's wisp. Take it with you.</h2>
-      <p>About 1 MB on each system. One username and password, no email.</p>
+      <p>About 1 MB on Windows and Android. One username and password, no email.</p>
       <div class="cta"><a class="btn dark" href="#download">Download</a></div>
     </div></div></section>
   </main>
@@ -97,7 +97,7 @@
   <div class="wrap">
     <section id="download" aria-labelledby="h-dl">
       <h2 id="h-dl">Download wisp</h2>
-      <p>Two apps with the same idea of a profile. Both use the web engine your system already has and keeps up to date, which is why they are so small.</p>
+      <p>{{DOWNLOAD_INTRO}}</p>
       <div class="warn">
         <p><b>Mac users with a proxy: update to 0.3.2.</b> In wisp 0.3.1 for Mac, a profile with a proxy could show sites your own network address:</p>
         <ul>
@@ -105,6 +105,7 @@
           <li>If you added or changed a proxy while wisp was running, on a profile you had already used, wisp could go on using a connection it already had open, without the new proxy.</li>
         </ul>
         <p>0.3.2 closes both. In it, profiles with a proxy cannot make WebRTC or WebTransport calls, and after you add or change a proxy on a used profile you are asked to quit wisp and open it again. Profiles and sign-ins stay.</p>
+        <p>One way around a proxy stays open on Mac, in 0.3.2 too: a site can make macOS itself fetch a certificate's missing issuer outside the proxy, and so learn your network address. wisp cannot stop it; a system-wide VPN covers it.</p>
         <p>Until you update: quit wisp and open it again after adding or changing a proxy, and do not rely on a proxy profile to hide your address from a page that uses calls. Profiles without a proxy are not affected. <a href="/downloads/wisp-macos-arm64.zip" download>Download wisp 0.3.2 for Apple Silicon</a>.</p>
       </div>
       <div class="get" data-first>
@@ -115,7 +116,7 @@
 
     <section id="functions" aria-labelledby="h-fn">
       <h2 id="h-fn">Everything it does</h2>
-      <p>The complete list, and which app does it.</p>
+      <p>{{FUNCTIONS_INTRO}}</p>
       <form class="tools" role="search">
         <label class="sr" for="find">Search the functions</label>
         <input type="search" id="find" placeholder="Search: proxy, cookies, keyboard..." autocomplete="off">
@@ -138,6 +139,7 @@
         <li><b>A shared link cannot be taken back once opened.</b> To end it, sign out of all devices on the sites themselves.</li>
         <li><b>Some sites ask you to sign in again after sharing.</b> Those that tie a login to one device, or keep it in a kind of storage wisp does not copy (IndexedDB).</li>
         <li><b>On Android, a proxy ends video calls.</b> Once a profile with a proxy has been open, calls work in no profile until wisp starts again without opening one. Otherwise a page could go around the proxy.</li>
+        <li><b>On Mac and iPhone, a proxy does not cover everything.</b> A site can make the system itself fetch a certificate's missing issuer outside the proxy. A system-wide VPN covers it.</li>
         <li><b>No browser extensions.</b> Userscripts cover part of what they do.</li>
         <li><b>The DNS setting does not cover everything on Android.</b> Video calls and downloads there still use the phone's own DNS.</li>
         <li><b>One page per profile.</b> There are no tabs inside a profile: a link that wants a new window opens in the same one.</li>
@@ -162,7 +164,8 @@
         <details><summary>Why does Windows or Android warn me?</summary><p>The apps come from this page and not from a store, and the Windows file has no paid signature. The install steps under each download say what to click.</p></details>
         <details><summary>Does an update keep my profiles?</summary><p>Yes. On Windows, replace the old folder. On Android, install over the old app; do not uninstall first, since that deletes the profiles. The first version with accounts asks you to make one, and your profiles go into it.</p></details>
         <details><summary>The Update button on Android does nothing. Why?</summary><p>In version 0.2.0 and older it downloads the update but does not open the installer. Download the file from this page once and open it: your profiles stay. After that the button works.</p></details>
-        <details><summary>What about Mac and iPhone?</summary><p>Work on those has stopped. The last Mac version is still here to download, and there is no iPhone app.</p></details>
+        <details><summary>Is there an iPhone app?</summary><p>{{IPHONE_ANSWER}}</p></details>
+        <details><summary>What about Mac?</summary><p>Version 0.3.2 for Apple Silicon is <a href="#download">here to download</a>. It has no accounts. With a proxy, read the note above the downloads first.</p></details>
       </div>
     </section>
   </div>

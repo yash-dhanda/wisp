@@ -4,9 +4,9 @@ const tone = () => bar.classList.toggle("day", dawn.getBoundingClientRect().top 
 addEventListener("scroll", tone, { passive: true });
 tone();
 
-const phone = /Android/i.test(navigator.userAgent);
-if (phone) for (const box of document.querySelectorAll("[data-first]")) {
-  const a = box.querySelector('[data-for="android"]');
+const mine = /Android/i.test(navigator.userAgent) ? "android" : /iPhone|iPad/.test(navigator.userAgent) ? "ios" : null;
+if (mine) for (const box of document.querySelectorAll("[data-first]")) {
+  const a = box.querySelector(`[data-for="${mine}"]`);
   if (!a) continue;
   if (box.classList.contains("cta")) for (const b of box.children) b.classList.toggle("quiet", b !== a);
   box.prepend(a);
