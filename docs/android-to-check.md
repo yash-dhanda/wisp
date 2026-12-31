@@ -4,6 +4,20 @@ The faults under "Found and not changed" in `HANDOFF.md`, looked for in `android
 nothing Android was built or run. Write the failing test first. Paths are under `android/app/src/main/java/app/wisp/`;
 tests are device tests in `androidTest/java/app/wisp/`.
 
+## Status (2026-12-31)
+
+Fixed on `next`, each with a device test that failed first: H1, H2, H3 (the phone's side), 4, 3, 1, E1, and A-1, A-2, A-3 of the
+Codex review. Items 2 and 5 were not present. Below is the list as it was found.
+
+Left open:
+
+- H2 for the shared record (bookmarks, home page, search): its id is fixed, so a server that leaves it out once can still serve an
+  older copy over it.
+- Item 3: the server can now reserve a link (`reserve`, `finish`, `release`); the phone still uses `take` and keeps the bytes itself.
+  A download cut off after the server answered is still lost.
+- Item 3: the second try after logins could not be placed has no test (nothing here can make WebView refuse on demand).
+- A-1 is tested by looking at what is on disk while the upload waits, not by stopping wisp.
+
 | # | Fault (as on desktop or iPhone) | Android |
 |---|---|---|
 | 1 | Killed during "Log out anyway": profiles join the next account | Yes, a narrow window. Fix it. |
