@@ -281,19 +281,22 @@ e0b46e92-4a7b-4106-9481-09ed562963a7 (before it 2b4574cb, which can be rolled ba
 `/api/account/state` answers 401, and there is no iPhone file. Nobody has tried 0.4.0 by hand as the normal app. After a deploy the old
 zip can be served for up to 5 minutes (cache), while the page already shows the new checksum.
 
-**A file that is there and cannot be read is not a missing one** (after bf7c5c1, so not in the packed 0.4.1): reading `store_id`,
+**A file that is there and cannot be read is not a missing one** (in the published Mac 0.4.1): reading `store_id`,
 `fp_seed`, the bookmarks, the script index or `account_changed` used to take any error for "none yet" and write a new one, which
 signed the profile out or dropped the list. The iPhone app also removed, at start, every store whose id it could not read. Now
 `network::read_kept` / `readKept` (Swift) tell the two apart; use them for anything that is written back. Not looked at on Android.
 
-**Leak in the published Mac 0.4.0, fixed in 0.4.1 (built from c651c56, on `next`, not deployed yet):** with a proxy, a click on a link with `attributionsourceid` and
+**Mac 0.4.1 is published** (2027-01-01, on Yash's approval; 429843e, which is also `master`; Worker version cbb11a33, before it e0b46e92;
+built from 90feb58; zip sha256 98f439762a6e). Before the deploy: 291 release tests, `--selftest` 46 and the whole `--apptest` 82 checks against a
+local server, the unzipped app's `--selftest`, the server tests and the site tests passed. Checked live: the three downloads' sha256,
+`releases.json`, the home page, `test.mjs`, `/api/account/state` answers 401, no iPhone file. Not tried by hand as the normal app.
+
+**Leak in Mac 0.4.0 and older, fixed in 0.4.1:** with a proxy, a click on a link with `attributionsourceid` and
 `attributionsourcenonce` made WebKit connect to the page's site on port 443 around the proxy (heard twice by `--apptest outside`, not
 after the fix). WebKit's `PrivateClickMeasurementEnabled` is now off with a proxy, and so is `WebShareEnabled`. The iPhone app had the
-same default and has the same fix; the Simulator has no such service, so the leak itself was not seen there. Once a fixed Mac
-version is out the website's line about it goes by itself (`MAC_CLICKS` in `site/build.py`).
+same default and has the same fix; the Simulator has no such service, so the leak itself was not seen there.
 
-**Known fault in the published Mac 0.4.0 (and every Mac version before it): it cannot download files.** A download link does nothing.
-Fixed on `next` (`src/mac/downloads.rs`); the next Mac release needs it, and then the line about it in `MAC_LIMITS` (`site/build.py`) goes.
+**Mac 0.4.0 and older cannot download files:** a download link does nothing. Fixed in 0.4.1 (`src/mac/downloads.rs`).
 
 Open on Android, not from accounts: while a profile has a proxy, a profile whose first page is on 127.0.0.1 or localhost gets
 "wisp: login needed", because the helper password is never given to loopback pages. Left as it is, on purpose.
