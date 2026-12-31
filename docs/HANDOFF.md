@@ -233,6 +233,12 @@ later on 2026-12-31: the builder now words the page by the released versions, so
 a share link made before the deploy still opened the old way, `test.mjs` passed, the account object answers. No test account
 was made. Releasing apps that use accounts still needs Yash's yes.
 
+**Second server deploy (2026-12-31, night):** Worker version 2b4574cb (before it 3cfac229, which can be rolled back to; no
+new migration). A share link now belongs to whoever reserves it first, and a password change sent twice succeeds. All four
+server tests passed locally and `test.mjs` passed live. Website files unchanged (`master`'s). The Mac and iPhone apps still
+make a new claim token on each try, so a lost reply uses the link up until they are updated. Since 244fc0b the home page on
+`next` claims accounts only for released versions that have them, so the warning above about its wording is out of date.
+
 **Known limits:** quitting has 10 seconds for the last backup. Large batches may finish at the next backup.
 See [deploy-accounts.md](deploy-accounts.md) for the Free plan limits. The recovery code and data key stay with the account.
 
