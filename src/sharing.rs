@@ -84,6 +84,8 @@ pub struct Made {
     name: String,
     id: String,
     revoke: String,
+    /// The way it went up.
+    proxy: network::Proxy,
 }
 
 /// What goes along when a profile is shared.
@@ -352,6 +354,17 @@ fn upload(api: &str, proxy: &network::Proxy, shared: &Shared, hours: u32, mut wa
 fn cancel(api: &str, proxy: &network::Proxy, id: &str, revoke: &str) -> Result<(), String> {
     let headers = [("X-Wisp-Revoke", revoke)];
     answer(http::send(proxy, &http::Request { method: "DELETE", url: &format!("{api}/{id}"), headers: &headers, body: b"", most: 65_536 })?).map(drop)
+}
+
+/// The way to cancel a link of the profile in `dir`, which went up through `went`: through the proxy the
+/// profile has now, else the one it went up through. A profile that was renamed or deleted since, by hand or
+/// by the account, has no folder here any more, and that is no reason to go direct.
+fn way_back(dir: &Path, went: &network::Proxy) -> Result<network::Proxy, String> {
+    match network::load_checked(dir) {
+        Ok(now) if now.is_on() => Ok(now),
+        _ if went.is_on() || !dir.is_dir() => Ok(went.clone()),
+        now => now,
+    }
 }
 
 /// Fetches the sealed profile, which deletes it from the server, and opens it.
@@ -865,6 +878,9 @@ impl App {
 
     fn share_send(&mut self, id: u64, name: &str, choice: &Choice, cookies: Vec<Cookie>, mut storage: Storage, missed: &[String]) -> Res {
         let dir = self.root.join(name);
+        if !dir.is_dir() {
+            return Err(format!("{name} was renamed or deleted while it was being shared.").into());
+        }
         let proxy = network::load_checked(&dir)?; // the upload goes through it, or not at all
         // Small ones first, so one huge site does not keep the others out.
         let size = |items: &[(String, String)]| items.iter().map(|(k, v)| k.len() + v.len()).sum::<usize>();
@@ -924,7 +940,7 @@ impl App {
     fn share_revoke(&mut self) {
         let turn = self.share_turn();
         let (tx, api) = (self.proxy.clone(), self.sharing.api());
-        let made: Vec<_> = std::mem::take(&mut self.sharing.made).into_iter().map(|m| (network::load_checked(&self.root.join(&m.name)), m)).collect();
+        let made: Vec<_> = std::mem::take(&mut self.sharing.made).into_iter().map(|m| (way_back(&self.root.join(&m.name), &m.proxy), m)).collect();
         std::thread::spawn(move || {
             let (mut kept, mut why) = (Vec::new(), None);
             for (proxy, made) in made {
@@ -954,7 +970,7 @@ impl App {
                 match up {
                     Ok(up) => {
                         self.share_ui("shareout", &[("name", js_string(&name)), ("link", js_string(&up.link)), ("expires", up.expires.to_string())]);
-                        self.sharing.made.push(Made { name, id: up.id, revoke: up.revoke });
+                        self.sharing.made.push(Made { name, id: up.id, revoke: up.revoke, proxy: up.proxy });
                         self.sharing.out = None;
                         self.share_next();
                     }
@@ -1198,6 +1214,25 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_link_is_not_cancelled_directly_after_its_profile_is_gone() {
+        let root = std::env::temp_dir().join(format!("wisp-wayback-{}", std::process::id()));
+        let (dir, none) = (root.join("work"), network::Proxy::default());
+        let _ = fs::remove_dir_all(&root);
+        let proxy = |port: &str| network::parse_proxy(&format!("http\tproxy.example.com\t{port}\t\t")).unwrap();
+        // Renamed or deleted since (by hand, or by the account): it still goes the way it went up.
+        assert_eq!(way_back(&dir, &proxy("1")), Ok(proxy("1")));
+        assert_eq!(way_back(&dir, &none), Ok(none.clone()));
+        // Another profile has taken the name, or the proxy was taken off: never less than it went up with.
+        fs::create_dir_all(&dir).unwrap();
+        assert_eq!(way_back(&dir, &proxy("1")), Ok(proxy("1")));
+        // Its proxy changed: the one it has now.
+        network::save(&dir, &proxy("2")).unwrap();
+        assert_eq!(way_back(&dir, &proxy("1")), Ok(proxy("2")));
+        assert_eq!(way_back(&dir, &none), Ok(proxy("2")));
+        let _ = fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn a_closed_profile_keeps_all_cookies_for_a_while_and_then_those_without_an_end_date() {

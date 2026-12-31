@@ -42,8 +42,8 @@ final class Sharing: ObservableObject {
     private let hub: Hub
     private var run: Task<Void, Never>?
     private var round = 0 // a closed sheet must not be filled in by work that was still running
-    /// What cancels each link on screen: the profile, the link's id and its token.
-    private var revoke: [(profile: String, id: String, token: String)] = []
+    /// What cancels each link on screen: the profile, the link's id and its token, and the proxy it went up through.
+    private var revoke: [(profile: String, id: String, token: String, went: ProxySpec)] = []
     private var waitingLinks: [ShareLinkParts] = []
     private var via: String? // the profile the links were found in
 
@@ -90,6 +90,7 @@ final class Sharing: ObservableObject {
         let count = (out?.links.count ?? 0) + 1, total = out?.names.count ?? 1
         let which = total > 1 ? " (\(count) of \(total))" : ""
         out?.busy = "Packing \(name)\(which)..."
+        let went = try hub.proxies.load(name)
         let session = try session(through: name) // first: a profile whose proxy is lost sends nothing
         defer { session.finishTasksAndInvalidate() }
         let shared = try await hub.pack(name, choice)
@@ -113,10 +114,10 @@ final class Sharing: ObservableObject {
         guard let id = reply?["id"] as? String else { throw ShareProblem("The server's answer made no sense.") }
         let token = reply?["revoke"] as? String ?? ""
         guard me == round else { // the sheet was closed meanwhile: nobody has this link
-            await cancel(id, token, through: name)
+            await cancel(id, token, through: name, went: went)
             throw CancellationError()
         }
-        revoke.append((name, id, token))
+        revoke.append((name, id, token, went))
         made.link = shareLink(id: id, key: key)
         var parts: [String] = []
         if choice.logins { parts.append("\(plural(shared.cookies.count, "cookie")) from \(plural(shared.sites().count, "site"))") }
@@ -143,9 +144,9 @@ final class Sharing: ObservableObject {
         out?.busy = "Cancelling..."
         let me = round, all = revoke
         return Task {
-            var left: [(profile: String, id: String, token: String)] = []
+            var left: [(profile: String, id: String, token: String, went: ProxySpec)] = []
             for one in all {
-                let problem = await cancel(one.id, one.token, through: one.profile)
+                let problem = await cancel(one.id, one.token, through: one.profile, went: one.went)
                 guard me == round else { return }
                 if let i = out?.links.firstIndex(where: { $0.profile == one.profile }) {
                     if problem == nil { out?.links[i].link = nil }
@@ -161,9 +162,9 @@ final class Sharing: ObservableObject {
 
     /// Returns why not.
     @discardableResult
-    private func cancel(_ id: String, _ token: String, through name: String) async -> String? {
+    private func cancel(_ id: String, _ token: String, through name: String, went: ProxySpec) async -> String? {
         do {
-            let session = try session(through: name)
+            let session = try session(through: name, else: went)
             defer { session.finishTasksAndInvalidate() }
             var request = URLRequest(url: api.appendingPathComponent(id))
             request.httpMethod = "DELETE"
@@ -179,17 +180,20 @@ final class Sharing: ObservableObject {
 
     // MARK: the server
 
-    /// A session that goes the way profile `name` goes: through its proxy, or not at all.
-    private func session(through name: String?) throws -> URLSession {
+    /// A session that goes the way profile `name` goes: through its proxy, or not at all. `went` is used when the
+    /// profile has none now or is gone (renamed or deleted), so that is no reason to go direct.
+    private func session(through name: String?, else went: ProxySpec = ProxySpec()) throws -> URLSession {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 60
         config.httpAdditionalHeaders = ["User-Agent": "wisp"]
+        var spec = went
         if let name, hub.profiles.exists(name) {
-            let spec = try hub.proxies.load(name)
-            if spec.kind != .none {
-                guard let proxy = proxyConfiguration(spec) else { throw ShareProblem("its proxy cannot be used.") }
-                config.proxyConfigurations = [proxy]
-            }
+            let now = try hub.proxies.load(name)
+            if now.kind != .none { spec = now }
+        }
+        if spec.kind != .none {
+            guard let proxy = proxyConfiguration(spec) else { throw ShareProblem("its proxy cannot be used.") }
+            config.proxyConfigurations = [proxy]
         }
         return URLSession(configuration: config)
     }
