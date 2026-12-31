@@ -1,10 +1,13 @@
 # Release notes: Mac 0.4.1
 
-Built from c651c56 and packed as `site/mac/wisp-macos-arm64.zip`. Not released: the website has it only after a deploy, which needs Yash's yes. The shorter form is `MAC` in `site/build.py`. Not notarized; tested with `--selftest` and `--apptest`, not by hand as the normal app.
+Built from 90feb58 and packed as `site/mac/wisp-macos-arm64.zip`. Published 2027-01-01 with Yash's yes. The shorter form is `MAC` in `site/build.py`. Not notarized; tested with `--selftest` and `--apptest`, not by hand as the normal app.
 
 - **If you use a proxy, please update.** In 0.4.0 and older, a click on an ad link made for Apple's click measurement made macOS ask that site for a key outside the proxy, which showed it your network address. The measurement is now off in a profile with a proxy, and pages there cannot open the share sheet.
 - Files a site offers can be saved. They go to the Downloads folder, through the profile's proxy if it has one.
 - Userscripts keep the values they save, can use `@resource` files and have their menu. One broken script no longer stops the others, and scripts install from GitHub too.
+- A page's alert, confirm and prompt are asked in the sidebar. Before, nothing showed and every question was answered no.
+- The sidebar loads no page but its own, such as one from a link dropped on it.
+- Bookmarks, userscripts and a profile's sign-ins are no longer replaced when a file cannot be read for a moment.
 
 ---
 
