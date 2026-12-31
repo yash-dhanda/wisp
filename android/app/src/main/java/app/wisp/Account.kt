@@ -261,7 +261,10 @@ class Account(private val app: Application, private val context: Context, privat
     private fun clean(name: String) = file(name, "clean").exists()
 
     /** The profile was used or changed: the next backup reads it again. */
-    fun touched(name: String) { if (profiles.exists(name)) file(name, "clean").delete() }
+    fun touched(name: String) { if (profiles.exists(name)) { file(name, "clean").delete(); file(name, "sending").delete() } }
+
+    /** The server has what was read: the mark of a send that nothing disturbed now says the profile is backed up. */
+    private fun backedUp(name: String) { file(name, "sending").renameTo(file(name, "clean")) }
 
     /** The user deletes a profile: the server is told at the next sync. */
     fun deleting(name: String) {
@@ -362,12 +365,12 @@ class Account(private val app: Application, private val context: Context, privat
     }
 
     /** The server has no such record: it is sent again as a new one. */
-    private fun forgetSaved(name: String) { for (f in listOf("version", "hash", "sent", "clean")) file(name, f).delete() }
+    private fun forgetSaved(name: String) { for (f in listOf("version", "hash", "sent", "clean", "sending")) file(name, f).delete() }
 
     /** The profile is no longer any account's: the next one it joins takes it as new. */
     private fun unlink(name: String) {
         if (pending(name)) return // its logins exist only in the record
-        for (f in listOf("id", "version", "hash", "sent", "name", "local", "record", "sealed", "clean", "unsent", "without")) file(name, f).delete()
+        for (f in listOf("id", "version", "hash", "sent", "name", "local", "record", "sealed", "clean", "sending", "unsent", "without")) file(name, f).delete()
     }
 
     private fun clearState() {
@@ -625,13 +628,14 @@ class Account(private val app: Application, private val context: Context, privat
         val id = text(name, "id") ?: AccountCrypto.random(16).joinToString("") { "%02x".format(it) }.also { fresh -> onMain { file(name, "id").writeText(fresh) } }
         val before = text(name, "version")?.toLong() ?: 0
         // Marked before it is read: a change made while it is being sent takes the mark off again. An open one never has it.
-        onMain { if (!hub.isAwake(name)) file(name, "clean").createNewFile() }
+        // It counts only once the server has the profile: wisp may be stopped before that.
+        onMain { touched(name); if (!hub.isAwake(name)) file(name, "sending").createNewFile() }
         try {
             val now = content(name) ?: run { onMain { unsent(name) }; return false }
             val called = now.name; val plain = now.plain
             val hash = AccountRecord.hash(plain)
             if (before > 0 && text(name, "hash") == hash) {
-                onMain { file(name, "name").writeText(called); file(name, "local").writeText(name); if (now.whole) file(name, "unsent").delete() else unsent(name) }
+                onMain { file(name, "name").writeText(called); file(name, "local").writeText(name); if (now.whole) { file(name, "unsent").delete(); backedUp(name) } else unsent(name) }
                 return now.whole
             }
             val bytes = plain.toByteArray()
@@ -659,8 +663,8 @@ class Account(private val app: Application, private val context: Context, privat
                 }
                 file(folder, "version").writeText("${before + 1}"); file(folder, "hash").writeText(hash); file(folder, "record").writeBytes(sealed); file(folder, "sealed").writeText("${before + 1}")
                 file(folder, "name").writeText(called); file(folder, "local").writeText(name); file(folder, "unsent").delete(); file(folder, "sent").delete()
-                if (folder != name) file(folder, "clean").delete() // its new name is still to be sent
-                if (!now.whole) unsent(folder)
+                if (folder != name) touched(folder) // its new name is still to be sent
+                if (!now.whole) unsent(folder) else backedUp(folder)
             }
             return now.whole
         } catch (e: Throwable) { onMain { touched(name) }; throw e }

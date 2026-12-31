@@ -335,6 +335,29 @@ class AccountTest {
         cleanUp()
     }
 
+    @Test fun aProfileBeingSentIsNotMarkedAsBackedUp() {
+        ready()
+        Clash().use { clash ->
+            main { hub.account.required = false; hub.account.api = clash.api; hub.profiles.create("work") }
+            signIn("work", "old")
+            makeAccount(someone("f"))
+            signIn("work", "new")
+            main { hub.account.touched("work") }
+            val latch = CountDownLatch(1)
+            clash.hold = latch
+            var done = false
+            main { hub.account.sync { done = true } }
+            waitFor("the upload to be on its way") { clash.held }
+            // What a restart finds if wisp is stopped now: the profile must still count as not backed up.
+            val marked = text("work", "clean") != null
+            latch.countDown()
+            waitFor("the sync") { done }
+            assertTrue("marked before the server took it", !marked)
+            assertTrue("marked once it did", text("work", "clean") != null)
+            cleanUp()
+        }
+    }
+
     private fun text(name: String, f: String) = hub.profiles.fileOf(name, "account_$f").takeIf { it.isFile }?.readText()
 
     @Test fun aRecoveryCodeNotYetSavedIsShownAgainAfterARestart() {
