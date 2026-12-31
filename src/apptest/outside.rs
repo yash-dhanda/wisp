@@ -54,6 +54,44 @@ impl Lab {
             }
             Ok(())
         })?;
+        self.check("a page whose proxy dies goes nowhere, nor when it sleeps, wakes, reloads or prints", |lab| {
+            for kind in ["http", "socks5"] {
+                let mock = relay::upstream(if kind == "http" { Kind::Http } else { Kind::Socks5 }, lab.site.port, "alice", "s3cret");
+                let (ear, wire) = (Outside::start()?, Wire::start(mock.port)?);
+                lab.say(&format!("newprofile:cut\t{kind}\t127.0.0.1\t{}\talice\ts3cret", wire.port))?;
+                lab.say(&format!("go:{}/title?Busy", ear.base))?;
+                lab.until("the page", |app, _| (app.live.get("cut")?.title.1 == "Busy").then_some(()))?;
+                lab.page_runs("cut", &BUSY.replace("EAR", &ear.base).replace("WS", &ear.base.replace("http", "ws")))?;
+                lab.idle(1500);
+                let used = wire.taken.load(SeqCst);
+                ensure(used >= 2 && ear.heard() == 0, &format!("before: {used} through the proxy, {} round it", ear.heard()))?;
+                wire.cut();
+                lab.idle(4000);
+                ensure(ear.heard() == 0, &format!("{kind}: {} connections went round a proxy that died", ear.heard()))?;
+                lab.page_runs("cut", "print()")?;
+                lab.idle(1000);
+                let _ = lab.say("reload:");
+                lab.idle(2000);
+                ensure(ear.heard() == 0, &format!("{kind}: a print or reload went round the proxy"))?;
+                lab.say("close:cut")?;
+                ensure(!lab.app.live.contains_key("cut"), "the profile is not asleep")?;
+                lab.idle(1000);
+                let _ = lab.say("open:cut");
+                ensure(lab.app.live.contains_key("cut"), "the profile did not wake")?;
+                lab.idle(4000);
+                ensure(ear.heard() == 0, &format!("{kind}: woken with its proxy down it went round it"))?;
+                lab.say("del:cut")?;
+            }
+            // The same page without a proxy is heard, so the ear would have heard it above.
+            let ear = Outside::start()?;
+            lab.say("newprofile:cut\tnone\t\t\t\t")?;
+            lab.say(&format!("go:{}/title?Busy", lab.site.base()))?;
+            lab.until("the page", |app, _| (app.live.get("cut")?.title.1 == "Busy").then_some(()))?;
+            lab.page_runs("cut", &BUSY.replace("EAR", &ear.base).replace("WS", &ear.base.replace("http", "ws")))?;
+            lab.idle(1500);
+            ensure(ear.heard() >= 2, "without a proxy the page was not heard, so this shows nothing")?;
+            lab.say("del:cut")
+        })?;
         self.check("nor what the newer and rarer parts of a page load", |lab| {
             let mock = relay::upstream(Kind::Socks5, lab.site.port, "alice", "s3cret");
             let mut heard = Vec::new();
@@ -74,6 +112,62 @@ impl Lab {
         })
     }
 }
+
+/// Between wisp and a test proxy, to be cut: then nothing listens there, and what was open is closed.
+struct Wire {
+    port: u16,
+    taken: Arc<AtomicUsize>,
+    open: Arc<std::sync::Mutex<Vec<TcpStream>>>,
+    dead: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Wire {
+    fn start(to: u16) -> Result<Wire, String> {
+        let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+        let wire = Wire { port: listener.local_addr().map_err(|e| e.to_string())?.port(), taken: Arc::default(), open: Arc::default(), dead: Arc::default() };
+        let (taken, open, dead) = (wire.taken.clone(), wire.open.clone(), wire.dead.clone());
+        thread::spawn(move || {
+            for near in listener.incoming().flatten() {
+                if dead.load(SeqCst) {
+                    return; // the listener goes with it
+                }
+                let Ok(far) = TcpStream::connect(("127.0.0.1", to)) else { return };
+                taken.fetch_add(1, SeqCst);
+                let two = || Some((near.try_clone().ok()?, far.try_clone().ok()?));
+                let (Some(kept), Some(one), Some(other)) = (two(), two(), two()) else { return };
+                open.lock().unwrap().extend([kept.0, kept.1]);
+                for (mut from, mut to) in [(one.0, one.1), (other.1, other.0)] {
+                    thread::spawn(move || {
+                        let _ = std::io::copy(&mut from, &mut to);
+                        let _ = to.shutdown(std::net::Shutdown::Write);
+                    });
+                }
+            }
+        });
+        Ok(wire)
+    }
+
+    fn cut(&self) {
+        self.dead.store(true, SeqCst);
+        let _ = TcpStream::connect(("127.0.0.1", self.port)); // wakes the listener, which ends
+        self.open.lock().unwrap().drain(..).for_each(|s| drop(s.shutdown(std::net::Shutdown::Both)));
+    }
+}
+
+/// A page that never stops asking.
+const BUSY: &str = r#"(() => {
+  let n = 0;
+  document.body.insertAdjacentHTML('beforeend', '<style>@media print { body { background: url(EAR/print.png) } }</style>');
+  setInterval(() => {
+    n++;
+    fetch('EAR/fetch' + n, { mode: 'no-cors' }).catch(() => {});
+    new Image().src = 'EAR/image' + n;
+    navigator.sendBeacon('EAR/beacon' + n, 'x');
+    try { new WebSocket('WS/ws' + n); } catch (e) {}
+    const l = document.createElement('link'); l.rel = 'preconnect'; l.href = 'EAR'; document.head.append(l);
+  }, 300);
+  addEventListener('pagehide', () => navigator.sendBeacon('EAR/bye', 'x'));
+})()"#;
 
 /// Each to an address of the ear. What a page may not do is not done, and nothing depends on one of them.
 const RARE: &str = r#"(() => {
