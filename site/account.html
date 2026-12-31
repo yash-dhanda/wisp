@@ -84,7 +84,7 @@
   <section aria-labelledby="h-code">
     <h2 id="h-code">The recovery code</h2>
     <p>When you make the account, wisp shows you 32 letters and digits. Copy them somewhere safe, not only on that device. Once you say you have saved them, wisp does not show them again. The code itself is never sent to the server.</p>
-    <p>It is for a forgotten password. Give your username, the code and a new password: your profiles are still there, and the device that was logged in is logged out.</p>
+    <p>It is for a forgotten password. Give your username, the code and a new password: your profiles are still there, and the device that was logged in is logged out at once. <b>It is not given time to send its last changes, so what it had not sent yet may be lost.</b></p>
     <p><b>It is as strong as the password.</b> Whoever has your username and the code can take the account. It cannot be changed, and a new password does not make a new one. If someone may have seen it, delete the account and make a new one.</p>
     <h3>If you lose both the password and the code</h3>
     <p class="note"><b>Nobody can open the account. Not you, and not the maker of wisp.</b> There is no reset by email and nobody to ask.</p>
@@ -94,7 +94,7 @@
 
   <section aria-labelledby="h-one">
     <h2 id="h-one">One device at a time</h2>
-    <p>Logging in on a second device logs out the first. If the first is running and online, it gets up to 40 seconds to send its last changes, and you can choose not to wait. It then removes the profiles that are saved in the account.</p>
+    <p>Logging in on a second device logs out the first. If the first is running and online, it gets up to 40 seconds to send its last changes, and you can choose not to wait. It then removes the profiles that are saved in the account. Logging in with the recovery code is different: it never waits for the other device.</p>
     <p>If the first is asleep, closed or offline, the second gets what was last sent. <b>Changes that had not been sent are not in your account, and can be lost.</b> Press Sync now before you move.</p>
     <p>The first device only finds out when it next reaches the server. Until then it still has its profiles, so logging in somewhere else does not wipe a lost or stolen device. For one of those, sign out of all devices on the sites too.</p>
     <p>wisp syncs when you log in or out, when you leave or quit it (as far as the system allows), every few minutes while something changes, and when you press Sync now. A profile you delete is deleted from the account too.</p>

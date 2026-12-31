@@ -30,6 +30,10 @@ saved: ..." with Try again, Log out anyway, Cancel.
 **Logging in elsewhere** logs this device out. The new one says "Getting the latest from <device>…" for up to 40 seconds, with
 "Don't wait". The old one says "You logged in on <device>, so your profiles moved there." with Log in.
 
+**Forgotten password** (Yash, 2026-12-31): the recovery code and a new password log this device in **at once**. It does not wait
+for the other device, which is shut out: it saves nothing more, and keeps what the account does not have. The screen says that
+the other device's unsent changes may be lost.
+
 **What does not travel**, said on the login and logout screens in one line: downloads, and sites that keep their login in
 IndexedDB (WhatsApp Web, for one); they ask to sign in again. Sites may also ask when a login appears on another kind of device.
 
@@ -114,7 +118,7 @@ binary values in it base64url without padding; a record's body is the sealed byt
 | `POST /new` | user, auth, recovery_auth, wrapped, wrapped_recovery, device | 201 `{session}`; 409 `code:"taken"` |
 | `POST /login` | user, auth, device | 200 `{session, wrapped, state, other}`; 403 `code:"wrong"`; 429 |
 | `POST /recover/open` | user, recovery_auth | 200 `{wrapped_recovery}`; 403 `code:"wrong"` |
-| `POST /recover` | user, recovery_auth, auth, wrapped, device | as login; the password is now the new one |
+| `POST /recover` | user, recovery_auth, auth, wrapped, device | as login, but always `active`; the password is now the new one and every other session is shut out |
 | `GET /state` | | 200 `{state, other}` |
 | `POST /now` | | the waiting device takes over without waiting; as state |
 | `POST /release` | | 200; this device is done: it logged out or handed over |
@@ -130,6 +134,8 @@ is still sending; it becomes active when that one releases, 40 seconds after log
 device's state while another waits; it still may write; it must send its changes and `/release` at once. `replaced`: another
 device took over; `other` says which and when. Unknown sessions get 401. While waiting, records can be neither read nor written.
 A replaced session may only `GET /state` and `PUT` version 1 of an id the server never had.
+A new password, by `/password` or `/recover`, shuts out every other session: it hears `replaced`, and every `PUT` of its gets 409
+`{version: 0}` ("not saved"), so it keeps what the server does not have.
 
 Ten wrong passwords or codes lock login for 15 minutes; devices that are logged in are not affected. Requests without a session are limited
 per address (10 a minute, 3 new accounts).

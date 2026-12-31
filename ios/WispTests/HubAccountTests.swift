@@ -239,6 +239,29 @@ final class HubAccountTests: XCTestCase {
         XCTAssertEqual(q.names, ["only-here"])
     }
 
+    /// The recovery code is for when the other device cannot be trusted or reached: it never waits for it.
+    func testTheRecoveryCodeDoesNotWaitForTheOtherDevice() async throws {
+        let p = phone(), q = phone("Two")
+        try p.make("work")
+        _ = await p.keeper.makeAccount("yash-1", "correct horse")
+        guard case .code(let code) = p.keeper.phase else { return XCTFail() }
+        p.keeper.codeSaved()
+        await p.keeper.sync(.full)
+        try p.make("late") // not sent yet
+
+        let back = await q.keeper.recover("yash-1", code: code, "a brand new password")
+        XCTAssertNil(back)
+        XCTAssertNil(q.keeper.other)
+        await q.keeper.sync(.quiet)
+        XCTAssertEqual(q.keeper.phase, .open)
+        XCTAssertEqual(q.names, ["work"])
+
+        await p.keeper.sync(.look)
+        XCTAssertEqual(p.keeper.phase, .moved)
+        XCTAssertEqual(p.names, ["late"], "what the server never got stays on the device that was shut out")
+        XCTAssertEqual(live, 1)
+    }
+
     func testTheSameNameOnBothSides() async throws {
         let p = phone(), q = phone("Two")
         try p.make("work", url: "https://account.example/")

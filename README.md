@@ -79,7 +79,7 @@ it. Log in on another device and they are there, already signed in and with thei
 out, for an account is on one device at a time. If you used wisp before, your profiles move into the account you make.
 Save the recovery code: without it and the password nobody can open the account, us included. Profiles are locked on
 your device before they are sent; the server sees your username, device names, and the number, sizes and times of
-profiles, never what is in them or what they are called.
+profiles, never what is in them or what they are called. A forgotten password is set anew with the code; that logs the other device out at once, and what it had not sent yet may be lost.
 
 **Anyone who logs in to your account gets all your profiles, already signed in to your sites. Do not share it.** To
 hand over one profile, use Share.

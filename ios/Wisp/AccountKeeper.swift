@@ -717,7 +717,7 @@ final class AccountKeeper: ObservableObject {
             guard let data = try? AccountKeys.open(recovery.wrap, wrapped, AccountKeys.dataKey), data.count == 32 else { throw AccountFault.unreadable }
             let keys = await LoginKeys.from(user: user, password: password)
             let l = try await self.api.recover(user: user, recovery: recovery, keys: keys, data: data, device: self.device)
-            self.other = l.standing.state == .waiting ? l.standing.other : nil
+            self.other = nil // the recovery code never waits for another device
             try await self.begin(user, l.session, data)
         }
     }

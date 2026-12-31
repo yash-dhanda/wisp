@@ -95,6 +95,11 @@ final class AccountServer: @unchecked Sendable {
         a.sessions[id]!.at = clock
     }
 
+    /// A new password, by the old one or the recovery code: every session but `but` is out, and nothing more is saved by it.
+    private func shutOut(_ a: inout Account, but: String = "") {
+        for id in a.sessions.keys where id != but { a.sessions[id]!.state = "shut" }
+    }
+
     private func settle(_ a: inout Account) {
         guard let w = one(a, "waiting") else { return }
         if a.sessions[w]!.at + 40_000 <= clock || one(a, "active") == nil { promote(&a, w) }
@@ -102,6 +107,7 @@ final class AccountServer: @unchecked Sendable {
 
     private func describe(_ a: Account, _ id: String) -> [String: Any] {
         var state = a.sessions[id]!.state
+        if state == "shut" { state = "replaced" }
         let next = one(a, "waiting")
         if state == "active", next != nil { state = "handover" }
         let other = state == "handover" ? next : state == "active" ? nil : one(a, "active")
@@ -142,6 +148,7 @@ final class AccountServer: @unchecked Sendable {
             if path == "/recover/open" { return json(["wrapped_recovery": a.wrappedRecovery]) }
             a.auth = m["auth"]!
             a.wrapped = m["wrapped"]!
+            shutOut(&a)
             return enter(&a, m["device"]!)
         }
         let user = h["x-wisp-user"] ?? "", token = String((h["authorization"] ?? "").dropFirst(7))
@@ -153,6 +160,7 @@ final class AccountServer: @unchecked Sendable {
         defer { accounts[user] = erased ? nil : a }
         let state = describe(a, token)["state"] as! String
         let works = state == "active" || state == "handover"
+        if method == "PUT", a.sessions[token]!.state == "shut" { return no(409, "The password was changed. Log in again to save this.", ["version": 0]) }
         switch (method, path) {
         case ("GET", "/state"): return json(describe(a, token))
         case ("POST", "/now") where state != "replaced":
@@ -184,6 +192,7 @@ final class AccountServer: @unchecked Sendable {
             guard a.auth == m["old_auth"] else { return wrong }
             a.auth = m["auth"]!
             a.wrapped = m["wrapped"]!
+            shutOut(&a, but: token)
             return json([:])
         case "GET" where path == "/records":
             return json(["records": a.records.sorted { $0.key < $1.key }.map { ["id": $0.key, "version": $0.value.version, "size": $0.value.bytes.count, "at": 0, "gone": $0.value.gone] as [String: Any] }])

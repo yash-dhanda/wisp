@@ -981,12 +981,13 @@ impl Lab {
             lab.app.account.free = false;
             lab.act(|app| app.sync(""))?;
             lab.click(&format!("$('a-which-login').click(); $('a-to-forgot').click(); $('a-f-user').value='{user}'; $('a-f-code').value='{}'; $('a-f-pass').value=$('a-f-pass2').value='{password}3'; $('a-forgot-go').click()", code.to_lowercase().replace('-', " ")))?;
-            lab.within(Duration::from_secs(60), "the login", |app, _| app.account_state().contains("\"gate\":\"wait\"").then_some(()))?;
-            if let Some(other) = &mut lab.other {
-                other.sync_look();
-            }
+            // No waiting for the other device: the code logs in at once, and that device is shut out.
             lab.within(Duration::from_secs(60), "the profiles", |app, _| (app.names() == ["brand-new", "far", "far-2", "office", "office-2"] && app.account.idle()).then_some(()))?;
             lab.shows("A.gate", "")?;
+            lab.swap();
+            lab.act(App::sync_look)?;
+            lab.within(Duration::from_secs(60), "the other device to be logged out", |app, _| (app.account.idle() && app.account_state().contains("\"gate\":\"start\"") && app.names().is_empty()).then_some(()))?;
+            lab.swap();
             let from = lab.site.seen().len();
             let refused = lab.say("open:far-2"); // Windows says why at once; either way nothing may load
             ensure(refused.as_ref().err().is_none_or(|why| why.contains(crate::network::LOCK_LOST)), &format!("another refusal: {refused:?}"))?;
