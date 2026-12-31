@@ -216,6 +216,31 @@ class ProxyLeakTests: XCTestCase {
         XCTAssertEqual(seen.carriers, ["socks5"])
     }
 
+    /// The page was loaded direct first, so there are connections and a data store that know the site that way.
+    func testAProxySetAfterAPageWentDirectTakesAllOfIt() async throws {
+        for (name, proxy, carrier) in [("awake-socks", socks, "socks5"), ("awake-http", http, "http"), ("asleep-socks", socks, "socks5"), ("asleep-http", http, "http")] {
+            _ = try await fetch("/_reset")
+            try open(name, ProxySpec(), at: url("/tick.html"))
+            try await wait(3)
+            let before = try await fetch("/_log")
+            XCTAssertFalse(before.direct.isEmpty, "\(name): it should have gone direct first")
+            if name.hasPrefix("asleep") { hub.sleep(name) }
+            XCTAssertNil(hub.setProxy(name, proxy))
+            try await wait(2)
+            if name.hasPrefix("asleep") { hub.open(name) }
+            hub.mount(into: box)
+            try await wait(1)
+            _ = try await fetch("/_reset")
+            hub.go(url("/frame"))
+            try await wait(5)
+            let seen = try await fetch("/_log")
+            XCTAssertEqual(seen.direct, [], name)
+            XCTAssertEqual(seen.carriers, [carrier], name)
+            hub.sleep(name)
+            try await wait(1)
+        }
+    }
+
     func testADownloadRunningWhenAProxyIsAddedStops() async throws {
         try open("p", ProxySpec(), at: url("/frame"))
         try await wait(3)

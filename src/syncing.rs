@@ -915,6 +915,19 @@ impl App {
         self.account_empty();
     }
 
+    /// Quit from the Dock: as when the window closes, but `quit_now` alone says when, at once if
+    /// there is nothing to send, so that AppKit is answered in one place.
+    #[cfg(target_os = "macos")]
+    pub fn dock_quit(&mut self) {
+        self.by_dock = true;
+        if self.account.quit.is_none() {
+            self.save_awake();
+            if self.account_quit() {
+                self.account.quit = Some(Instant::now());
+            }
+        }
+    }
+
     /// The window is closing. True: nothing is left to send. Else `Syncing::quit_now` says when.
     pub fn account_quit(&mut self) -> bool {
         let a = &self.account;

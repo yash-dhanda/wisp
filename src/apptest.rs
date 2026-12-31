@@ -37,7 +37,7 @@ struct Lab {
 type Check = Result<(), String>;
 
 /// `only`: "second-lock" only counts UDP, with the WebRTC switches left out, so that the second lock
-/// stands alone; "accounts" does only that part, and "iphone" the one with wisp on an iPhone (ios/mactest.sh).
+/// stands alone; "proxy-change" is a proxy set on a used profile; "accounts" does only that part, and "iphone" the one with wisp on an iPhone (ios/mactest.sh).
 pub fn run(only: &str) -> Check {
     #[cfg(windows)]
     crate::winproxy::NO_WEBRTC_SWITCH.store(only == "second-lock", std::sync::atomic::Ordering::Relaxed);
@@ -46,6 +46,8 @@ pub fn run(only: &str) -> Check {
     let _ = fs::remove_dir_all(&root);
     crate::stores::track();
     let el = EventLoopBuilder::<Msg>::with_user_event().build();
+    #[cfg(target_os = "macos")]
+    crate::mac::quit::install(el.create_proxy());
     let window = WindowBuilder::new().with_title("wisp app test").build(&el).map_err(|e| e.to_string())?;
     let mut app = App::new(Host::new(window), el.create_proxy(), root.clone()).map_err(|e| e.to_string())?;
     app.account.free = true;
@@ -53,6 +55,7 @@ pub fn run(only: &str) -> Check {
     let mut lab = Lab { el, app, site, asked: 1, other: None };
     let result = match only {
         "second-lock" => lab.second_lock(),
+        "proxy-change" => lab.proxy_change(),
         "accounts" | "iphone" => lab.accounts(only == "iphone"),
         _ => lab.checks().and_then(|()| lab.accounts(false)),
     };
@@ -133,7 +136,12 @@ impl Lab {
 
     /// What a click in the sidebar would send.
     fn say(&mut self, word: &str) -> Check {
-        self.act(|app| app.on_ui(word).map(drop).map_err(|e| e.to_string()))?
+        self.act(|app| app.on_ui(word).map(drop).map_err(|e| e.to_string()))??;
+        // A new proxy can take the profile's logins to a new store first (Windows, macOS).
+        match word.strip_prefix("netset:").and_then(|rest| rest.split_once('\t')) {
+            Some((name, _)) => self.until("the profile's logins to be moved", |app, _| (!app.sharing.moving(name)).then_some(())),
+            None => Ok(()),
+        }
     }
 
     fn idle(&mut self, ms: u64) {
@@ -556,6 +564,80 @@ impl Lab {
     }
 }
 
+/// Not part of the whole run, since it needs the internet: `wisp --apptest proxy-change`. A proxy set, changed or
+/// taken off on a used profile takes all that it loads from then on, and what its sites saved goes along.
+impl Lab {
+    /// The pages are asked for by a real site's name: a browser treats this computer's own address apart, so it shows
+    /// nothing about a site. Only a proxy brings that name to the server here; a request sent direct reaches the real site.
+    fn proxy_change(&mut self) -> Check {
+        self.check("a proxy set or changed on a profile takes all that it loads from then on, and it stays signed in", |lab| {
+            const REAL: &str = "http://example.com";
+            let (port, got) = kept_open().map_err(|e| e.to_string())?;
+            let arrives = |lab: &mut Lab, path: &str, from: usize| lab.within(Duration::from_secs(15), path, |_, _| got.lock().unwrap()[from..].iter().any(|r| r.1 == path).then_some(())).is_ok();
+            let mut wrong = Vec::new();
+            for kind in [Kind::Http, Kind::Socks5] {
+                let (first, then) = (relay::upstream(kind, port, "alice", "s3cret"), relay::upstream(kind, port, "alice", "s3cret"));
+                let through = |mock: u16| format!("{}\t127.0.0.1\t{mock}\talice\ts3cret", kind.word());
+                // The last two take the proxy off again, which moves the profile back.
+                for (proxied, off, asleep) in [(false, false, false), (false, false, true), (true, false, false), (true, false, true), (true, true, false), (true, true, true)] {
+                    let name = format!("kept-{}-{proxied}-{off}-{asleep}", kind.word());
+                    let start = if proxied { through(first.port) } else { "none\t\t\t\t".to_string() };
+                    lab.say(&format!("newprofile:{name}\t{start}"))?;
+                    lab.say(&format!("go:{REAL}/{name}-one"))?;
+                    lab.idle(3000);
+                    lab.settled(&name)?;
+                    // Signed in, and something saved, as a site would.
+                    lab.act(|app| app.live.get(&name).map(|p| p.view.evaluate_script("localStorage.setItem('k','kept');document.cookie='sid=1; path=/; max-age=3600'")))?;
+                    lab.idle(1000);
+                    // Where it was saved. With no proxy this is the real site, which the browser may have taken to https.
+                    let at = lab.act(|app| app.live.get(&name).and_then(|p| p.view.url().ok()).and_then(|url| crate::share::origin_of(&url)))?.ok_or("no page")?;
+                    let open: Vec<usize> = got.lock().unwrap().iter().map(|r| r.0).collect();
+                    if asleep {
+                        lab.say(&format!("close:{name}"))?;
+                    }
+                    let asked_first = first.asked().len();
+                    let from = got.lock().unwrap().len();
+                    let to = if off { "none\t\t\t\t".to_string() } else { through(then.port) };
+                    lab.say(&format!("netset:{name}\t{to}"))?;
+                    if asleep {
+                        lab.say(&format!("open:{name}"))?;
+                    }
+                    lab.until("the profile to be back", |app, _| (app.live.contains_key(&name) && !app.sharing.busy()).then_some(()))?;
+                    lab.settled(&name)?;
+                    // What is saved is read where it was saved: http and https keep theirs apart, so no page
+                    // loaded now need see it.
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    lab.act(|app| app.read_logins(&name, tx).map_err(|e| e.to_string()))??;
+                    let now = lab.until("what it has saved", |_, _| rx.try_recv().ok())?;
+                    let crate::syncing::Read::Now(now) = now else { return Err(format!("{name}: what it has saved could not be read")) };
+                    let logins = now.logins.ok_or("no logins were read")?;
+                    let saved = logins.storage.iter().any(|(o, items)| *o == at && items.iter().any(|(k, v)| k == "k" && v == "kept"));
+                    let signed_in = logins.cookies.iter().any(|c| c.name == "sid");
+                    if !saved || !signed_in {
+                        wrong.push(format!("{name}: signed out (saved data kept: {saved}, cookie kept: {signed_in})"));
+                    }
+                    // With the proxy off, going direct is what was asked for.
+                    if !off {
+                        let path = format!("/{name}-after");
+                        lab.say(&format!("go:{REAL}{path}"))?;
+                        if !arrives(lab, &path, from) {
+                            wrong.push(format!("{name}: went direct"));
+                        } else {
+                            let old = got.lock().unwrap()[from..].iter().filter(|r| open.contains(&r.0)).count();
+                            let stray = first.asked().len() - asked_first;
+                            if old > 0 || stray > 0 {
+                                wrong.push(format!("{name}: {old} requests on a connection from before, {stray} new ones through the old proxy"));
+                            }
+                        }
+                    }
+                    lab.say(&format!("close:{name}"))?;
+                }
+            }
+            ensure(wrong.is_empty(), &wrong.join("; "))
+        })
+    }
+}
+
 /// Where the account server of the tests runs: `site/worker/dev.sh 8801 <new folder>`.
 const ACCOUNTS: &str = "http://127.0.0.1:8801/api/account";
 
@@ -797,6 +879,14 @@ impl Lab {
             lab.say(&format!("go:{page}?quit"))?;
             lab.asked("/in?quit", &["sid=secret1"], from)?;
             lab.settled("work")?;
+            // On macOS as from the Dock: asked what AppKit asks, the answer is "later", and the rest
+            // is what closing the window does.
+            #[cfg(target_os = "macos")]
+            let now = {
+                ensure(lab.act(|_| crate::mac::quit::ask())? == crate::mac::quit::LATER, "Quit from the Dock would end wisp with that unsent")?;
+                lab.until("the Quit to reach wisp", |app, _| app.by_dock.then(|| app.account.quit_now()))?
+            };
+            #[cfg(not(target_os = "macos"))]
             let now = lab.act(|app| {
                 app.save_awake();
                 app.account_quit()
@@ -1058,6 +1148,41 @@ for(const w of [window,f.contentWindow])tries.push((async()=>{
 tries.push((async()=>{new WebTransport('https://'+at+'/').ready.catch(()=>{})})().then(()=>'sent',e=>String(e)));
 fetch('/udp-begun?'+encodeURIComponent((await Promise.all(tries)).join(' | ')));
 })()</script>";
+
+/// A server that keeps its connections open. It notes each request: the number of its connection, and the path.
+#[allow(clippy::type_complexity)]
+fn kept_open() -> std::io::Result<(u16, Arc<Mutex<Vec<(usize, String)>>>)> {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let port = listener.local_addr()?.port();
+    let got: Arc<Mutex<Vec<(usize, String)>>> = Arc::default();
+    let log = got.clone();
+    thread::spawn(move || {
+        for (n, mut s) in listener.incoming().flatten().enumerate() {
+            let log = log.clone();
+            thread::spawn(move || {
+                let (mut head, mut byte) = (Vec::new(), [0u8]);
+                while s.read(&mut byte).is_ok_and(|read| read == 1) {
+                    head.push(byte[0]);
+                    if !head.ends_with(b"\r\n\r\n") {
+                        continue;
+                    }
+                    let target = String::from_utf8_lossy(&head).split(' ').nth(1).unwrap_or_default().to_string();
+                    // An HTTP proxy is asked for the whole address, a tunnel only for the path: note the path either way.
+                    let path = target.strip_prefix("http://").and_then(|rest| rest.find('/').map(|at| rest[at..].to_string())).unwrap_or(target);
+                    head.clear();
+                    log.lock().unwrap().push((n, path));
+                    // The first pages sign in and save something; the last one says what is still saved.
+                    let body = "<!doctype html><title>kept</title><link rel=icon href='data:,'><script>if(location.pathname.endsWith('-after'))fetch('/store-'+localStorage.getItem('k'));else if(location.pathname.startsWith('/kept-'))localStorage.setItem('k','kept')</script>";
+                    let answer = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nCache-Control: no-store\r\nSet-Cookie: sid=1; Path=/; HttpOnly\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+                    if s.write_all(answer.as_bytes()).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    Ok((port, got))
+}
 
 /// The site a profile signs in to, and the share server's three answers, in one.
 struct Site {

@@ -115,7 +115,28 @@ profile slept right after getting it, so a store is now held 1 s after its page 
 tests (36 skipped, none failing), `ios/mactest.sh` 5 of 5, `ios/accounttest.sh` 3 of 3, proxy leak tests 29 (2 skipped, none
 failing), `ios/screens.sh` on the five iPhones 80 run, 18 skipped, none failing.
 
-**Mac, open:** the same kind of loss: Cmd+Q shortly after signing in loses the sign-in. Being fixed on `mac/finish`.
+**Proxy set or changed on the Mac (fixed 2026-12-31):** an awake profile that got a proxy went on connecting directly, and one
+changed from proxy A to B stayed on A. A new proxy now gives the profile a new data store, with its cookies and local storage
+carried over (other site data, such as IndexedDB, is not). Checked by `wisp --apptest proxy-change`, which asks for
+`example.com` and so needs the internet. Do not judge a proxy by `127.0.0.1`: WebKit treats it apart. The iPhone does not have
+this: it waits for the old store to be gone before opening again (`testAProxySetAfterAPageWentDirectTakesAllOfIt`, which asks
+for this Mac's own network name, not a public site).
+
+**Proxy changes on Windows (checked on the PC 2026-12-31):** no leak on `next` or v0.4.0, and nothing saved is lost. The
+"loses saved data" seen first was the test's: with no proxy its first page reached the real example.com, which the browser
+took to https, and the page loaded through the proxy afterwards was http, which keeps its own storage. `--apptest
+proxy-change` now reads the storage where it was saved (and also takes the proxy off again); all cases pass on Windows.
+They pass on the Mac too.
+
+**Mac, sign-ins:** Quit (Dock or Cmd+Q) now sends the last changes and keeps a fresh sign-in (merged). A profile put to
+sleep seconds before a quit can still lose one.
+
+**Not merged, `accounts/review` (aeedb8e):** server security fixes, `docs/deploy-accounts.md` and the website's accounts
+page. With it merged, `--apptest` times out at "the recovery code opens the account": the server now logs a recovery-code
+sign-in straight in, without waiting for the other device. Decide which is right, make the app and test agree, then merge
+and only then deploy. Open findings: S4, S5, H1, H2 and Android A1-A5. `accounts/review-break-*` is unchecked, unfinished work.
+
+**Android, fix before it ships with accounts:** two ways to lose sign-ins, in `docs/android-accounts-findings.md`.
 
 **On the Windows PC (2026-12-31):** Android: 155 unit tests (10 skipped), 31 of 31 device tests on Android 14 and on Android 16,
 and `MeetTest` passed (one account made in the Windows app, taken over by an Android 16 emulator and back, proxied profile
@@ -123,8 +144,7 @@ included). Windows: 192 unit tests (1 ignored), `--apptest` 43, `--apptest accou
 and quit, restart, log out and log in by hand with the key file checked. One unit test failed once on the GNU toolchain
 (`userscripts::the_wrapper_runs_the_matching_scripts_at_their_time`) and not again.
 
-**Not tested:** real sites, a real iPhone with accounts, a real Android phone with accounts, Linux, VoiceOver. On the Mac,
-Dock > Quit skips the last sync (it is sent at the next start). There is no way to get a new recovery code, and the desktop only
+**Not tested:** real sites, a real iPhone with accounts, a real Android phone with accounts, Linux, VoiceOver. There is no way to get a new recovery code, and the desktop only
 passes bookmarks on, for it has no screen for them.
 
 Open on Android, not from accounts: while a profile has a proxy, a profile whose first page is on 127.0.0.1 or localhost gets
@@ -132,8 +152,8 @@ Open on Android, not from accounts: while a profile has a proxy, a profile whose
 
 Next, in this order:
 
-1. Review and merge `mac/finish` (sign-ins at Cmd+Q, sending before quitting from the Dock).
-2. Security review and break-it tests of accounts, and the deploy steps written down (branch `accounts/review`).
+1. Settle and merge `accounts/review`.
+2. Fix the two Android losses on the Windows PC.
 3. Ask Yash before deploying the Worker, and again before each release. Before an iPhone release: the website's card and answer, above.
 4. After the Worker is deployed, put the accounts build on Yash's iPhone.
 

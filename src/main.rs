@@ -221,6 +221,9 @@ enum Msg {
     /// A wisp shortcut picked in the macOS menu bar: its word (see `mac::menu`).
     #[cfg(target_os = "macos")]
     Menu(&'static str),
+    /// Quit from the Dock, or a log out, which wisp answers once the last changes are sent.
+    #[cfg(target_os = "macos")]
+    Quit,
     /// The first page of a waking profile has arrived: (profile, address).
     Arrived(String, String),
     /// A profile finished loading a page.
@@ -407,6 +410,13 @@ struct App {
     max_live: usize,
     /// Free RAM to keep, in MB, 0 for none. Under it the pool puts profiles to sleep.
     floor_mb: u64,
+    /// The user quit from the Dock: AppKit waits to be told that wisp may end.
+    #[cfg(target_os = "macos")]
+    by_dock: bool,
+    /// The self-test sends commands with no event loop to move a profile's logins in, so there a
+    /// new proxy is put on the store the profile has. `--apptest proxy-change` checks the move.
+    #[cfg(target_os = "macos")]
+    keeps_store: bool,
     /// Profiles with a `pinned` / `lite` marker file in their folder. Read from disk once at
     /// start and changed together with the markers, so `sync` and `evict` touch no files.
     pinned: BTreeSet<String>,
@@ -549,6 +559,10 @@ impl App {
             active: None,
             max_live,
             floor_mb,
+            #[cfg(target_os = "macos")]
+            by_dock: false,
+            #[cfg(target_os = "macos")]
+            keeps_store: false,
             pinned: BTreeSet::new(),
             lite: BTreeSet::new(),
             net: BTreeMap::new(),
@@ -1463,6 +1477,21 @@ impl App {
         let _ = dir;
     }
 
+    /// (macOS) A new, empty data store for `name`, and the old one removed once WebKit lets go of it.
+    #[cfg(target_os = "macos")]
+    fn renew_store(&mut self, name: &str) -> Res {
+        let dir = self.root.join(name);
+        let old = fs::read(dir.join("store_id")).ok().and_then(|id| <[u8; 16]>::try_from(id).ok());
+        network::new_store_id(&dir)?; // first: should it fail, the store in use must not be removed
+        if let Some(id) = old {
+            let mut pending = self.forget.lock().unwrap();
+            pending.insert(id, (0, None));
+            Self::save_forget(&self.root.join(".forget"), &pending);
+        }
+        self.forget_stores();
+        Ok(())
+    }
+
     /// Give `old` the name `new`, which is free, with everything that goes by its name.
     fn rename(&mut self, old: &str, new: &str) -> Res {
         self.yield_read();
@@ -1582,6 +1611,24 @@ impl App {
                     }
                     _ => None,
                 };
+                // macOS: WebKit keeps to the way out a data store first had, so a proxy set or changed on a
+                // used one is not obeyed, for new connections either. The profile gets a new store, and its
+                // logins go along. (One that waits for the account gets one when they are put in place. Taking
+                // a proxy off needs none of this: going direct is what is asked for.)
+                #[cfg(target_os = "macos")]
+                if net.is_on() && !self.keeps_store && dir.join("store_id").is_file() && !self.waits(&name) && network::changes(&dir, &net) {
+                    self.yield_read();
+                    if self.sharing.busy() {
+                        return Err("wisp is still busy with another profile. Try again in a moment.".into());
+                    }
+                    let (wake, seen) = (self.live.contains_key(&name), self.active.as_deref() == Some(name.as_str()));
+                    if let Some(p) = self.live.get(&name) {
+                        let list = sharing::cookies(&p.view).map_err(|e| format!("Nothing was changed: {name} did not hand over its logins ({e}). Put it to sleep and try again."))?;
+                        self.shut(&name);
+                        self.sharing.keep(&name, list, true);
+                    }
+                    return self.share_move(&name, false, wake, seen, Some(net));
+                }
                 network::save(&dir, &net)?; // a password of `network::KEEP` leaves the stored one
                 self.remember_net(&name);
                 self.touch(&name, "s");
@@ -1599,7 +1646,7 @@ impl App {
                     {
                         relay.dismiss(&name);
                     }
-                    return self.share_move(&name, was, wake, seen);
+                    return self.share_move(&name, was, wake, seen, None);
                 }
                 // A proxy changed on a live store only reaches new connections: sleep, then wake.
                 if self.live.contains_key(&name) {
@@ -1740,6 +1787,8 @@ impl App {
                 Ok(false) => return,
                 done => done.map(drop),
             },
+            #[cfg(target_os = "macos")]
+            Msg::Quit => return self.dock_quit(),
             #[cfg(target_os = "macos")]
             Msg::Menu(word) => match self.menu(word) {
                 Ok(false) => return,
@@ -2233,7 +2282,7 @@ fn main() -> Res {
             return Ok(());
         }
         #[cfg(any(windows, target_os = "macos"))]
-        ["--apptest"] | ["--apptest", "second-lock" | "accounts" | "iphone"] => {
+        ["--apptest"] | ["--apptest", "second-lock" | "proxy-change" | "accounts" | "iphone"] => {
             if let Err(failed) = apptest::run(args.get(1).map_or("", String::as_str)) {
                 println!("FAIL {failed}");
                 std::process::exit(1);
@@ -2245,12 +2294,22 @@ fn main() -> Res {
     // Bench profiles are throwaway: keep them out of the real profile folder.
     let root = match bench {
         Some(_) => std::env::temp_dir().join(format!("wisp-bench-{}", std::process::id())),
-        None => data_root(),
+        // A debug build can be tried by hand in a folder of its own. Being outside wisp's own, it
+        // has the test Keychain entry too (`network::secret::service`) and no account server.
+        None => match std::env::var_os("WISP_DATA").filter(|_| cfg!(debug_assertions)).map(PathBuf::from) {
+            Some(dir) if dir.is_absolute() && !dir.starts_with(data_root()) => dir,
+            Some(_) => return Err("WISP_DATA must be a full path outside wisp's own folder".into()),
+            None => data_root(),
+        },
     };
 
     let event_loop = EventLoopBuilder::<Msg>::with_user_event().build();
     #[cfg(target_os = "macos")]
     mac::menu::install(event_loop.create_proxy());
+    #[cfg(target_os = "macos")]
+    if bench.is_none() {
+        mac::quit::install(event_loop.create_proxy());
+    }
     let builder = WindowBuilder::new().with_title("wisp").with_inner_size(LogicalSize::new(1280, 800));
     #[cfg(target_os = "macos")]
     let builder = mac::window::configure(builder);
@@ -2281,7 +2340,14 @@ fn main() -> Res {
     }
     // Bench: set once the run is over; from then on the loop only turns to remove its data stores.
     let mut removal: Option<stores::Removal> = None;
+    // The Dock's Quit has been answered: AppKit ends wisp in a moment.
+    #[cfg(target_os = "macos")]
+    let mut answered = false;
     event_loop.run(move |event, _, flow| {
+        #[cfg(target_os = "macos")]
+        if answered {
+            return;
+        }
         if let Some(r) = removal.as_mut() {
             if r.done() {
                 let _ = fs::remove_dir_all(&root);
@@ -2326,7 +2392,16 @@ fn main() -> Res {
             _ => {}
         }
         if app.account.quit_now() {
+            #[cfg(target_os = "macos")]
+            mac::quit::keep_stores(app.live.values().map(|p| &p.view));
             app.close_all();
+            #[cfg(target_os = "macos")]
+            if app.by_dock {
+                mac::quit::allow();
+                answered = true;
+                *flow = ControlFlow::Wait;
+                return;
+            }
             *flow = ControlFlow::Exit;
         }
         if *flow == ControlFlow::Exit {

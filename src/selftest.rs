@@ -932,6 +932,7 @@ mod proxy {
     /// stores are removed here.
     fn end_to_end(app: &mut App, site: &Site) -> Result<(), String> {
         let mut ids = Vec::new();
+        app.keeps_store = true;
         let result = commands(app, site, &mut ids);
         for name in app.names().into_iter().filter(|n| n.starts_with("px-")) {
             drop(ui(app, &format!("del:{name}")));

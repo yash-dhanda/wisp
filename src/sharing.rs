@@ -104,11 +104,12 @@ pub enum Then {
     Read { cookies: Vec<Cookie>, reply: Sender<Read> },
     /// A profile of the account has its logins now: open it.
     Place { show: bool, url: Option<String> },
-    /// (Windows) The profile's data was read from the folder it leaves; now write it to the other.
-    #[cfg(windows)]
-    Move { cookies: Vec<Cookie>, wake: bool, seen: bool },
+    /// (Windows, macOS) The profile's data was read from where its old way out kept it; now write it to
+    /// where the new one does. `to` is (macOS) the new proxy, saved once the profile has a new store.
+    #[cfg(any(windows, target_os = "macos"))]
+    Move { cookies: Vec<Cookie>, wake: bool, seen: bool, to: Option<network::Proxy> },
     /// Moved: wake it again if it was awake.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     Moved { wake: bool, seen: bool, lost: Vec<String>, refused: usize },
 }
 
@@ -653,19 +654,30 @@ impl App {
                 let opened = self.placed(&name, show, url.as_deref(), &missed);
                 if missed.is_empty() { opened } else { opened.and_then(|()| Err(format!("What {} had saved in {name} could not be put in place.", some_sites(&missed)).into())) }
             }
-            #[cfg(windows)]
-            Then::Move { mut cookies, wake, seen } => {
+            #[cfg(any(windows, target_os = "macos"))]
+            Then::Move { mut cookies, wake, seen, to } => {
                 // Whatever goes wrong from here on, they are not lost.
                 self.sharing.keep(&name, cookies.clone(), true);
+                // macOS: the new store first, then the new proxy, so that the old store never has it.
+                #[cfg(target_os = "macos")]
+                if let Some(net) = to {
+                    self.renew_store(&name)?;
+                    network::save(&self.root.join(&name), &net)?;
+                    self.remember_net(&name);
+                    self.touch(&name, "s");
+                }
+                #[cfg(windows)]
+                let _ = to;
                 let id = self.share_turn();
                 let porter = self.porter(&name, id, self.net.contains_key(&name))?;
                 // It may have been in this folder before: a login it has left since must not come back.
+                #[cfg(windows)]
                 let _ = crate::win::drop_cookies(&porter.view);
                 cookies.retain(|c| c.expires == 0 || c.expires > now());
                 let refused = cookies.len() - put_cookies(&porter.view, &cookies)?;
                 self.begin(id, &name, porter, got, true, Then::Moved { wake, seen, lost: missed, refused })
             }
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             Then::Moved { wake, seen, mut lost, refused } => {
                 match (wake, seen) {
                     (true, true) => self.open(&name, None)?,
@@ -717,14 +729,14 @@ impl App {
     /// The profile's proxy, in changed folders, has its logins and site storage brought along
     /// (Windows: profiles with a proxy and those without live in two WebView2 folders). Its new
     /// settings are saved already, so whatever happens here it cannot open the old way.
-    #[cfg(windows)]
-    pub fn share_move(&mut self, name: &str, was_proxied: bool, wake: bool, seen: bool) -> Res {
+    #[cfg(any(windows, target_os = "macos"))]
+    pub fn share_move(&mut self, name: &str, was_proxied: bool, wake: bool, seen: bool, to: Option<network::Proxy>) -> Res {
         self.yield_read();
         let id = self.share_turn();
         let porter = self.porter(name, id, was_proxied)?;
         let list = cookies(&porter.view)?;
         let todo = self.share_sites(name, &list);
-        self.begin(id, name, porter, todo, false, Then::Move { cookies: list, wake, seen })
+        self.begin(id, name, porter, todo, false, Then::Move { cookies: list, wake, seen, to })
     }
 
     fn share_sites(&self, name: &str, list: &[Cookie]) -> Storage {
