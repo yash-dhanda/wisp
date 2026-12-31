@@ -109,6 +109,26 @@ final class HubProxyTests: XCTestCase {
         XCTAssertFalse(v.configuration.preferences.isFraudulentWebsiteWarningEnabled)
     }
 
+    /// WebKit's ad-click measurement asks the page's site over a connection of its own. On the Mac that was seen going round
+    /// the proxy; the Simulator has no such service, so here only the switch can be checked.
+    func testAProxiedPageMeasuresNoAdClicksAndHasNoShareSheet() async throws {
+        let measured = "privateClickMeasurementEnabled"
+        XCTAssertNil(hub.createWith("work", spec))
+        XCTAssertEqual(try page().configuration.preferences.value(forKey: measured) as? Bool, false)
+        let seen = try await sharing(page())
+        XCTAssertEqual(seen, "true,undefined")
+        hub.open("home")
+        XCTAssertEqual(try page().configuration.preferences.value(forKey: measured) as? Bool, true)
+        let open = try await sharing(page())
+        XCTAssertEqual(open, "true,function")
+    }
+
+    private func sharing(_ view: WKWebView) async throws -> String {
+        view.loadHTMLString("<p>x", baseURL: URL(string: "https://secure.wisp-test/"))
+        try await Task.sleep(for: .seconds(2))
+        return try await view.evaluateJavaScript("[isSecureContext, typeof navigator.share].join()") as? String ?? ""
+    }
+
     /// The APIs that send UDP past a proxy, as a page on a secure site sees them.
     private func udpAPIs(_ view: WKWebView) async throws -> String {
         view.loadHTMLString("<p>x", baseURL: URL(string: "https://secure.wisp-test/"))

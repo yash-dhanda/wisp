@@ -135,7 +135,7 @@ extension Hub {
         if let js = identity.script(seed) {
             config.userContentController.addUserScript(WKUserScript(source: js, injectionTime: .atDocumentStart, forMainFrameOnly: false))
         }
-        if identity.rtcOff && !turnOffDirectUDP(config.preferences) { throw ProxyProblem("this iOS version does not let wisp turn off WebRTC.") }
+        if identity.rtcOff && !turnOffDirectUDP(config.preferences, proxied: false) { throw ProxyProblem("this iOS version does not let wisp turn off WebRTC.") }
     }
 
     // MARK: a newer copy from the account

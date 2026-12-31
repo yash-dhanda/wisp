@@ -196,7 +196,9 @@ That makes `target/release/wisp.app`, signed ad hoc for this Mac (not notarized)
 `~/Library/Application Support/wisp/profiles`.
 
 In a profile with a proxy, WebRTC and WebTransport are off, because both send UDP around a proxy, so video calls
-do not work there. Link previews and Safe Browsing warnings are off too, and so is AirPlay. The right-click menu has
+do not work there. Off too is Apple's measurement of clicks on ad links (Private Click Measurement): for such a click WebKit asks the
+page's site for a key over a connection of its own, which showed that site your address (in 0.4.0 and before). Pages cannot open the
+system's share sheet, link previews and Safe Browsing warnings are off, and so is AirPlay. The right-click menu has
 no Search, Look Up, Translate, Share or Apple Intelligence items, Services get no selected text, and a link never
 opens another app, since each of those can connect outside the proxy. wisp uses WebKit's own switches for WebRTC,
 WebTransport and app links, which are not public API.
@@ -293,6 +295,8 @@ in wisp. Tapping a link in another app does not open wisp.
 not at all. Only choosing None lets it go direct again. In a proxied profile:
 
 - WebRTC and WebTransport are off, because both send UDP around a proxy. Video calls do not work there.
+- Apple's measurement of clicks on ad links is off, because on the Mac it was seen to ask the page's site around the proxy, and pages
+  cannot open the share sheet.
   wisp uses WebKit's own switches, which are not public API, so an App Store build could not do this.
 - Safe Browsing warnings and link previews are off.
 - A site can make iOS itself fetch a certificate's missing issuer from an address the site names, outside the proxy,
@@ -300,9 +304,10 @@ not at all. Only choosing None lets it go direct again. In a proxied profile:
 - A link that only another app can open asks first. A tapped link to another site never opens that site's
   app. The long-press menu can still offer "Open in" an app, which then uses the normal connection.
 - Identity > Follow proxy asks ipwho.is, through the proxy, where it comes out, for the time zone, language and approximate
-  location exposed to page JavaScript. Some WebKit and system settings, including the HTTP language header, can still reflect the device.
+  location exposed to page JavaScript. Until the first answer a page is told what was last seen through that proxy, or UTC and
+  American English, never the phone's own. With Follow proxy off ipwho.is is asked only when you press Test in the proxy settings. Some WebKit and system settings, including the HTTP language header, can still reflect the device.
 - A profile card and the browser show when an awake profile's proxy stops answering. Proxy settings show its exit address when the lookup succeeds.
-  Both checks go through the proxy, about every 3 minutes for each awake profile. ipwho.is sees the proxy's address, not the phone's.
+  Both go through the proxy: whether it answers about every 3 minutes for each awake profile, the exit only as said above. ipwho.is sees the proxy's address, not the phone's.
 
 Leak tests: `ios/leaktest/run.sh` (local HTTP and SOCKS5 proxies, a STUN listener, a name-lookup listener
 and a page that tries to get around them) and `ios/leaktest/http3.sh` (HTTP/3, in a throwaway Simulator).

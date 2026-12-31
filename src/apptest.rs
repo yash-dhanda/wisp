@@ -28,6 +28,9 @@ mod screens;
 mod upgrade;
 #[path = "apptest/library.rs"]
 mod library;
+#[cfg(target_os = "macos")]
+#[path = "apptest/outside.rs"]
+mod outside;
 #[path = "apptest/scripts.rs"]
 mod scripts;
 #[cfg(target_os = "macos")]
@@ -81,6 +84,8 @@ pub fn run(only: &str) -> Check {
         "share-route" => lab.share_route(),
         #[cfg(target_os = "macos")]
         "downloads" => lab.downloads(),
+        #[cfg(target_os = "macos")]
+        "outside" => lab.outside(),
         _ => lab.checks().and_then(|()| lab.bookmarks()).and_then(|()| lab.files()).and_then(|()| lab.scripts()).and_then(|()| lab.accounts(false)).and_then(|()| lab.upgrade()).and_then(|()| lab.screens()),
     };
     if result.is_err() {
@@ -112,10 +117,10 @@ pub fn run(only: &str) -> Check {
 impl Lab {
     /// Run the app until `done` gives something. Everything that opens a web view or waits for one
     /// happens in here, as in the real app: outside its event loop tao has nobody to give events to.
-    /// Downloads, where wisp takes care of them itself.
+    /// Downloads, where wisp takes care of them itself, and what the system sends by itself.
     fn files(&mut self) -> Check {
         #[cfg(target_os = "macos")]
-        self.downloads()?;
+        self.downloads().and_then(|()| self.outside())?;
         Ok(())
     }
 

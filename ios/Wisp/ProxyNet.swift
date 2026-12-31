@@ -35,10 +35,16 @@ func testProxy(_ spec: ProxySpec) async -> (ok: Bool, message: String) {
     return (false, "No page loaded through it. Check the kind, host, port, user name and password.")
 }
 
-/// WebRTC and WebTransport send UDP straight to the other end, around any proxy. These are WebKit's own switches,
+/// What WebKit has a switch for and must be off with a proxy: WebTransport, which sends UDP straight to the other end;
+/// the measurement of clicks on ad links, which asks the page's site for a key and later sends reports over connections
+/// that know no proxy; and sharing, which hands an address to other apps and to iOS, which fetch a preview their own way.
+private let aroundProxy: Set = ["WebTransportEnabled", "PrivateClickMeasurementEnabled", "WebShareEnabled"]
+
+/// WebRTC sends UDP straight to the other end too. Turns it and `aroundProxy` off. These are WebKit's own switches,
 /// which are not part of the public API: an App Store build could not use them. False when this iOS does not let
 /// wisp turn them off, and then a proxied profile loads nothing.
-func turnOffDirectUDP(_ preferences: WKPreferences) -> Bool {
+/// `proxied` false: for a profile that only has WebRTC off, where no proxy is to be got round.
+func turnOffDirectUDP(_ preferences: WKPreferences, proxied: Bool = true) -> Bool {
     let rtc = NSSelectorFromString("_setPeerConnectionEnabled:")
     let list = NSSelectorFromString("_features")
     let set = NSSelectorFromString("_setEnabled:forFeature:")
@@ -46,10 +52,12 @@ func turnOffDirectUDP(_ preferences: WKPreferences) -> Bool {
     guard preferences.responds(to: rtc), preferences.responds(to: set), type.responds(to: list),
           let features = type.perform(list)?.takeUnretainedValue() as? [NSObject] else { return false }
     preferences.setValue(false, forKey: "peerConnectionEnabled")
-    // An iOS without WebTransport has no such feature, and nothing to turn off.
-    if let transport = features.first(where: { $0.value(forKey: "key") as? String == "WebTransportEnabled" }) {
-        typealias SetFeature = @convention(c) (AnyObject, Selector, Bool, AnyObject) -> Void
-        unsafeBitCast(preferences.method(for: set), to: SetFeature.self)(preferences, set, false, transport)
+    // An iOS without one of them has nothing to turn off.
+    typealias SetFeature = @convention(c) (AnyObject, Selector, Bool, AnyObject) -> Void
+    let setFeature = unsafeBitCast(preferences.method(for: set), to: SetFeature.self)
+    let off = proxied ? aroundProxy : ["WebTransportEnabled"]
+    for feature in features where off.contains(feature.value(forKey: "key") as? String ?? "") {
+        setFeature(preferences, set, false, feature)
     }
     return true
 }

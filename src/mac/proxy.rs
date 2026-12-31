@@ -57,9 +57,16 @@ pub fn apply(id: &[u8; 16], proxy: &Proxy) -> Result<(), String> {
     })
 }
 
-/// WebRTC and WebTransport send UDP straight to the other end, around any proxy; Safe Browsing lookups are
-/// the system's own requests, outside it too. Turns all three off for the pages of `view`, which must not
-/// have loaded anything yet. The first two have no public switch: these are WebKit's own, as `ProxyNet.swift`
+/// What WebKit has a switch for and must be off with a proxy. A macOS without one of them has nothing to turn off.
+/// - WebTransport sends UDP straight to the other end.
+/// - Click measurement: for a click on a link made for it, WebKit asks the page's site for a key, and later sends it
+///   and the other site a report, each over a connection of its own that knows no proxy.
+/// - Sharing hands the page's words and address to other apps, which look at it their own way.
+const OFF: [&str; 3] = ["WebTransportEnabled", "PrivateClickMeasurementEnabled", "WebShareEnabled"];
+
+/// WebRTC sends UDP straight to the other end, around any proxy; Safe Browsing lookups are the system's
+/// own requests, outside it too. Turns both and those of `OFF` off for the pages of `view`, which must not
+/// have loaded anything yet. Most have no public switch: these are WebKit's own, as `ProxyNet.swift`
 /// uses them on iPhone. Err when this macOS lacks them, and then a profile with a proxy must load nothing.
 pub fn close_side_doors(view: &wry::WebView) -> Result<(), String> {
     use wry::WebViewExtMacOS;
@@ -85,10 +92,9 @@ pub fn close_side_doors(view: &wry::WebView) -> Result<(), String> {
             let _: () = msg_send![&*preferences, _setPeerConnectionEnabled: false];
             let _: () = msg_send![&*preferences, setFraudulentWebsiteWarningEnabled: false];
             let features: Retained<NSArray<NSObject>> = msg_send![class, _features];
-            // A macOS without WebTransport has no such feature, and nothing to turn off.
             for feature in features.iter() {
                 let key: Retained<NSString> = msg_send![&*feature, key];
-                if key.to_string() == "WebTransportEnabled" {
+                if OFF.contains(&key.to_string().as_str()) {
                     let _: () = msg_send![&*preferences, _setEnabled: false, forFeature: &*feature];
                 }
             }

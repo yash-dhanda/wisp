@@ -281,6 +281,12 @@ e0b46e92-4a7b-4106-9481-09ed562963a7 (before it 2b4574cb, which can be rolled ba
 `/api/account/state` answers 401, and there is no iPhone file. Nobody has tried 0.4.0 by hand as the normal app. After a deploy the old
 zip can be served for up to 5 minutes (cache), while the page already shows the new checksum.
 
+**Leak in the published Mac 0.4.0, fixed on `next`, needs a release:** with a proxy, a click on a link with `attributionsourceid` and
+`attributionsourcenonce` made WebKit connect to the page's site on port 443 around the proxy (heard twice by `--apptest outside`, not
+after the fix). WebKit's `PrivateClickMeasurementEnabled` is now off with a proxy, and so is `WebShareEnabled`. The iPhone app had the
+same default and has the same fix; the Simulator has no such service, so the leak itself was not seen there. Once a fixed Mac
+version is out the website's line about it goes by itself (`MAC_CLICKS` in `site/build.py`).
+
 **Known fault in the published Mac 0.4.0 (and every Mac version before it): it cannot download files.** A download link does nothing.
 Fixed on `next` (`src/mac/downloads.rs`); the next Mac release needs it, and then the line about it in `MAC_LIMITS` (`site/build.py`) goes.
 
