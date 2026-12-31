@@ -143,7 +143,7 @@ extension Hub {
     /// What a profile has on this phone alone goes into `folder`, the copy that is about to take its place. Returns the
     /// scripts that are off in it, which removing it forgets.
     func keepLocal(of name: String, into folder: URL) -> [String] {
-        for file in ["ua", "rtc", "tz", "scriptvalues"] {
+        for file in ["ua", "rtc", "tz", "exit", "scriptvalues"] {
             try? FileManager.default.copyItem(at: profiles.root.appendingPathComponent("\(name)/\(file)"), to: folder.appendingPathComponent(file))
         }
         return scripting.store.list().filter { $0.off.contains(name) }.map(\.id)

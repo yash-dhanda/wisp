@@ -26,6 +26,60 @@ final class HubProxyTests: XCTestCase {
         return try XCTUnwrap(box.subviews.first as? WKWebView)
     }
 
+    private let exit = ProxyExit.read(Data(#"{"ip":"192.0.2.8","country_code":"DE","timezone":{"id":"Europe/Berlin"}}"#.utf8))!
+
+    /// What the page on screen was told to say it is. A page opened again comes a moment later.
+    private func overrides(_ hub: Hub) async throws -> String {
+        let box = UIView(frame: self.box.frame)
+        for _ in 0..<300 where box.subviews.isEmpty {
+            try await Task.sleep(for: .milliseconds(50))
+            hub.mount(into: box)
+        }
+        let view = try XCTUnwrap(box.subviews.first as? WKWebView)
+        return view.configuration.userContentController.userScripts.map(\.source).filter { $0.contains("\"zone\":") }.joined()
+    }
+
+    func testTheLastExitIsKeptForTheNextRunAndDroppedWithTheProxy() async throws {
+        XCTAssertNil(hub.createWith("work", spec))
+        XCTAssertNil(hub.setIdentity("work", Identity(followsProxy: true)))
+        hub.reaches = { _ in true }
+        hub.findExit = { [exit] _ in exit }
+        await hub.checkProxies()
+        hub.sleep("work", snapshot: false) // one app, one hub: its page lets the store go
+        let next = Hub(profiles: Profiles(root: root), hostsText: "")
+        next.open("work")
+        var told = try await overrides(next)
+        XCTAssertTrue(told.contains("Berlin"), "the first page has the zone seen last time")
+        let kept = try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("work").path)
+            .compactMap { try? String(contentsOf: root.appendingPathComponent("work/\($0)"), encoding: .utf8) }.joined()
+        XCTAssertTrue(kept.contains("Berlin"))
+        XCTAssertFalse(kept.contains("192.0.2.8"), "not the address")
+        let packed = try await next.pack("work", ShareChoice())
+        XCTAssertFalse("\(packed)".contains("Berlin"), "it stays on this phone")
+        XCTAssertNil(next.setProxy("work", ProxySpec(kind: .http, host: "127.0.0.1", port: 10)))
+        told = try await overrides(next)
+        XCTAssertFalse(told.contains("Berlin"), "an old proxy's zone is never shown")
+        told = try await overrides(next)
+        XCTAssertTrue(told.contains("UTC"))
+        XCTAssertNil(next.setProxy("work", spec))
+        told = try await overrides(next)
+        XCTAssertFalse(told.contains("Berlin"), "dropped, not only unused")
+    }
+
+    func testTheExitIsAskedForOnlyWithFollowProxy() async throws {
+        XCTAssertNil(hub.createWith("work", spec))
+        var asked = 0
+        hub.reaches = { _ in true }
+        hub.findExit = { [exit] _ in asked += 1; return exit }
+        await hub.checkProxies()
+        XCTAssertEqual(asked, 0, "it uses the proxy's paid data")
+        XCTAssertNil(hub.setIdentity("work", Identity(followsProxy: true)))
+        await hub.checkProxies()
+        XCTAssertEqual(asked, 1, "turned on: asked at once, not in three minutes")
+        await hub.checkProxies()
+        XCTAssertEqual(asked, 1)
+    }
+
     /// Its store lives on for a moment after it sleeps, and the old page's parting requests with it.
     func testAProfileThatJustFellAsleepGetsTheNewProxyOnItsStore() throws {
         hub.open("p")

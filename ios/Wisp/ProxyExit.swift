@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Network
 import UIKit
@@ -50,22 +51,31 @@ struct ProxyExit: Decodable, Equatable {
         } catch { return nil }
     }
 
-    static func script(_ exit: Self?) -> WKUserScript {
-        let options = URLSettings(exit)
+    /// What was last seen of an exit, for the pages that open before the next check.
+    struct Seen: Codable {
+        let zone: String
+        let language: String?
+        /// Which proxy setting it was seen through.
+        let proxy: String
+    }
+
+    /// With no exit known, the page is told UTC and American English, never what the phone says.
+    static func script(_ exit: Self?, seen: Seen? = nil) -> WKUserScript {
+        let options = URLSettings(exit, seen)
         let data = (try? JSONEncoder().encode(options)) ?? Data("{}".utf8)
         let settings = String(decoding: data, as: UTF8.self)
         return WKUserScript(source: "((s)=>{\(body)})(\(settings));", injectionTime: .atDocumentStart, forMainFrameOnly: false)
     }
 
     private struct URLSettings: Encodable {
-        let zone: String?
-        let language: String?
+        let zone: String
+        let language: String
         let lat: Double?
         let lon: Double?
 
-        init(_ exit: ProxyExit?) {
-            zone = exit?.timezone.id
-            language = exit?.language
+        init(_ exit: ProxyExit?, _ seen: Seen?) {
+            zone = exit?.timezone.id ?? seen?.zone ?? "UTC"
+            language = (exit == nil ? seen?.language : exit?.language) ?? "en-US"
             lat = exit?.latitude.flatMap { (-90...90).contains($0) ? ($0 * 10).rounded() / 10 : nil }
             lon = exit?.longitude.flatMap { (-180...180).contains($0) ? ($0 * 10).rounded() / 10 : nil }
         }
@@ -125,10 +135,33 @@ private final class NoExitRedirect: NSObject, URLSessionTaskDelegate {
 }
 
 extension Hub {
+    /// The file `exit` in the profile's folder: on this phone only, no backup, share or account record holds it.
+    private func exitFile(_ name: String) -> URL { profiles.root.appendingPathComponent("\(name)/exit") }
+
+    private func mark(_ proxy: ProxySpec) -> String {
+        SHA256.hash(data: Data("\(proxy.kind.rawValue)\n\(proxy.host)\n\(proxy.port)\n\(proxy.user)".utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// The last exit seen through the proxy the profile has now.
+    func seenExit(_ name: String) -> ProxyExit.Seen? {
+        guard let data = try? Data(contentsOf: exitFile(name)), let seen = try? JSONDecoder().decode(ProxyExit.Seen.self, from: data),
+              let proxy = proxy(of: name), seen.proxy == mark(proxy), TimeZone(identifier: seen.zone) != nil else { return nil }
+        return seen
+    }
+
+    private func keep(_ exit: ProxyExit, through proxy: ProxySpec, of name: String) {
+        let seen = ProxyExit.Seen(zone: exit.timezone.id, language: exit.language, proxy: mark(proxy))
+        try? JSONEncoder().encode(seen).write(to: exitFile(name), options: .atomic)
+    }
+
+    func forgetExit(_ name: String) { try? FileManager.default.removeItem(at: exitFile(name)) }
+
     struct ProxyCheck {
         let spec: ProxySpec
         let reachable: Bool
         let exit: ProxyExit?
+        /// Whether the exit was asked for: only Follow proxy needs it, and asking goes through the proxy.
+        let asked: Bool
         let checked: ContinuousClock.Instant
     }
 
@@ -139,28 +172,34 @@ extension Hub {
 
     /// Checks awake profiles and discards results for a changed setting, renamed profile or closed account.
     func monitorProxies() async {
-        let clock = ContinuousClock()
         while !Task.isCancelled {
-            if UIApplication.shared.applicationState == .active, mayOpen {
-                for name in live.keys.sorted() {
-                    if Task.isCancelled { return }
-                    guard let id = profiles.existingStoreID(name), let proxy = proxy(of: name), proxy.kind != .none else { continue }
-                    let previous = proxyCheck(name)
-                    if let previous, previous.checked.duration(to: clock.now) < .seconds(180) { continue }
-                    let (reachable, _) = await testProxy(proxy)
-                    let exit = reachable ? await ProxyExit.lookup(proxy) ?? previous?.exit : previous?.exit
-                    guard !Task.isCancelled, mayOpen, live[name] != nil,
-                          profiles.existingStoreID(name) == id, self.proxy(of: name) == proxy else { continue }
-                    proxyChecks[name] = ProxyCheck(spec: proxy, reachable: reachable, exit: exit, checked: clock.now)
-                    if identity(of: name).followsProxy, previous?.exit != exit {
-                        let shown = state.active == name
-                        sleep(name, snapshot: false)
-                        if shown { open(name) } else { openBehind(name) }
-                    }
-                    publish()
-                }
-            }
+            if UIApplication.shared.applicationState == .active, mayOpen { await checkProxies() }
             do { try await Task.sleep(for: .seconds(15)) } catch { return }
+        }
+    }
+
+    /// One look at each awake profile's proxy that is due for one.
+    func checkProxies() async {
+        let clock = ContinuousClock()
+        for name in live.keys.sorted() {
+            if Task.isCancelled { return }
+            guard let id = profiles.existingStoreID(name), let proxy = proxy(of: name), proxy.kind != .none else { continue }
+            let previous = proxyCheck(name)
+            let follows = identity(of: name).followsProxy
+            if let previous, previous.asked || !follows, previous.checked.duration(to: clock.now) < .seconds(180) { continue }
+            let reachable = await reaches(proxy)
+            let found = reachable && follows ? await findExit(proxy) : nil
+            let exit = found ?? previous?.exit
+            guard !Task.isCancelled, mayOpen, live[name] != nil,
+                  profiles.existingStoreID(name) == id, self.proxy(of: name) == proxy else { continue }
+            proxyChecks[name] = ProxyCheck(spec: proxy, reachable: reachable, exit: exit, asked: follows, checked: clock.now)
+            if let found { keep(found, through: proxy, of: name) }
+            if identity(of: name).followsProxy, previous?.exit != exit {
+                let shown = state.active == name
+                sleep(name, snapshot: false)
+                if shown { open(name) } else { openBehind(name) }
+            }
+            publish()
         }
     }
 }

@@ -28,4 +28,13 @@ final class ProxyExitTests: XCTestCase {
             """) as? String
         XCTAssertEqual(result, "en-US,America/New_York,8,300")
     }
+
+    @MainActor
+    func testWithNoExitKnownThePageSeesUTCAndEnglishNotThePhones() async throws {
+        let result = try await WKWebView().evaluateJavaScript(ProxyExit.script(nil).source + """
+            [navigator.language, Intl.DateTimeFormat().resolvedOptions().timeZone,
+             new Date('2026-07-01T12:00:00Z').getTimezoneOffset()].join(',')
+            """) as? String
+        XCTAssertEqual(result, "en-US,UTC,0")
+    }
 }

@@ -62,6 +62,9 @@ final class Hub: NSObject, ObservableObject {
     /// The cookies that would be gone with a sleeping profile's store.
     let sessionCookies: SessionCookies
     var proxyChecks: [String: ProxyCheck] = [:]
+    /// What `checkProxies` asks the network. The tests answer for it.
+    var reaches: (ProxySpec) async -> Bool = { await testProxy($0).ok }
+    var findExit: (ProxySpec) async -> ProxyExit? = { await ProxyExit.lookup($0) }
     private(set) lazy var scripting = Scripting(self)
     /// Who looks names up for profiles without a proxy; nil: the phone itself.
     var lookup: NameLookup? { didSet { reroute() } }
@@ -223,7 +226,7 @@ final class Hub: NSObject, ObservableObject {
         config.userContentController.addUserScript(Fingerprint.userScript(seed, desktop: false))
         try wear(identity, config, seed: seed)
         if identity.followsProxy, proxy.kind != .none {
-            config.userContentController.addUserScript(ProxyExit.script(proxyCheck(name)?.exit))
+            config.userContentController.addUserScript(ProxyExit.script(proxyCheck(name)?.exit, seen: seenExit(name)))
         }
         if lite.contains(name), let liteList { config.userContentController.add(liteList) }
         let view = WKWebView(frame: .zero, configuration: config)
@@ -535,7 +538,10 @@ final class Hub: NSObject, ObservableObject {
     /// Save `spec` as the profile's proxy and, if it is awake, open its page again with it. Returns why not.
     func setProxy(_ name: String, _ typed: ProxySpec) -> String? {
         let spec = withSavedPass(name, typed)
-        if proxy(of: name) != spec { proxyChecks[name] = nil }
+        if proxy(of: name) != spec {
+            proxyChecks[name] = nil
+            forgetExit(name)
+        }
         do { try proxies.save(name, spec) } catch {
             relabel(name)
             // Half saved, it counts as proxied from now on: a page that went direct must not stay.
