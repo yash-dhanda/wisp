@@ -739,9 +739,10 @@ mod tests {
     }
 
     fn temp(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("wisp-us-{tag}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        dir
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let next = NEXT.fetch_add(1, Ordering::Relaxed);
+        std::env::temp_dir().join(format!("wisp-us-{tag}-{}-{next}", std::process::id()))
     }
 
     fn script(name: &str, extra: &str, body: &str) -> String {
