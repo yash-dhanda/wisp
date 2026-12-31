@@ -21,8 +21,7 @@ final class Scripting: NSObject, ObservableObject {
     @Published private(set) var offer: ScriptOffer?
     /// What is being fetched, or nil.
     @Published private(set) var busy: String?
-    /// The screens of this file and of the identity, when the menu asks for them.
-    @Published var showList = false
+    /// The identity editor when the page menu asks for it.
     @Published var identityOf: IdentityTarget?
     /// The bridge of each page that has scripts, named at random.
     private let bridges = NSMapTable<WKUserContentController, NSString>.weakToStrongObjects()

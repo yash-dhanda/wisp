@@ -255,6 +255,7 @@ final class HubScriptTests: XCTestCase {
         XCTAssertEqual(Array(seen[1...]), ["Win32", "0", "false", "1", "Google Inc.", "function", "5"])
         XCTAssertTrue(got.value.contains { $0.agent.contains("Windows NT 10.0") }, "the header says the same")
         hub.open("home")
+        try await until("the other profile's page") { await self.js("navigator.platform") == "iPhone" }
         let other = await js("navigator.platform")
         XCTAssertEqual(other, "iPhone")
         XCTAssertEqual(hub.identity(of: "work").browser, "windows")

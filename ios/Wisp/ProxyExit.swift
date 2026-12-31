@@ -129,6 +129,7 @@ extension Hub {
         let spec: ProxySpec
         let reachable: Bool
         let exit: ProxyExit?
+        let checked: ContinuousClock.Instant
     }
 
     func proxyCheck(_ name: String) -> ProxyCheck? {
@@ -138,17 +139,19 @@ extension Hub {
 
     /// Checks awake profiles and discards results for a changed setting, renamed profile or closed account.
     func monitorProxies() async {
+        let clock = ContinuousClock()
         while !Task.isCancelled {
             if UIApplication.shared.applicationState == .active, mayOpen {
                 for name in live.keys.sorted() {
                     if Task.isCancelled { return }
                     guard let id = profiles.existingStoreID(name), let proxy = proxy(of: name), proxy.kind != .none else { continue }
+                    let previous = proxyCheck(name)
+                    if let previous, previous.checked.duration(to: clock.now) < .seconds(180) { continue }
                     let (reachable, _) = await testProxy(proxy)
-                    let exit = reachable ? await ProxyExit.lookup(proxy) : nil
+                    let exit = reachable ? await ProxyExit.lookup(proxy) ?? previous?.exit : previous?.exit
                     guard !Task.isCancelled, mayOpen, live[name] != nil,
                           profiles.existingStoreID(name) == id, self.proxy(of: name) == proxy else { continue }
-                    let previous = proxyCheck(name)
-                    proxyChecks[name] = ProxyCheck(spec: proxy, reachable: reachable, exit: exit)
+                    proxyChecks[name] = ProxyCheck(spec: proxy, reachable: reachable, exit: exit, checked: clock.now)
                     if identity(of: name).followsProxy, previous?.exit != exit {
                         let shown = state.active == name
                         sleep(name, snapshot: false)
@@ -157,7 +160,7 @@ extension Hub {
                     publish()
                 }
             }
-            do { try await Task.sleep(for: .seconds(180)) } catch { return }
+            do { try await Task.sleep(for: .seconds(15)) } catch { return }
         }
     }
 }

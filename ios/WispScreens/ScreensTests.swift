@@ -88,6 +88,26 @@ final class ScreensTests: XCTestCase {
         check(menu, "\(when): Menu")
     }
 
+    func testIdentityAndUserscriptsFit() {
+        create("tools")
+        menu.tap()
+        app.buttons["Page Settings"].tap()
+        check(button(containing: "Text Size"), "page settings: Text Size")
+        app.buttons["Identity…"].tap()
+        check(app.staticTexts["Browser"], "identity: browser picker")
+        check(app.switches["Follow proxy"], "identity: follow proxy")
+        picture("identity")
+        app.buttons["Cancel"].tap()
+
+        menu.tap()
+        app.buttons["Settings…"].tap()
+        check(app.buttons["Userscripts…"], "settings: Userscripts")
+        app.buttons["Userscripts…"].tap()
+        check(app.staticTexts["No userscripts installed."], "userscripts: empty list")
+        XCTAssertTrue(app.buttons["Review Script"].exists, "userscripts: review")
+        picture("userscripts")
+    }
+
     func testEveryScreenFits() throws {
         let server = try PageServer()
         // Four profiles, one with a name too long for its card.

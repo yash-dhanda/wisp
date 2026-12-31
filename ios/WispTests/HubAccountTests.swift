@@ -353,6 +353,36 @@ final class HubAccountTests: XCTestCase {
         XCTAssertTrue(p.hub.proxies.isProxied("work"), "it must not go out without the proxy")
     }
 
+    func testAnOfflineLoginAndProxyStayWhenTheOtherDeviceUpdatesTheProfile() async throws {
+        let p = phone(), q = phone("Two")
+        try p.make("work")
+        await p.signUp("yash-1")
+        await p.keeper.sync(.full)
+        let spec = ProxySpec(kind: .socks5, host: "127.0.0.1", port: 9)
+        XCTAssertNil(p.hub.setProxy("work", spec))
+        let store = try p.hub.dataStore(for: "work")
+        let cookie = try XCTUnwrap(HTTPCookie(properties: [.domain: "site.example", .path: "/", .name: "sid", .value: "offline"]))
+        await store.httpCookieStore.setCookie(cookie)
+        p.keeper.touch("work")
+
+        await q.logIn("yash-1")
+        await q.keeper.sync(.full)
+        q.hub.profiles.setLastUrl("work", "https://two.example/")
+        q.keeper.touch("work")
+        await q.keeper.sync(.full)
+        await p.keeper.sync(.look)
+        XCTAssertEqual(p.keeper.phase, .moved)
+        await p.logIn("yash-1")
+        await p.keeper.sync(.full)
+
+        XCTAssertEqual(p.names, ["work", "work-2"])
+        XCTAssertTrue(p.hub.proxies.isProxied("work"))
+        XCTAssertEqual(p.hub.proxy(of: "work-2"), spec)
+        let local = try p.hub.dataStore(for: "work-2")
+        let cookies = await local.httpCookieStore.allCookies()
+        XCTAssertEqual(cookies.first { $0.name == "sid" }?.value, "offline")
+    }
+
     func testAProxyKeptWhenShutOutOutlivesACancelledLogin() async throws {
         let p = phone(), q = phone("Two")
         try await shutOutWithAProxy(p, q)

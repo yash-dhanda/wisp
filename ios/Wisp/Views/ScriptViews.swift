@@ -44,34 +44,30 @@ struct IdentityView: View {
 
 struct ScriptListView: View {
     @EnvironmentObject private var hub: Hub
-    @Environment(\.dismiss) private var dismiss
     @ObservedObject var scripts: Scripting
     @State private var source = ""
 
     var body: some View {
-        NavigationStack {
-            Form {
-                Section("Installed") {
-                    if scripts.store.list().isEmpty { Text("No userscripts installed.") }
-                    ForEach(scripts.store.list()) { script in
-                        NavigationLink(script.meta.name) { details(script.id) }
-                    }
-                }
-                Section("Install a userscript") {
-                    TextEditor(text: $source)
-                        .font(.system(.body, design: .monospaced))
-                        .frame(minHeight: 100)
-                        .accessibilityLabel("Userscript source")
-                    Button("Review Script") {
-                        scripts.offer(source, url: "", profile: hub.state.active)
-                    }
-                    .disabled(source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        Form {
+            Section("Installed") {
+                if scripts.store.list().isEmpty { Text("No userscripts installed.") }
+                ForEach(scripts.store.list()) { script in
+                    NavigationLink(script.meta.name) { details(script.id) }
                 }
             }
-            .navigationTitle("Userscripts")
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
-            .modifier(ScriptReview(scripts: scripts))
+            Section("Install a userscript") {
+                TextEditor(text: $source)
+                    .font(.system(.body, design: .monospaced))
+                    .frame(minHeight: 100)
+                    .accessibilityLabel("Userscript source")
+                Button("Review Script") {
+                    scripts.offer(source, url: "", profile: hub.state.active)
+                }
+                .disabled(source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
         }
+        .navigationTitle("Userscripts")
+        .modifier(ScriptReview(scripts: scripts))
     }
 
     @ViewBuilder private func details(_ id: String) -> some View {
@@ -130,11 +126,11 @@ struct ScriptReview: ViewModifier {
 
 struct ScriptSheets: ViewModifier {
     @ObservedObject var scripts: Scripting
+    let review: Bool
 
     func body(content: Content) -> some View {
         content
-            .sheet(isPresented: $scripts.showList) { ScriptListView(scripts: scripts) }
             .sheet(item: $scripts.identityOf) { IdentityView(target: $0) }
-            .modifier(ScriptReview(scripts: scripts, enabled: !scripts.showList))
+            .modifier(ScriptReview(scripts: scripts, enabled: review))
     }
 }

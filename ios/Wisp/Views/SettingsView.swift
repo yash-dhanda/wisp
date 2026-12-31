@@ -8,10 +8,7 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Button("Userscripts…") {
-                    dismiss()
-                    hub.scripting.showList = true
-                }
+                NavigationLink("Userscripts…") { ScriptListView(scripts: hub.scripting) }
 
                 AccountSection()
                 DnsSection()
