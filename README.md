@@ -83,7 +83,7 @@ or leaves this computer (logging out, or logging in elsewhere).
 
 ## Accounts
 
-This is in the code and in no published version yet: the account server is not online.
+The account server is online, but no published version of the apps uses it yet.
 
 On Windows, macOS, Linux, Android and iPhone wisp needs an account: a username and a password, no email. All your profiles belong to
 it. Log in on another device and they are there, already signed in and with their proxies; the device before is logged
