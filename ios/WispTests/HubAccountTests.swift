@@ -295,6 +295,25 @@ final class HubAccountTests: XCTestCase {
         XCTAssertTrue(p.hub.proxies.isProxied("work-2"))
     }
 
+    func testAProxyGivenHereAndNotBackedUpIsNotTakenOffByTheAccountsNewerCopy() async throws {
+        let p = phone(), q = phone("Two")
+        try p.make("work")
+        await p.signUp("yash-1")
+        await p.keeper.sync(.full)
+        server.change("yash-1") { $0!.sessions = [:] }
+        await p.keeper.sync(.look)
+        XCTAssertNil(p.hub.setProxy("work", ProxySpec(kind: .socks5, host: "proxy.example", port: 1080)))
+        await q.logIn("yash-1")
+        await q.keeper.sync(.full)
+        q.hub.profiles.setLastUrl("work", "https://two.example/"); q.keeper.touch("work")
+        await q.keeper.sync(.full)
+        p.keeper.askAgain()
+        await p.logIn("yash-1")
+        await p.keeper.sync(.full)
+        XCTAssertEqual(p.names, ["work"])
+        XCTAssertTrue(p.hub.proxies.isProxied("work"), "it must not go out without the proxy")
+    }
+
     func testTheRecoveryCodeShutsTheOtherDeviceOut() async throws {
         let p = phone(), q = phone("Two")
         try p.make("work")

@@ -433,6 +433,8 @@ final class AccountKeeper: ObservableObject {
                     if !profiles.flag(name, Profiles.waiting) { untouch(name) }
                     return
                 }
+                // A proxy given here since the last backup is not taken off by a copy without one.
+                lock = hub.proxies.isProxied(name) && base?.profile.locked != true && !record.profile.locked
             }
             // The one that keeps the name must not go out without the proxy that this phone gave it.
             if try await setApart(name, theirs: record.profile) { lock = hub.proxies.isProxied(name) && !record.profile.locked }
