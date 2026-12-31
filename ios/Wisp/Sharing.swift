@@ -50,6 +50,8 @@ final class Sharing: ObservableObject {
     private struct Waiting {
         let link: ShareLinkParts
         let via: String?
+        /// That profile's store, which keeps its id when it is renamed.
+        let store: UUID?
         let went: ProxySpec
     }
     private var waitingLinks: [Waiting] = []
@@ -238,7 +240,8 @@ final class Sharing: ObservableObject {
         // Its proxy as it is now, for when the profile is gone or renamed by the time the link is opened. One that
         // cannot be read leads nowhere, not direct.
         let went = from.map { (try? hub.proxies.load($0)) ?? ProxySpec(kind: .http, host: "127.0.0.1", port: 9) } ?? ProxySpec()
-        let found = links.map { Waiting(link: $0, via: from, went: went) }
+        let store = from.flatMap(hub.profiles.existingStoreID)
+        let found = links.map { Waiting(link: $0, via: from, store: store, went: went) }
         // A page can send itself to a share link at any time. A link is used up by opening it, so the one on screen
         // may hold the only copy there is: whatever comes now waits its turn.
         if incoming != nil {
@@ -257,7 +260,9 @@ final class Sharing: ObservableObject {
     func fetch() -> Task<Void, Never>? {
         guard let i = incoming, !i.busy, i.got == nil, waitingLinks.indices.contains(i.number - 1) else { return nil }
         let waiting = waitingLinks[i.number - 1], me = taking
-        let link = waiting.link, via = waiting.via
+        let link = waiting.link
+        // Under the name it has now: its proxy may be newer than the link.
+        let via = hub.profiles.names().first { waiting.store != nil && hub.profiles.existingStoreID($0) == waiting.store } ?? waiting.via
         incoming?.busy = true
         incoming?.problem = nil
         return Task {

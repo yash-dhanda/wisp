@@ -40,6 +40,14 @@ final class ProxyStore {
         return spec
     }
 
+    /// Whether `held`, what a record has, loses nothing of the proxy that was saved here: what is saved can be read, or
+    /// there is none, or only its password cannot be read and `held` is the same proxy.
+    func kept(_ name: String, by held: ProxySpec?) -> Bool {
+        guard FileManager.default.fileExists(atPath: file(name).path), (try? load(name)) == nil else { return true }
+        guard let held, let data = try? Data(contentsOf: file(name)), let s = try? JSONDecoder().decode(Saved.self, from: data) else { return false }
+        return (held.kind, held.host, held.port, held.user) == (s.kind, s.host, s.port, s.user)
+    }
+
     func save(_ name: String, _ spec: ProxySpec) throws {
         guard profiles.exists(name) else { throw ProxyProblem("No profile named \(name).") }
         if spec.kind == .none {
