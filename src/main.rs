@@ -331,6 +331,13 @@ struct App {
     /// The profile whose network the sidebar asked about last (`netget`): what a test whose
     /// password is `network::KEEP` means.
     net_edit: Option<String>,
+    /// (macOS) The data stores that have had a page since wisp started, and among them those given a
+    /// new proxy since. A connection such a store still has open would carry the next page around the
+    /// proxy, so it loads nothing until wisp is started again.
+    #[cfg(target_os = "macos")]
+    used_stores: std::collections::HashSet<[u8; 16]>,
+    #[cfg(target_os = "macos")]
+    stale_stores: std::collections::HashSet<[u8; 16]>,
     /// Asleep profiles waiting to wake in the background, next first (see `pump`).
     queue: VecDeque<String>,
     /// Free RAM, wisp's own RAM and RAM per awake profile, in KiB; 0 means unknown. Measuring
@@ -429,6 +436,10 @@ impl App {
             lite: BTreeSet::new(),
             net: BTreeMap::new(),
             net_edit: None,
+            #[cfg(target_os = "macos")]
+            used_stores: Default::default(),
+            #[cfg(target_os = "macos")]
+            stale_stores: Default::default(),
             queue: VecDeque::new(),
             free_kb: 0,
             wisp_kb: 0,
@@ -616,8 +627,10 @@ impl App {
         let mut ctx = WebContext::new(Some(self.root.join(win::SHARED)));
         let (proxy, owner) = (self.proxy.clone(), name.to_string());
         let (keys, asker) = (self.proxy.clone(), name.to_string());
-        let builder = WebViewBuilder::new_with_web_context(&mut ctx)
-            .with_url(url)
+        // macOS: a proxied profile's page is loaded only once its ways around the proxy are closed.
+        let later = cfg!(target_os = "macos") && net.is_on();
+        let builder = WebViewBuilder::new_with_web_context(&mut ctx);
+        let builder = if later { builder } else { builder.with_url(url) }
             .with_visible(false)
             .with_autoplay(self.bench)
             .with_bounds(self.host.rects(false).1)
@@ -643,6 +656,11 @@ impl App {
             use wry::WebViewBuilderExtDarwin;
             let (proxy, owner) = (self.proxy.clone(), name.to_string());
             // Always, so a profile switched back to no proxy drops the old one.
+            let id = store_id(&dir)?;
+            if net.is_on() && self.stale_stores.contains(&id) {
+                return Err(format!("Quit wisp and open it again, so that {name} uses its new proxy. Until then it loads nothing.").into());
+            }
+            self.used_stores.insert(id);
             mac::proxy::apply(&store_id(&dir)?, &net).map_err(|e| format!("Proxy: {e}"))?;
             let builder = builder
                 .with_back_forward_navigation_gestures(true)
@@ -650,6 +668,8 @@ impl App {
                 .with_on_web_content_process_terminate_handler(move || {
                     drop(proxy.send_event(Msg::Died(owner.clone(), "crashed".to_string())))
                 });
+            // A link preview is a page of its own, without the settings above.
+            let builder = builder.with_allow_link_preview(!net.is_on());
             if self.bench { builder.with_initialization_script(mac::MUTE_MEDIA) } else { builder }
         };
         #[cfg(not(target_os = "macos"))]
@@ -707,6 +727,13 @@ impl App {
             use wry::WebViewExtUnix;
             // SAFETY: the webview is alive; this only sets its muted flag.
             unsafe { webkit2gtk_sys::webkit_web_view_set_is_muted(view.webview().as_ptr(), 1) };
+        }
+        #[cfg(target_os = "macos")]
+        if net.is_on() {
+            mac::proxy::close_side_doors(&view).map_err(|e| format!("Proxy: {e}"))?;
+        }
+        if later {
+            view.load_url(url)?;
         }
         quiet::hidden(&view);
         let zoom = fs::read_to_string(dir.join("zoom"))
@@ -1144,7 +1171,16 @@ impl App {
                 if !dir.is_dir() {
                     return Err(format!("There is no profile named {name}.").into());
                 }
+                #[cfg(target_os = "macos")]
+                let was = network::load(&dir);
                 network::save(&dir, &net)?; // a password of `network::KEEP` leaves the stored one
+                #[cfg(target_os = "macos")]
+                {
+                    let (id, now) = (store_id(&dir)?, network::load(&dir));
+                    if now.is_on() && now != was && self.used_stores.contains(&id) {
+                        self.stale_stores.insert(id);
+                    }
+                }
                 self.remember_net(&name);
                 // A proxy changed on a live store only reaches new connections: sleep, then wake.
                 if self.live.contains_key(&name) {

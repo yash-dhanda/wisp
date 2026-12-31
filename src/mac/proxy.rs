@@ -6,8 +6,8 @@
 //! an array of Network.framework `nw_proxy_config_t` objects (HTTP CONNECT or SOCKS5).
 
 use crate::network::{Kind, Proxy};
-use objc2::{MainThreadMarker, msg_send, rc::{Retained, autoreleasepool}, runtime::NSObject, sel};
-use objc2_foundation::{NSArray, NSObjectProtocol, NSUUID};
+use objc2::{MainThreadMarker, msg_send, rc::{Retained, autoreleasepool}, runtime::{AnyClass, NSObject}, sel};
+use objc2_foundation::{NSArray, NSObjectProtocol, NSString, NSUUID};
 use objc2_web_kit::WKWebsiteDataStore;
 use std::ffi::{CString, c_char};
 
@@ -53,6 +53,46 @@ pub fn apply(id: &[u8; 16], proxy: &Proxy) -> Result<(), String> {
         }; // the array holds the config now; ours is released here
         // SAFETY: `setProxyConfigurations:` takes an NSArray of nw_proxy_config_t and returns nothing.
         unsafe { msg_send![&*store, setProxyConfigurations: &*configs] }
+        Ok(())
+    })
+}
+
+/// WebRTC and WebTransport send UDP straight to the other end, around any proxy; Safe Browsing lookups are
+/// the system's own requests, outside it too. Turns all three off for the pages of `view`, which must not
+/// have loaded anything yet. The first two have no public switch: these are WebKit's own, as `ProxyNet.swift`
+/// uses them on iPhone. Err when this macOS lacks them, and then a profile with a proxy must load nothing.
+pub fn close_side_doors(view: &wry::WebView) -> Result<(), String> {
+    use wry::WebViewExtMacOS;
+    const CANNOT: &str = "this macOS does not let wisp turn off WebRTC and WebTransport, which go around a proxy, so it loads nothing";
+    MainThreadMarker::new().ok_or("the proxy can only be set on the main thread")?;
+    autoreleasepool(|_| {
+        // SAFETY: on the main thread (proof above). `configuration` is a copy, but its preferences are the view's own.
+        let preferences: Retained<NSObject> = unsafe {
+            let configuration: Retained<NSObject> = msg_send![&*view.webview(), configuration];
+            msg_send![&*configuration, preferences]
+        };
+        let class: &AnyClass = objc2::class!(WKPreferences);
+        if !preferences.respondsToSelector(sel!(_setPeerConnectionEnabled:))
+            || !preferences.respondsToSelector(sel!(_setEnabled:forFeature:))
+            // SAFETY: `respondsToSelector:` on a class object asks about its class methods.
+            || !unsafe { msg_send![class, respondsToSelector: sel!(_features)] }
+        {
+            return Err(CANNOT.to_string());
+        }
+        // SAFETY: WebKit's own methods, found above. `_features` gives an NSArray of _WKFeature, whose
+        // `key` is an NSString.
+        unsafe {
+            let _: () = msg_send![&*preferences, _setPeerConnectionEnabled: false];
+            let _: () = msg_send![&*preferences, setFraudulentWebsiteWarningEnabled: false];
+            let features: Retained<NSArray<NSObject>> = msg_send![class, _features];
+            // A macOS without WebTransport has no such feature, and nothing to turn off.
+            for feature in features.iter() {
+                let key: Retained<NSString> = msg_send![&*feature, key];
+                if key.to_string() == "WebTransportEnabled" {
+                    let _: () = msg_send![&*preferences, _setEnabled: false, forFeature: &*feature];
+                }
+            }
+        }
         Ok(())
     })
 }

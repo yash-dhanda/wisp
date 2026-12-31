@@ -64,6 +64,10 @@ fn checks(app: &mut App, site: &Site, root: &Path) -> Result<(), String> {
     // failure there must not hide them.
     #[cfg(target_os = "macos")]
     proxy::checks(app, site)?;
+    #[cfg(target_os = "macos")]
+    check("a profile with a proxy sends no UDP past it", || udp_past_the_proxy(app))?;
+    #[cfg(target_os = "macos")]
+    check("a proxy given to a used profile is not got round by a connection still open", || open_connection_past_the_proxy(app))?;
 
     check("three profiles load", || {
         // Only the cap decides who sleeps here, not the free-RAM floor of whatever machine runs this.
@@ -255,6 +259,117 @@ fn checks(app: &mut App, site: &Site, root: &Path) -> Result<(), String> {
         settle(600);
         same("profiles", app.names(), ["b"])
     })
+}
+
+/// WebRTC and WebTransport send UDP from this Mac's own address, around any proxy. A profile without
+/// one is heard after: a count of nothing means nothing otherwise. No page comes from the network.
+#[cfg(target_os = "macos")]
+fn udp_past_the_proxy(app: &mut App) -> Result<(), String> {
+    use std::{net::UdpSocket, sync::atomic::AtomicUsize};
+    // Sends nothing: it only asks which address this Mac would send from.
+    let probe = UdpSocket::bind("0.0.0.0:0").map_err(|e| e.to_string())?;
+    if probe.connect("192.0.2.1:9").is_err() {
+        println!("--  not checked: this Mac has no network address");
+        return Ok(());
+    }
+    let socket = UdpSocket::bind((probe.local_addr().map_err(|e| e.to_string())?.ip(), 0)).map_err(|e| e.to_string())?;
+    let at = socket.local_addr().map_err(|e| e.to_string())?;
+    let heard = Arc::new(AtomicUsize::new(0));
+    let count = heard.clone();
+    thread::spawn(move || {
+        while socket.recv_from(&mut [0u8; 2048]).is_ok() {
+            count.fetch_add(1, Ordering::Relaxed);
+        }
+    });
+    let send = format!(
+        "(()=>{{const at='{at}';const had=typeof RTCPeerConnection+' '+typeof WebTransport;\
+         try{{const a=new RTCPeerConnection({{iceServers:[{{urls:'stun:'+at}}]}});a.createDataChannel('x');a.createOffer().then(o=>a.setLocalDescription(o))}}catch(e){{}}\
+         try{{new WebTransport('https://'+at+'/').ready.catch(()=>{{}})}}catch(e){{}}return had}})()"
+    );
+    // `name`'s page, awake, is made a secure one (WebTransport wants that) and tries both.
+    let try_in = |app: &mut App, name: &str, proxy: &str| -> Result<String, String> {
+        ui(app, &format!("newprofile:{name}\t{proxy}"))?;
+        let view = &app.live.get(name).ok_or("the profile did not wake")?.view;
+        settle(300);
+        turn(|| blank(view, "https://wisp-udp-test.invalid/"));
+        settle(1000);
+        ask(view, &send)
+    };
+    // The proxied one first: nothing else has sent anything yet, so every packet is its own. Nobody
+    // answers at this proxy, and nothing has to come from it.
+    let had = try_in(app, "udp-proxied", "http\t127.0.0.1\t1\t\t")?;
+    settle(5000);
+    let sent = heard.load(Ordering::Relaxed);
+    ui(app, "del:udp-proxied")?;
+    ensure(sent == 0, || format!("{sent} UDP packets went around the proxy ({had})"))?;
+    same("what the proxied page has", had.as_str(), "\"undefined undefined\"")?;
+    let had = try_in(app, "udp-bare", "none\t\t\t\t")?;
+    settle(3000);
+    ensure(heard.load(Ordering::Relaxed) > 0, || format!("a profile without a proxy was not heard ({had})"))?;
+    ui(app, "del:udp-bare")
+}
+
+/// An empty page at `url`, from no network.
+#[cfg(target_os = "macos")]
+fn blank(view: &wry::WebView, url: &str) {
+    use objc2::{msg_send, rc::Retained, runtime::NSObject};
+    use objc2_foundation::{NSString, NSURL};
+    use wry::WebViewExtMacOS;
+    let Some(url) = NSURL::URLWithString(&NSString::from_str(url)) else { return };
+    let view = view.webview();
+    // SAFETY: on the main thread; takes an NSString and an NSURL, returns a WKNavigation or nil.
+    let _: Option<Retained<NSObject>> =
+        unsafe { msg_send![&*view, loadHTMLString: &*NSString::from_str("<!doctype html>"), baseURL: &*url] };
+}
+
+/// A new proxy must not be got round by the connections a profile already has open. The site is asked
+/// for by this Mac's own network name (WebKit never proxies 127.0.0.1 or its own bare address) and keeps
+/// its connections, as real ones do. The proxy only hangs up, so anything the site hears went round it.
+#[cfg(target_os = "macos")]
+fn open_connection_past_the_proxy(app: &mut App) -> Result<(), String> {
+    let name = std::process::Command::new("scutil").args(["--get", "LocalHostName"]).output().map_err(|e| e.to_string())?;
+    let listener = TcpListener::bind("0.0.0.0:0").map_err(|e| e.to_string())?;
+    let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+    let at = format!("{}.local:{port}", String::from_utf8_lossy(&name.stdout).trim());
+    let heard: Arc<Mutex<Vec<String>>> = Default::default();
+    let seen = heard.clone();
+    thread::spawn(move || {
+        for mut c in listener.incoming().flatten() {
+            let seen = seen.clone();
+            thread::spawn(move || {
+                let mut b = [0u8; 4096];
+                while let Ok(n @ 1..) = c.read(&mut b) {
+                    seen.lock().unwrap().push(String::from_utf8_lossy(&b[..n]).lines().next().unwrap_or("").to_string());
+                    let reply = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nCache-Control: no-store\r\nContent-Length: 2\r\n\r\nok";
+                    if c.write_all(reply.as_bytes()).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    let proxy = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+    let through = proxy.local_addr().map_err(|e| e.to_string())?.port();
+    thread::spawn(move || proxy.incoming().flatten().for_each(drop));
+    let load = |app: &mut App, leg: &str| -> Result<usize, String> {
+        let opened = turn(|| app.open("kept", None)).map_err(|e| e.to_string());
+        settle(1000);
+        if let Some(p) = app.live.get("kept") {
+            p.view.load_url(&format!("http://{at}/{leg}")).map_err(|e| e.to_string())?;
+        }
+        settle(3000);
+        let count = heard.lock().unwrap().iter().filter(|l| l.contains(&format!("/{leg} "))).count();
+        match opened {
+            Err(why) if !why.contains("Quit wisp") => Err(why),
+            _ => Ok(count),
+        }
+    };
+    ui(app, "newprofile:kept\tnone\t\t\t\t")?;
+    same("requests with no proxy", load(app, "bare")?, 1)?;
+    // Refusing to open it is a fine answer, so what netset says is not looked at.
+    let _ = turn(|| app.on_ui(&format!("netset:kept\thttp\t127.0.0.1\t{through}\t\t")));
+    same("requests that went round the new proxy", load(app, "proxied")?, 0)?;
+    ui(app, "del:kept")
 }
 
 /// Evaluate `js` in `view` and return its JSON result, running the main loop until it arrives.
@@ -1033,7 +1148,12 @@ mod proxy {
         check("netset with the keep-password mark keeps the stored password, and the new proxy gets the login", || {
             ui(app, "open:px-socks")?;
             let (d, old) = (dir("px-socks"), socks.seen());
-            ui(app, &format!("netset:px-socks\tsocks5\t127.0.0.1\t{}\t{USER}\t\u{1}", socks2.port))?;
+            // Its way out changes while wisp has used it, so it loads nothing until wisp is started again.
+            let refused = ui(app, &format!("netset:px-socks\tsocks5\t127.0.0.1\t{}\t{USER}\t\u{1}", socks2.port));
+            ensure(refused.as_ref().is_err_and(|e| e.contains("Quit wisp")), || format!("netset said {refused:?}"))?;
+            same("awake while it waits", app.live.contains_key("px-socks"), false)?;
+            app.stale_stores.clear(); // as quitting wisp and opening it again does
+            ui(app, "open:px-socks")?;
             let saved = read(&d.join("network"))?;
             ensure(saved.lines().any(|l| l == format!("port={}", socks2.port)), || format!("the network file is {saved:?}"))?;
             ensure(!saved.contains(SECRET) && !saved.contains('\u{1}'), || "the network file holds the password or the mark".into())?;
