@@ -6,8 +6,18 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
 
-cargo="$(command -v cargo || echo "$HOME/.cargo/bin/cargo")"
-"$cargo" build --release --locked
+# Homebrew's rustup puts no cargo on the PATH, but knows where it is.
+cargo="$(command -v cargo || rustup which cargo 2>/dev/null || /opt/homebrew/bin/rustup which cargo 2>/dev/null || echo "$HOME/.cargo/bin/cargo")"
+# rustup's cargo looks for rustc on the PATH.
+PATH="$(dirname "$cargo"):$PATH"
+export PATH
+
+# Rust writes the paths of its sources into the app: they must not tell whose Mac this is.
+# Of several that fit, rustc takes the last one.
+flags="--remap-path-prefix=$HOME=home"
+flags="$flags"$'\x1f'"--remap-path-prefix=$root=wisp"
+flags="$flags"$'\x1f'"--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=cargo"
+CARGO_ENCODED_RUSTFLAGS="$flags" "$cargo" build --release --locked
 
 # The version line inside [package], so a dependency's version is never picked up.
 version="$(awk -F'"' '/^\[/ { pkg = ($0 == "[package]") } pkg && /^version *=/ { print $2; exit }' Cargo.toml)"
@@ -17,6 +27,10 @@ if [[ -z "$version" ]]; then
 fi
 
 release="${CARGO_TARGET_DIR:-target}/release"
+if grep -aqF -e "$HOME/" "$release/wisp"; then
+    echo "bundle-macos: the app names this Mac's user folder ($HOME)" >&2
+    exit 1
+fi
 app="$(cd "$release" && pwd)/wisp.app"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS"
