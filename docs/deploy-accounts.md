@@ -1,10 +1,15 @@
 # Putting accounts online
 
-The same Worker (`wisp-site`) at the same address gets one new Durable Object (`Account`, migration `v2`), three account rate limits
-and `/api/account`. Share links keep their storage (`Share`, migration `v1`) and their limits. The newer desktop and iPhone clients reserve a link for up to five minutes and confirm it after adding the profile. Older clients use the original take endpoint. Rate limits count an IPv6 network (/64) as one sender.
+**This was done on 2026-12-31** (Worker version 3cfac229, then 2b4574cb the same night; see [HANDOFF](HANDOFF.md)). The website
+files online are still `master`'s. What follows is kept for the next deploy. Where it expects the server to have no accounts yet,
+it says so.
+
+The same Worker (`wisp-site`) at the same address got one new Durable Object (`Account`, migration `v2`), three account rate limits
+and `/api/account`. Share links keep their storage (`Share`, migration `v1`) and their limits. The newer desktop and iPhone clients reserve a link when they open it and confirm it after adding the profile; a reserved link stays with that first
+receiver until it runs out. Older clients use the original take endpoint. Rate limits count an IPv6 network (/64) as one sender.
 **A deploy also replaces the whole website** with what is in `site/public`.
 
-Nothing here has been run against Cloudflare. It was tried with `wrangler` 4.177.0 on this computer only.
+The numbers below were measured with `wrangler` 4.177.0 on this computer only, not on Cloudflare.
 
 ## Decide first
 
@@ -75,7 +80,7 @@ look at CPU time in the dashboard, and for `exceededCpu` (error 1102) after savi
 
 No real profile was looked at. These are made-up records in the shape of `src/share.rs`, with assumed numbers, and with random
 cookie values and tokens so that they do not pack unfairly well. A record is packed (raw DEFLATE) on the device before it is
-locked. History stops at 200 pages (phones; a desktop keeps none).
+locked. History stops at 200 pages (from phones; a desktop's history is never sent).
 
 | A profile | Assumed | Before packing | Saved size |
 |---|---|---|---|
@@ -162,7 +167,7 @@ printf 'WSP1%032d' 0 | curl -s -w '  [%{http_code}]\n' -H 'x-wisp-hours: 24' --d
 curl -s -w '  [%{http_code}]\n' https://browser.yashnas.xyz/api/account/state
 ```
 
-Expected: `{"id":"…","revoke":"…","expires":…}  [201]`, then `{"error":"Not found"}  [404]` (accounts are not there yet).
+Expected: `{"id":"…","revoke":"…","expires":…}  [201]`, then `{"error":"Log in again."}  [401]` (accounts are there; before the first deploy it was `Not found`, 404).
 
 Deploy:
 
@@ -225,7 +230,8 @@ against the live site: it leaves accounts behind and runs into the sign-up limit
 
 ## Undo
 
-**`wrangler rollback` cannot go back to the version from before this deploy.** Cloudflare blocks a rollback across a Durable
+`npx --yes wrangler@4.177.0 rollback <version-id>` can go back to 3cfac229 or later. **It cannot go back to the version from before
+accounts (cd398209).** Cloudflare blocks a rollback across a Durable
 Object migration ([rollbacks](https://developers.cloudflare.com/workers/configuration/versions-and-deployments/rollbacks/)).
 
 To switch accounts off, deploy forward. In `site/worker/index.js` replace
@@ -245,8 +251,6 @@ Leave the `Account` export, its binding and both migrations as they are. Then ru
 install cannot get past the first screen, and someone who logged out cannot get their profiles until accounts are back on.
 Undo the edit and deploy to turn them on again; the accounts are still there.
 
-After a second accounts deploy, `npx --yes wrangler@4.177.0 rollback <version-id>` can go between accounts versions.
-
 ### What cannot be undone
 
 - The `Account` class and migration `v2` stay. Removing the class takes a delete migration, which **erases every account for
@@ -257,6 +261,5 @@ After a second accounts deploy, `npx --yes wrangler@4.177.0 rollback <version-id
 
 ## Not checked (needs your Cloudflare account)
 
-What is live now, your plan and its use, zone firewall rules, whether rate limit IDs 4203 through 4205 are free, the migration
-on real Cloudflare (local `wrangler` does not enforce migration tags), CPU time on Cloudflare's machines, and that the rate limit
+Your plan and its use, zone firewall rules, whether another Worker shares rate limit IDs 4203 through 4205, CPU time on Cloudflare's machines, and that the rate limit
 bindings work on Free (their page does not say).

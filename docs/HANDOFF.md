@@ -21,7 +21,7 @@ The Worker and the apps still need release approval and live-platform checks.
   The full-account message stays distinct from the record-size error. New desktop and iPhone clients reserve a
   share during preview, then finish the redemption after adding it. The first reservation binds the link to that
   receiver until it expires: release does not free it, and anyone else is told it was already used (decided
-  2026-12-31, so that a copy cannot be taken unnoticed; on `next`, not deployed). Desktop ignores new offers while it has one
+  2026-12-31, so that a copy cannot be taken unnoticed; deployed that night). Desktop ignores new offers while it has one
   awaiting confirmation. Opening a link from a proxied desktop page or address bar keeps the claim requests on its proxy. The Worker keeps the older take endpoint for shipped clients.
 - **Windows.** The proxy-change porter queues its work and records incomplete moves for restart. A proxied
   WebView2 page cannot hand a link to another app. Windows runtime verification remains on the PC.
@@ -92,7 +92,7 @@ Share server check: `node site/worker/test.mjs https://browser.yashnas.xyz`.
   (`app.wisp.ios` is held by the free team `M7373YG3Y5`). The team is set there too, so a phone
   build needs only `-allowProvisioningUpdates`. Keep that id, or the phone gets a second wisp without the first one's
   profiles. First run on the real iPhone 17 Pro Max on 2026-12-31: `next` as of 642cae7 (without accounts). It installed and
-  started; nothing in it was tried by hand. An accounts build can go there only once the Worker is deployed.
+  started; nothing in it was tried by hand. The account server it needs is deployed since that evening; no accounts build has gone there yet.
 - Per-profile proxy added on 2026-12-30 (`ProxySpec`, `ProxyStore`, `ProxyNet`, `Hub`, `Views/ProxyView`), with leak
   tests in `ios/leaktest/` (`run.sh`, `http3.sh`). What it does and what was not checked: README, iPhone section.
   Found and closed by those tests: WebRTC and WebTransport sent UDP past the proxy (turned off with private WebKit
@@ -134,7 +134,7 @@ Share server check: `node site/worker/test.mjs https://browser.yashnas.xyz`.
 Yash decided: an account for everyone (username, password, recovery code), all profiles in it, one device at a time. Since
 2026-12-31 **profiles stay on the device until they are backed up** (button, closing or leaving wisp, login, logout; no
 timers), and a login takes over at once with the last backup. Design and protocol: `docs/superpowers/specs/2026-12-30-accounts-design.md`. Server:
-`site/worker/account.js`, **deployed 2026-12-31** (Yash approved; Worker version 3cfac229, before it cd398209); run it here with `site/worker/dev.sh`, check it with
+`site/worker/account.js`, **deployed 2026-12-31** (Yash approved; Worker version 2b4574cb since the second deploy, see below); run it here with `site/worker/dev.sh`, check it with
 `node site/worker/account-test.mjs`. Deploying it, and releasing apps that need it, wait for Yash's yes, server first.
 
 **Where it stands (2026-12-31):**
@@ -224,7 +224,7 @@ and 42 from the built app bundle, `--apptest` 42, `accounts` 19, `second-lock` 5
 hostile-input and share server checks against `dev.sh`, all passing. `--apptest stress` (221 profiles) passed 6 times of 6 at
 about 87 s. The takeover timeout seen earlier that day was on a busy Mac (a login took 38 s there, 8 s when idle); it was not
 reproduced, so that cause is likely, not proven. Not done: trying the app by hand. Released 0.3.2 is what is in
-`/Applications` on this Mac; the 0.4.0 build needs the account server, which is not deployed.
+`/Applications` on this Mac; the accounts build needs the account server, which was deployed later that evening (next entry).
 
 **Account server deployed (2026-12-31 evening):** the Worker is from `next`; the **website files are still `master`'s**, because
 `next`'s home page says the downloadable Windows and Android apps have accounts, and they do not yet. A plain `wrangler deploy`
@@ -255,8 +255,8 @@ proxy; WebTransport tried alone was heard without a proxy (2 packets) and not wi
 `--selftest` is for Mac and Linux only. No fault found in the app. The stress test now runs on Windows too: it had been
 left out because it did not build, and once built it panicked because it made its other devices outside the event loop.
 
-**Not tested:** real sites, a real iPhone with accounts, a real Android phone with accounts, Linux, VoiceOver by ear. There is no way to get a new recovery code, and the desktop only
-passes bookmarks on, for it has no screen for them.
+**Not tested:** real sites, a real iPhone with accounts, a real Android phone with accounts, Linux, VoiceOver by ear. There is no way to get a new recovery code. (The desktop has had a
+screen for bookmarks and history since.)
 
 Open on Android, not from accounts: while a profile has a proxy, a profile whose first page is on 127.0.0.1 or localhost gets
 "wisp: login needed", because the helper password is never given to loopback pages. Left as it is, on purpose.
@@ -267,8 +267,8 @@ Next, in this order:
    account
    (`docs/deploy-accounts.md`; decided 2026-12-31, do not ask again).
 2. Done: Android has the two losses fixed and the new protocol (below). A6 to A13 are fixed too.
-3. Ask Yash before deploying the Worker, and again before each release (`docs/release-checklist.md`).
-4. After the Worker is deployed, put the accounts build on Yash's iPhone.
+3. The Worker is deployed. Ask Yash before each further deploy, and before each release (`docs/release-checklist.md`).
+4. Put the accounts build on Yash's iPhone, if they say yes.
 
 `ios/screens.sh` uses the iPhone 15, 16, 17, 17 Pro and 17 Pro Max simulators and removes wisp from them first; use others meanwhile.
 
@@ -320,4 +320,6 @@ Results of the Android tests: branch `results/android-0.3-mass`.
 ## Other machines
 
 Tailscale network: Mac, Windows PC `yashpc` (3090 Ti), laptop `cachyos`. Files move with Taildrop.
-On the Mac, `gh` is at `~/.local/bin/gh`, cargo in `~/.cargo/bin`, node in `~/.local/node`, neither on the default PATH.
+On the Mac, `gh` is at `/opt/homebrew/bin/gh` and node in `~/.local/node/bin`. Rust comes from Homebrew's rustup, which puts no cargo on the
+PATH and makes no `~/.cargo/bin`: `dirname "$(rustup which cargo)"` is the folder to add (now
+`~/.rustup/toolchains/stable-aarch64-apple-darwin/bin`). `scripts/bundle-macos.sh` finds it by itself.

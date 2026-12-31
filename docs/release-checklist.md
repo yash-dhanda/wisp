@@ -5,14 +5,14 @@ Nothing is deployed or published without your yes. Each numbered step below is a
 ## What you approve, in order
 
 1. **Deploy the server and website** from `next` ([deploy-accounts.md](deploy-accounts.md); read the asset list in the dry run
-   first). The server is already deployed; this deploy brings what was fixed since: a share link belongs to whoever
-   reserves it first, and a password change sent again succeeds. The website is safe to build from `next` now: it claims
+   first). The server is up to date with `next` (second deploy, 2026-12-31); the website files
+   online are still `master`'s, so this deploy brings the new page. The website is safe to build from `next` now: it claims
    accounts only for apps whose released version has them. **Check that `dist/wisp-ios.ipa` does not exist** in the folder
    you build in, unless you mean to publish the iPhone app.
 2. **Hand test** (below), with a test account.
 3. **Release the apps**, one approval each.
-4. **Build and deploy the website again** after each release. Only then does the page offer the new file, do installed apps
-   hear of it (they read `releases.json`), and does the wording change to say that app has accounts.
+4. **Build and deploy the website again** after each release. Only then does the page offer the new file, do installed Windows,
+   Android and iPhone apps hear of it (they read `releases.json`), and does the wording change to say that app has accounts.
 
 ## What each app still needs
 
@@ -45,6 +45,8 @@ Nothing is deployed or published without your yes. Each numbered step below is a
   accounts build never has been.
 - Signing: it is signed for this Mac only and not notarized, so another Mac blocks it at first start. Notarizing needs a
   Developer ID certificate from the paid team; decide whether to do that or to keep the warning.
+- The Mac app does not look for updates: people with 0.3.1 or 0.3.2 are not told of a new version. They have to see it on the
+  website, or hear it from you.
 - Put the zip at `site/mac/wisp-macos-arm64.zip` and change `MAC` in `site/build.py` (version, date and `notes`, its entry
   under "What changed"), and the "Mac users with a proxy" note in `site/page.html`, which names 0.3.2.
 
@@ -84,7 +86,9 @@ About 20 minutes. Make a new test account; use only sites and logins you do not 
 **Sharing**
 
 10. Mac (log in again): the share button on "one". Read the warning, tick trust, Make link, Copy link.
-11. iPhone: paste the link in the address bar and open the preview. Dismiss it, then reopen it and add the profile. Check that the site is signed in.
+11. iPhone: paste the link in the address bar, open the preview and add the profile. Check that the site is signed in. (Do not dismiss
+    the preview first: the link then belongs to that first opening, and is told as used, unless the app you test keeps its claim
+    token. See "All four" above.)
 12. Open the same link again: it should say it was already used.
 
 **A proxied profile** (needs a proxy of your own)

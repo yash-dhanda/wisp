@@ -47,7 +47,7 @@ The share button on a profile's row (Windows and macOS; "Share" in a profile's m
 iPhone) makes a link to a
 copy of that profile: its cookies, so whoever opens it is signed in to the same accounts without a
 password, and if you leave them ticked the page it is on and its proxy with the proxy's login. On
-Windows, Android and iPhone what sites keep in localStorage goes along too; IndexedDB does not, so a site that
+Windows, macOS, Android and iPhone what sites keep in localStorage goes along too; IndexedDB does not, so a site that
 keeps its login there asks again. wisp says all this first and makes no link until you tick that you
 trust the person.
 
@@ -340,8 +340,7 @@ answer, the page fails and the sidebar says why. Only turning the proxy off in t
 settings lets it go direct.
 
 Ad blocking on Windows checks each request against the host list as it is made. Profiles in the
-background ask WebView2 to use less memory. Both were written and type-checked on Linux and have
-not run on Windows yet. RAM numbers on Windows are private bytes of wisp and its WebView2
+background ask WebView2 to use less memory. RAM numbers on Windows are private bytes of wisp and its WebView2
 processes, read the same way Task Manager does; the pool's RAM floor and `--bench` use them.
 
 ## Android
