@@ -39,6 +39,8 @@ mod scripts;
 #[cfg(windows)]
 #[path = "apptest/pages.rs"]
 mod pages;
+#[path = "apptest/parity.rs"]
+mod parity;
 #[path = "apptest/press.rs"]
 mod press;
 #[cfg(target_os = "macos")]
@@ -93,6 +95,7 @@ pub fn run(only: &str) -> Check {
         "library" => lab.bookmarks(),
         "scripts" => lab.scripts(),
         "press" => lab.press(),
+        "parity" => lab.parity(),
         #[cfg(target_os = "macos")]
         "console" => lab.console(),
         #[cfg(windows)]
@@ -104,7 +107,7 @@ pub fn run(only: &str) -> Check {
         "asks" => lab.asks(),
         #[cfg(target_os = "macos")]
         "outside" => lab.outside(),
-        _ => lab.checks().and_then(|()| lab.bookmarks()).and_then(|()| lab.files()).and_then(|()| lab.scripts()).and_then(|()| lab.press()).and_then(|()| lab.accounts(false)).and_then(|()| lab.upgrade()).and_then(|()| lab.screens()),
+        _ => lab.checks().and_then(|()| lab.bookmarks()).and_then(|()| lab.files()).and_then(|()| lab.scripts()).and_then(|()| lab.press()).and_then(|()| lab.parity()).and_then(|()| lab.accounts(false)).and_then(|()| lab.upgrade()).and_then(|()| lab.screens()),
     };
     if result.is_err() {
         eprintln!("site: {:#?}", lab.site.seen());

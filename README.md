@@ -79,6 +79,12 @@ Sign-in popups that report back to the page that opened them may not finish.
 On macOS a page's own questions ("Are you sure?") show in the sidebar, with the site's name; one from a profile that is not on
 screen is answered with no, and a page that keeps asking can be told to stop.
 
+**Searching and pages.** `!yt cats` searches YouTube; `!g`, `!ddg`, `!gh`, `!w`, `!r`, `!maps` and `!amz` work the
+same way. Words are searched with DuckDuckGo, or Google with "Search with Google" in the sidebar. "New profiles start
+on this page" sets what a new profile opens, and "Open this page in" moves the page on screen to another profile. On
+macOS, View > Print (Cmd+P) prints or saves as PDF, and Go > Copy Page Link (Cmd+Shift+C) copies the address without
+its tracking parts.
+
 ## Downloads (macOS)
 
 A file goes to your Downloads folder, through the profile's proxy if it has one. The sidebar says when it is saved, with a button

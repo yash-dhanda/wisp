@@ -532,6 +532,7 @@
   <p id="full" hidden></p>
   <div class="opts">
     <label class="chk" title="Scrolling or dragging down at the top of a page reloads it, like Chrome. Changes apply at once."><input type="checkbox" id="o-pull"> Pull to refresh</label>
+    <label class="chk" title="What you type that is no address is searched with DuckDuckGo, unless this is on. !g, !yt, !gh, !w, !r, !maps, !amz and !ddg search that site."><input type="checkbox" id="o-google"> Search with Google</label>
     <div id="o-upd-box" hidden>
       <label class="chk" title="wisp itself asks browser.yashnas.xyz, directly and not through any profile's proxy, whether a newer version exists. Nothing else is sent."><input type="checkbox" id="o-upd"> Check for updates</label>
       <p class="note" id="o-upd-note">Update checks are wisp's own traffic: they go direct to browser.yashnas.xyz, never through a profile's proxy.</p>
@@ -552,6 +553,8 @@
       <button class="btn" id="o-acct" title="Your account, backing up and logging out">Account…</button>
       <p class="note" id="o-acct-note" role="status"></p>
     </div>
+    <label class="knob" id="o-else-box" hidden title="Open the page on screen in another profile">Open this page in <select id="o-else"></select></label>
+    <button class="btn" id="o-home" title="The page a new profile opens first"></button>
     <button class="btn" id="o-marks" title="Your bookmarks, and where this profile has been">Bookmarks and history…</button>
     <button class="btn" id="o-scripts" title="Userscripts: add, switch on and off, update">Scripts…</button>
     <button class="btn" id="o-press" title="The script button by the page's controls, and the websites where its script always runs">Script button…</button>
@@ -1116,14 +1119,25 @@
   const MAX_ROWS = 300;
   const NO_CAP = 100000; // the RAM bench runs with no limit
 
-  function go(v) {
+  // "!yt cats" searches that site; an unknown bang is an ordinary search.
+  const BANGS = { yt: 'https://www.youtube.com/results?search_query=', gh: 'https://github.com/search?q=',
+    w: 'https://en.wikipedia.org/w/index.php?search=', r: 'https://www.reddit.com/search/?q=',
+    maps: 'https://www.google.com/maps/search/', amz: 'https://www.amazon.com/s?k=',
+    g: 'https://www.google.com/search?q=', ddg: 'https://duckduckgo.com/?q=' };
+
+  // What the address box sends to the page: a URL as typed, a host made into https, or a search.
+  function addressOf(v) {
     v = v.trim();
-    if (!v) return;
-    if (!v.includes('://') && !v.startsWith('about:')) {
-      if (/\s/.test(v) || !(v.includes('.') || v.startsWith('localhost'))) v = 'https://duckduckgo.com/?q=' + encodeURIComponent(v);
-      else v = (v.startsWith('localhost') ? 'http://' : 'https://') + v;
-    }
-    post('go:' + v);
+    const bang = /^!(\S+)\s+(.+)$/.exec(v), base = bang && Object.hasOwn(BANGS, bang[1].toLowerCase()) && BANGS[bang[1].toLowerCase()];
+    if (base) return base + encodeURIComponent(bang[2].trim());
+    if (v.includes('://') || v.startsWith('about:')) return v;
+    if (/\s/.test(v) || !(v.includes('.') || v.startsWith('localhost')))
+      return (S.google ? 'https://www.google.com/search?q=' : 'https://duckduckgo.com/?q=') + encodeURIComponent(v);
+    return (v.startsWith('localhost') ? 'http://' : 'https://') + v;
+  }
+
+  function go(v) {
+    if (v.trim()) post('go:' + addressOf(v));
   }
 
   // Profiles matching the find box by name or by the site they are on: awake first, then asleep.
@@ -1746,6 +1760,13 @@
   const SC = { open: false, view: 'list', list: [], profile: '', pend: null, from: null, waiting: false };
   function hub() {
     $('o-pull').checked = S.pull;
+    $('o-google').checked = S.google;
+    const page = /^https?:/.test(S.address), others = S.all.filter(n => n !== S.active);
+    $('o-home').hidden = !S.home && !page;
+    $('o-home').textContent = S.home && (S.home === S.address || !page) ? 'New profiles start on search again' : 'New profiles start on this page';
+    $('o-else-box').hidden = !S.active || !page || !others.length;
+    if (document.activeElement !== $('o-else'))
+      $('o-else').replaceChildren(el('option', { value: '', textContent: 'choose…' }), ...others.map(n => el('option', { value: n, textContent: n })));
     $('o-upd-box').hidden = S.updates === null;
     $('o-upd').checked = S.updates === true;
     $('upd').hidden = !S.update;
@@ -1777,6 +1798,9 @@
   };
   $('o-dns-form').onsubmit = () => { const u = $('o-dns-url').value.trim(); if (u) { picked = false; $('o-dns-url').blur(); post('dns:' + u); } return false; };
   $('o-pull').onchange = e => post('pull:' + (e.target.checked ? 1 : 0));
+  $('o-google').onchange = e => post('google:' + (e.target.checked ? 1 : 0));
+  $('o-home').onclick = () => post('homeset:' + ($('o-home').textContent.includes('search') ? '' : S.address));
+  $('o-else').onchange = e => { const n = e.target.value; e.target.value = ''; e.target.blur(); if (n) post('elsewhere:' + n); };
   $('o-upd').onchange = e => post('checkupd:' + (e.target.checked ? 1 : 0));
   $('upd-go').onclick = () => post('upd_open');
   $('upd-x').onclick = () => post('upd_dismiss');
@@ -2416,6 +2440,7 @@
           pinned: names(x.pinned), lite: names(x.lite), loading: names(x.loading), sites, ads, proxied,
           prev: typeof x.prev === 'string' ? x.prev : '', star: typeof x.star === 'string' ? x.star : '',
           wispMB: num(x.wispMB), freeMB: num(x.freeMB), floorMB: num(x.floorMB), pressure: x.pressure === true,
+          google: x.google === true, home: typeof x.home === 'string' ? x.home : '',
           pull: x.pull !== false, updates: typeof x.updates === 'boolean' ? x.updates : null, update: typeof x.update === 'string' ? x.update : '',
           press: { have: false, can: false, runs: false, sites: [], ...x.press },
           dns: Array.isArray(x.dns) && x.dns.length === 3 && typeof x.dns[0] === 'string' ? x.dns : null, busy: typeof x.busy === 'string' ? x.busy : '' };

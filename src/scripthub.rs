@@ -109,10 +109,63 @@ pub struct Hub {
     /// What the sidebar shows while a read is going on.
     busy: String,
     pub pull: bool,
+    /// Searches from the address box go to Google, not DuckDuckGo.
+    pub google: bool,
     pub check_updates: Arc<AtomicBool>,
     /// A newer version the check found, and the one the user dismissed.
     pub update: Option<String>,
     dismissed: Option<String>,
+}
+
+/// The page new profiles start on (`.home`, as on Android).
+pub fn start_page(root: &Path) -> Option<String> {
+    fs::read_to_string(root.join(".home")).ok().map(|url| url.trim().to_string()).filter(|url| url.starts_with("http"))
+}
+
+const TRACKING: [&str; 19] = [
+    "fbclid", "gclid", "gbraid", "wbraid", "dclid", "msclkid", "yclid", "twclid", "ttclid", "igshid", "mc_eid", "mc_cid",
+    "_hsenc", "_hsmi", "ref_src", "ref_url", "li_fat_id", "vero_id", "utm",
+];
+
+/// `url` without the query parts that only say where the click came from. Everything else, and the order, stays.
+fn strip_tracking(url: &str) -> String {
+    let (front, hash) = url.split_at(url.find('#').unwrap_or(url.len()));
+    let Some((page, query)) = front.split_once('?') else { return url.to_string() };
+    let kept: Vec<&str> = query
+        .split('&')
+        .filter(|part| {
+            let name = part.split('=').next().unwrap_or_default().to_ascii_lowercase();
+            !part.is_empty() && !name.starts_with("utm_") && (name == "utm" || !TRACKING.contains(&name.as_str()))
+        })
+        .collect();
+    let query = if kept.is_empty() { String::new() } else { format!("?{}", kept.join("&")) };
+    format!("{page}{query}{hash}")
+}
+
+#[cfg(target_os = "macos")]
+fn copy(text: &str) -> Res {
+    let mut pb = std::process::Command::new("/usr/bin/pbcopy").stdin(std::process::Stdio::piped()).spawn()?;
+    std::io::Write::write_all(&mut pb.stdin.take().ok_or("could not copy")?, text.as_bytes())?;
+    pb.wait()?;
+    Ok(())
+}
+
+/// Elsewhere the page's own menu copies its address.
+#[cfg(not(target_os = "macos"))]
+fn copy(_: &str) -> Res {
+    Ok(())
+}
+
+#[cfg(test)]
+mod tracking {
+    #[test]
+    fn only_the_tracking_parts_go() {
+        let cut = super::strip_tracking;
+        assert_eq!(cut("https://a.example/p?UTM_source=x&id=5&fbclid=y&b#utm_x"), "https://a.example/p?id=5&b#utm_x");
+        assert_eq!(cut("https://a.example/?gclid=1"), "https://a.example/");
+        assert_eq!(cut("https://a.example/#x?utm_source=1"), "https://a.example/#x?utm_source=1");
+        assert_eq!(cut("https://a.example/p?utm=1"), "https://a.example/p?utm=1");
+    }
 }
 
 impl Hub {
@@ -125,6 +178,7 @@ impl Hub {
             reading: Arc::new(Mutex::new(false)),
             busy: String::new(),
             pull: flag(".pull"),
+            google: root.join(".google").is_file(),
             check_updates: Arc::new(AtomicBool::new(flag(".check_updates"))),
             update: None,
             dismissed: None,
@@ -214,8 +268,10 @@ impl App {
         #[cfg(not(windows))]
         let dns = "";
         format!(
-            "pull:{},{}update:{},busy:{}{dns}",
+            "pull:{},google:{},home:{},{}update:{},busy:{}{dns}",
             self.hub.pull,
+            self.hub.google,
+            us::js_string(&start_page(&self.root).unwrap_or_default()),
             updates_extra(self.hub.check_updates.load(Ordering::Relaxed)),
             us::js_string(self.hub.update_shown()),
             us::js_string(&self.hub.busy)
@@ -611,6 +667,31 @@ impl App {
                 fs::write(self.root.join(".pull"), if self.hub.pull { "1" } else { "0" })?;
                 self.push_pull(None);
             }
+            "google" => {
+                self.hub.google = arg == "1";
+                let file = self.root.join(".google");
+                if self.hub.google { fs::write(file, "1")? } else if file.exists() { fs::remove_file(file)? }
+            }
+            "homeset" => {
+                let file = self.root.join(".home");
+                if arg.starts_with("http") { fs::write(file, arg)? } else if file.exists() { fs::remove_file(file)? }
+            }
+            // The page on screen, in another profile.
+            "elsewhere" => {
+                let url = self.active.as_ref().and_then(|name| self.live.get(name)).and_then(|p| p.view.url().ok());
+                if let Some(url) = url.filter(|url| url.starts_with("http") && self.active.as_deref() != Some(arg)) {
+                    self.open(arg, None)?;
+                    if self.active.as_deref() == Some(arg) {
+                        self.go(&url)?;
+                    }
+                }
+            }
+            "copylink" => {
+                if let Some(url) = self.active_view().and_then(|view| view.url().ok()) {
+                    copy(&strip_tracking(&url))?;
+                }
+            }
+            "print" => drop(self.active_view().map(|view| view.print()).transpose()?),
             "checkupd" => {
                 let on = arg == "1";
                 self.hub.check_updates.store(on, Ordering::Relaxed);

@@ -830,6 +830,7 @@ impl App {
             "reload" | "back" | "fwd" => self.on_ui(word).map(|()| false),
             "press" => self.on_ui("press").map(|()| true),
             "console" => self.on_ui("console").map(|()| false),
+            "copylink" | "print" => self.on_ui(word).map(|()| false),
             _ => self.page_said(&active, word),
         }
     }
@@ -972,7 +973,8 @@ impl App {
         }
         fs::create_dir_all(&dir)?;
         let last = fs::read_to_string(dir.join("last_url")).unwrap_or_default();
-        let url = url.unwrap_or(if last.starts_with("http") { last.trim() } else { HOME });
+        let start = scripthub::start_page(&self.root).unwrap_or_else(|| (if self.hub.google { "https://www.google.com" } else { HOME }).to_string());
+        let url = url.unwrap_or(if last.starts_with("http") { last.trim() } else { &start });
         // The profile's proxy, set before its page loads: a proxy changed on a live store only reaches
         // connections opened afterwards, so editing one puts the profile to sleep first.
         #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
@@ -2728,7 +2730,7 @@ fn main() -> Res {
             return Ok(());
         }
         #[cfg(any(windows, target_os = "macos"))]
-        ["--apptest"] | ["--apptest", "second-lock" | "proxy-change" | "share-route" | "accounts" | "upgrade" | "library" | "scripts" | "downloads" | "outside" | "asks" | "press" | "console" | "pages" | "screens" | "iphone" | "stress"] => {
+        ["--apptest"] | ["--apptest", "second-lock" | "proxy-change" | "share-route" | "accounts" | "upgrade" | "library" | "scripts" | "downloads" | "outside" | "asks" | "press" | "parity" | "console" | "pages" | "screens" | "iphone" | "stress"] => {
             if let Err(failed) = apptest::run(args.get(1).map_or("", String::as_str)) {
                 println!("FAIL {failed}");
                 std::process::exit(1);
