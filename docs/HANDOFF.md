@@ -172,7 +172,7 @@ One iPhone test (`AccountPagesTests...ThroughItsProxy`) times out when the Mac's
 killed during "Log out anyway", the unsaved profiles stay and would join the next account that logs in; a profile refused
 because the account is full is later called "too big"; a share link is spent even if adding the profile then fails; a page can
 navigate to a share link and replace the one waiting for your yes; on Windows a proxy can be changed while another profile's
-logins are still moving. The free-plan questions are in `docs/deploy-accounts.md`; recovery code and data key never change.
+logins are still moving. The owner's decisions on the free plan are in `docs/deploy-accounts.md`; recovery code and data key never change.
 
 **On the Windows PC (2026-12-31):** Android: 155 unit tests (10 skipped), 31 of 31 device tests on Android 14 and on Android 16,
 and `MeetTest` passed (one account made in the Windows app, taken over by an Android 16 emulator and back, proxied profile
@@ -195,7 +195,8 @@ Open on Android, not from accounts: while a profile has a proxy, a profile whose
 
 Next, in this order:
 
-1. Yash: answer the free-plan questions (`docs/deploy-accounts.md`).
+1. Nothing open on cost: no paid plan, sign-ups unlimited (no daily limit, no invite code), 300 MB an account
+   (`docs/deploy-accounts.md`; decided 2026-12-31, do not ask again).
 2. Done: Android has the two losses fixed and the new protocol (below). Open: A6 to A13 (`docs/android-accounts-findings.md`).
 3. Ask Yash before deploying the Worker, and again before each release (`docs/release-checklist.md`). Before an iPhone release:
    the website's card and answer, above.

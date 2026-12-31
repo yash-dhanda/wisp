@@ -105,13 +105,14 @@ So **800 accounts fit while the average account stays under about 6 MB** (about 
 hold at the moment (up to 6 MB each, for up to 7 days). The rows figure is for the daily use assumed above; people who use
 wisp less make it higher. Watch "stored data" in the dashboard.
 
-### Questions for the owner
+### Decided by the owner (2026-12-31): do not ask again
 
-The owner has decided: **no paid plan**. wisp has to stay inside Free.
+- **No paid plan.** wisp has to stay inside Free.
+- **Sign-ups are unlimited:** no daily limit and no invite code. The limit of 3 a minute per address stays.
+- **An account may hold 300 MB,** as now.
 
-1. **A stranger can fill the 5 GB.** Sign-up is open (3 a minute per address), and 17 accounts of 300 MB are enough; then nobody
-   can save and no share link can be made. Do you want a limit on who may sign up (an invite code, or a highest number of
-   accounts), or a smaller limit per account? Nothing like that was added.
+Accepted with this: a stranger can fill the 5 GB with 17 accounts of 300 MB, and then nobody can save and no share link can
+be made until room is made.
 
 ## Cloudflare settings
 
