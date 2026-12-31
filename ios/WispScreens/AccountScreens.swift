@@ -180,22 +180,16 @@ final class AccountScreens: XCTestCase {
         app.buttons["Try Again"].firstMatch.tap()
         XCTAssertTrue(app.buttons["Make an Account"].firstMatch.waitForExistence(timeout: 20), "logged out")
 
-        // Another device has it, and is still sending.
-        server.change("yash-1") { $0!.sessions = ["other": .init(state: "active", device: "Yash’s old iPhone", at: 0, seen: 0, order: 1)] }
+        // Another device has it: logging in takes over at once.
+        server.change("yash-1") { $0!.sessions = ["other": .init(state: "active", device: "Yash’s old iPhone", at: 0)] }
         app.buttons["Log In"].firstMatch.tap()
         XCTAssertTrue(app.navigationBars["Log In"].waitForExistence(timeout: 5))
+        XCTAssertTrue(text("Press Back Up on your other device first").waitForExistence(timeout: 5), "login: what to do before")
         picture("\(look)-09-login")
         app.fill(app.textFields["user"], "yash-1")
         app.fill(app.secureTextFields["password"], "correct horse\n")
         app.noSaving()
-        XCTAssertTrue(text("Getting the latest from Yash’s old iPhone").waitForExistence(timeout: 10))
-        check(app.buttons["Don’t Wait"], "joining: Don’t Wait")
-        check(app.buttons["Cancel"], "joining: Cancel")
-        picture("\(look)-10-joining")
-        app.swipeDown()
-        reach(app.buttons["Don’t Wait"].firstMatch)
-        app.buttons["Don’t Wait"].firstMatch.tap()
-        XCTAssertTrue(find.waitForExistence(timeout: 15), "the profiles came")
+        XCTAssertTrue(find.waitForExistence(timeout: 20), "the profiles came")
         XCTAssertTrue(app.buttons["card-work"].waitForExistence(timeout: 5), "work is back")
 
         // And another one takes over, while a new profile here is too big.
@@ -205,7 +199,7 @@ final class AccountScreens: XCTestCase {
         XCTAssertTrue(app.buttons["address"].waitForExistence(timeout: 8))
         server.change("yash-1") { a in
             for id in a!.sessions.keys { a!.sessions[id]!.state = "replaced" }
-            a!.sessions["other"] = .init(state: "active", device: "iPad", at: 0, seen: 0, order: 9)
+            a!.sessions["other"] = .init(state: "active", device: "iPad", at: 0)
         }
         XCUIDevice.shared.press(.home)
         app.activate()
