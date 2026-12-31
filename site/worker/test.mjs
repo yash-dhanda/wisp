@@ -1,9 +1,7 @@
 // Checks the share store against a running `wrangler dev`: node site/worker/test.mjs http://127.0.0.1:8799
 import assert from "node:assert/strict";
-const args = process.argv.slice(2);
-const base = args.find((arg) => !arg.startsWith("--")) ?? "http://127.0.0.1:8799";
-const local = args.includes("--local");
-if (local && !["127.0.0.1", "localhost", "[::1]"].includes(new URL(base).hostname)) throw new Error("--local requires a loopback server");
+const base = process.argv[2] ?? "http://127.0.0.1:8799";
+const loopback = ["127.0.0.1", "localhost", "[::1]"].includes(new URL(base).hostname);
 const api = (path, init) => fetch(base + "/api/share" + path, init);
 const sealed = (n) => { const b = crypto.getRandomValues(new Uint8Array(Math.min(n, 65536))); const all = new Uint8Array(n); for (let i = 0; i < n; i += b.length) all.set(b.subarray(0, Math.min(b.length, n - i)), i); all.set(new TextEncoder().encode("WSP1")); return all; };
 const make = async (body, hours = "24") => { const r = await api("", { method: "POST", body, headers: { "x-wisp-hours": hours } }); return [r.status, await r.json()]; };
@@ -12,7 +10,13 @@ const big = sealed(3_500_000); // four rows
 const [s1, a] = await make(big);
 assert.equal(s1, 201); assert.match(a.id, /^[\w-]{22}$/); assert.notEqual(a.id, a.revoke);
 assert.ok(Math.abs(a.expires - Date.now() - 24 * 3600_000) < 60_000);
-for (let i = 0; i < 2; i++) { const r = await api("/" + a.id); assert.equal(r.status, 200, "looking does not use the link up"); assert.equal((await r.json()).size, big.length); }
+let noRateLimit = false;
+for (let i = 0; i < 2; i++) {
+  const r = await api("/" + a.id);
+  noRateLimit = loopback && r.headers.get("x-wisp-share-rate-limit") === "off";
+  assert.equal(r.status, 200, "looking does not use the link up");
+  assert.equal((await r.json()).size, big.length);
+}
 const both = await Promise.all([api(`/${a.id}/take`, { method: "POST" }), api(`/${a.id}/take`, { method: "POST" })]);
 assert.deepEqual(both.map((r) => r.status).sort(), [200, 404], "only one of two takes at once gets it");
 const got = new Uint8Array(await both.find((r) => r.status === 200).arrayBuffer());
@@ -31,7 +35,7 @@ assert.equal((await make(sealed(6 * 1024 * 1024 + 1)))[0], 413);
 assert.equal((await api("/" + "A".repeat(22))).status, 404);
 assert.equal((await api("/../../x")).status, 404);
 assert.equal((await api(`/${a.id}/take`)).status, 404, "GET never takes: link previews must not burn a link");
-if (local) {
+if (noRateLimit) {
   const [, c] = await make(sealed(100));
   const claim = (key, action) => api(`/${c.id}/${action}`, { method: "POST", headers: { "x-wisp-claim": key } });
   const one = "A".repeat(32), two = "B".repeat(32);

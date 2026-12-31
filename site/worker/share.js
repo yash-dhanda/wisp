@@ -161,7 +161,9 @@ export async function share(request, env) {
   const stub = env.SHARES.get(env.SHARES.idFromName(id));
   if (request.method === "GET" && action === undefined) {
     const m = await stub.look();
-    return m ? json(m) : gone();
+    const response = m ? json(m) : gone();
+    if (!env.SHARE_MAKE_LIMIT) response.headers.set("x-wisp-share-rate-limit", "off");
+    return response;
   }
   if (request.method === "POST") {
     if (action === "take") return stub.take();
