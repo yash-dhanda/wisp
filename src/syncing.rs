@@ -470,6 +470,16 @@ fn must_wait(files: &Files, id: &str, text: &str, at: impl Fn(&str) -> bool) -> 
     files.find(id).is_some_and(|name| at(&name)) || Shared::from_json(text).is_some_and(|got| at(&got.name))
 }
 
+/// What a record that was taken in answers the sync with, after its profile was woken again.
+/// It is here whether or not the profile can wake now, so that is for the user to hear, not a sync to
+/// fail on.
+fn taken_in(reopened: Res, say: impl FnOnce(&str)) -> Res {
+    if let Err(why) = reopened {
+        say(&why.to_string());
+    }
+    Ok(())
+}
+
 impl App {
     /// wisp starts: go on where it was, also in the middle of a removal.
     pub fn account_start(&mut self) {
@@ -676,11 +686,12 @@ impl App {
         }
         self.remember_net(&name);
         self.account.touched.remove(&name);
-        Some(match was {
+        let reopened = match was {
             Some((_, true)) => self.open(&name, None),
             Some((true, false)) => self.load(&name, None),
             _ => Ok(()),
-        })
+        };
+        Some(taken_in(reopened, |why| drop(self.ui.evaluate_script(&format!("fail({})", js_string(why))))))
     }
 
     // ---- profiles that were never opened here ----
@@ -1298,6 +1309,13 @@ mod tests {
         assert!(must_wait(&s.files, &id, text, |name| name == "work"));
         assert!(!must_wait(&s.files, &id, text, |name| name == "other"));
         assert!(!must_wait(&s.files, &id, text, |_| false));
+    }
+
+    #[test]
+    fn a_profile_that_cannot_wake_again_now_does_not_fail_what_was_taken_in() {
+        let mut said = String::new();
+        assert!(taken_in(Err(BUSY.into()), |why| said = why.to_string()).is_ok());
+        assert_eq!(said, BUSY, "the user is still told");
     }
 
     #[test]
