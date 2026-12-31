@@ -60,7 +60,7 @@
       <li>counts of wrong passwords, and until when logging in is locked.</li>
     </ul>
     <p>It is filed under your username. wisp never asks for an email address or a phone number, and the code does not write down your internet address.</p>
-    <p>A profile you share by link is stored apart from any account: the locked copy, its size, when it runs out and a hash of the token that cancels it, until it is opened, cancelled or runs out.</p>
+    <p>A profile you share by link is stored apart from any account: the locked copy, its size, when it runs out and a hash of the token that cancels it. Once somebody opens the link, also the token of the device that opened it first, since only that one can add the profile. The locked copy goes when that device has added the profile, when you cancel the link, or when it runs out. The token goes when the link runs out or is cancelled.</p>
   </section>
 
   <section aria-labelledby="h-server">

@@ -4,6 +4,7 @@
     python3 site/build_test.py [folder to keep the two sites in]
 """
 import colorsys
+import json
 import pathlib
 import plistlib
 import re
@@ -17,14 +18,45 @@ import build
 KEEP = pathlib.Path(sys.argv.pop(1)) if len(sys.argv) > 1 else pathlib.Path(tempfile.mkdtemp())
 
 
+SIZES = {"wisp-windows-x64.zip": 1_810_621, "wisp-android.apk": 2_121_402}  # of 0.4.0 and 0.3.1
+
+
 def stand_in(tag, asset, name):
-    (build.DOWN / name).write_bytes(b"stand-in")
+    (build.DOWN / name).write_bytes(bytes(SIZES[name]))
 
 
 OLD = {"v": "0.4.0", "android-": "0.3.1"}  # the released apps without accounts
 NEW = {"v": "0.5.0", "android-": "0.4.0"}
 MAC = dict(build.MAC)
 versions = dict(NEW)
+failed = []
+
+
+def check(what, yes):
+    if not yes:
+        failed.append(what)
+
+
+# A release nobody can see yet, or one for trying out, is neither offered nor written about. As gh answers.
+ROWS = [{"tagName": "v0.6.0", "publishedAt": "2027-01-03T00:00:00Z", "name": "", "isPrerelease": True},
+        {"tagName": "v0.5.1", "publishedAt": "2027-01-02T00:00:00Z", "name": "", "isDraft": True},
+        {"tagName": "v0.5.0", "publishedAt": "2027-01-01T00:00:00Z", "name": ""}]
+
+
+def stand_in_gh(*cmd):
+    if "view" in cmd:
+        return f"Notes of {cmd[cmd.index('view') + 1]}"
+    hidden = [flag for word, flag in (("--exclude-drafts", "isDraft"), ("--exclude-pre-releases", "isPrerelease")) if word in cmd]
+    return json.dumps([row for row in ROWS if not any(row.get(flag) for flag in hidden)])
+
+
+real_run, build.run = build.run, stand_in_gh
+check("newest release: a draft or a prerelease is not offered", build.latest_release("v") == ("v0.5.0", "2027-01-01"))
+notes = build.changelog()
+check("release notes: the released version is there", "Notes of v0.5.0" in notes)
+check("release notes: nothing of a draft or a prerelease", "v0.5.1" not in notes and "v0.6.0" not in notes)
+build.run = real_run
+
 build.latest_release = lambda prefix: (prefix + versions[prefix], "2026-12-31")
 build.fetch_asset = stand_in
 build.changelog = lambda: ""
@@ -48,12 +80,6 @@ def site(ipa, name=None):
     return text_of(page), page
 
 
-def check(what, yes):
-    if not yes:
-        failed.append(what)
-
-
-failed = []
 for ipa in (True, False):
     text, page = site(ipa)
     when = "with a build" if ipa else "without a build"
@@ -61,6 +87,7 @@ for ipa in (True, False):
     check(f"{when}: says there is no iPhone app", "there is no iPhone app" not in text)
     check(f"{when}: says work has stopped", "stopped" not in text.lower().split("what about")[-1])
     check(f"{when}: certificate exception for Mac", "certificate" in text and "macOS itself" in text)
+    check(f"{when}: the size it claims is that of the downloads", "About 2 MB on Windows and Android" in text)
     if ipa:
         check("card: links the file", 'href="/downloads/wisp-ios.ipa"' in page)
         check("card: proxy exception on the iPhone", "iOS itself" in text)
@@ -79,40 +106,49 @@ check("account page: says what is stored", "What the server stores" in account)
 for words in ("scrambled form", "name of the device that is logged in", "its size, how many times it was saved", "does not write down your internet address"):
     check(f"account page: stored: {words}", words in account)
 
+# A link belongs to whoever opened it first (worker/share.js): their token is kept, and the copy stays until they have it.
+check("account page: a link that was opened is not gone yet", "until it is opened," not in account)
+check("account page: names the receiver's token", "the token of the device that opened it first" in account)
+
 # The page claims accounts only for the apps whose released version has them.
 CLAIMS = ("One username and password, no email", "Log in and they are there", "Why do I need an account")
-for name, windows, android, mac in (("no-accounts", False, False, False), ("all-accounts", True, True, True),
-                                    ("windows-accounts", True, False, False), ("android-accounts", False, True, False)):
-    versions = {"v": (NEW if windows else OLD)["v"], "android-": (NEW if android else OLD)["android-"]}
+APPS = ("Windows", "Android", "Mac", "iPhone")
+for name, mine in (("no-accounts", ""), ("all-accounts", "wam"), ("all-accounts-iphone", "wami"), ("windows-accounts", "w"), ("android-accounts", "a"),
+                   ("mac-accounts", "m"), ("mac-iphone-accounts", "mi"), ("windows-android-accounts", "wa"), ("iphone-accounts", "i")):
+    windows, mac, iphone = "w" in mine, "m" in mine, "i" in mine
+    versions = {"v": (NEW if windows else OLD)["v"], "android-": (NEW if "a" in mine else OLD)["android-"]}
     build.MAC = MAC | ({"version": "0.4.0"} if mac else {})
-    text, page = site(False, name)
+    text, page = site(iphone, name)
     note = text_of((build.OUT / "account" / "index.html").read_text())
-    chips = dict(re.findall(r'<li data-on="([wa]+)"><b>([^<]+)</b>', page)[i][::-1] for i in range(len(re.findall(r'<li data-on="', page))))
-    mine = ("w" if windows else "") + ("a" if android else "")
-    check(f"{name}: account functions are marked for the apps that have them", chips.get("Your profiles on another device") == (mine or None))
+    chips = {fn: apps for apps, fn in re.findall(r'<li data-on="([wa]+)"><b>([^<]+)</b>', page)}
+    listed = "".join(c for c in "wa" if c in mine)  # the function list is about these two
+    check(f"{name}: account functions are marked for the apps that have them", chips.get("Your profiles on another device") == (listed or None))
     check(f"{name}: 'no account' is marked for the apps without one", chips.get("No account") == ("".join(c for c in "wa" if c not in mine) or None))
     for row in ("History for each profile", "Bookmarks for all profiles"):
         check(f"{name}: '{row}' is Windows' only once its release has it", chips.get(row) == ("wa" if windows else "a"))
     check(f"{name}: certificate exception stays", "macOS itself" in text and "On Mac and iPhone, a proxy does not cover everything" in text)
     check(f"{name}: Mac answer", ("It has no accounts" in text) != mac)
     check(f"{name}: Mac version in the answer", f"Version {build.MAC['version']} for Apple Silicon" in text)
+    have = [app for app in APPS if app[0].lower() in mine]
+    lack = [app for app in APPS if app not in have and (app != "iPhone" or iphone)]
     if not mine:
         for words in CLAIMS:
             check(f"{name}: claims '{words}'", words not in text)
         check(f"{name}: says there is no account", "No account, nothing to set up" in text and "No sync and no backup" in text)
         check(f"{name}: account page says not out", "Accounts are not out yet" in note)
+        continue
+    check(f"{name}: account page no longer says not out", "Accounts are not out yet" not in note)
+    check(f"{name}: an account is not a backup", "An account is not a backup" in text)
+    check(f"{name}: does not say that no app has one", "No account, nothing" not in text and "No sync and no backup" not in text)
+    if not lack:
+        check(f"{name}: claims it for all", all(words in text for words in CLAIMS))
+        check(f"{name}: nothing says an app has none", not re.search("ha(s|ve) (no account|none) yet", text + note))
     else:
-        check(f"{name}: account page no longer says not out", "Accounts are not out yet" not in note)
-        check(f"{name}: an account is not a backup", "An account is not a backup" in text)
-    if mine == "wa":
-        for words in CLAIMS:
-            check(f"{name}: says '{words}'", words in text)
-        check(f"{name}: nothing says an app has none", "has no account yet" not in text + note and "No account, nothing" not in text)
-    if len(mine) == 1:
-        have, lack = ("Windows", "Android") if windows else ("Android", "Windows")
-        check(f"{name}: names the app without an account", f"The {lack} app has no account yet" in text)
-        check(f"{name}: account page names both", f"The {have} app has accounts" in note and f"The {lack} app has none yet" in note)
-        check(f"{name}: does not claim it for both", "One username and password, no email" not in text)
+        check(f"{name}: does not claim it for all", CLAIMS[0] not in text and CLAIMS[2] not in text)
+        said = re.search(r"The ([\w, ]+?) apps? (?:has|have) no account yet", text)
+        check(f"{name}: names the apps without an account", said and re.split(", | and ", said[1]) == lack)
+        said = re.search(r"The ([\w, ]+?) apps? (?:has|have) accounts\. The ([\w, ]+?) apps? (?:has|have) none yet", note)
+        check(f"{name}: account page names both kinds", said and [re.split(", | and ", part) for part in said.groups()] == [have, lack])
 build.MAC = MAC
 
 for css in [build.SITE / "static" / "site.css", build.SITE / "page.html", build.SITE / "account.html"]:

@@ -40,9 +40,13 @@ def gh():
     sys.exit("build.py: the GitHub CLI (gh) is needed to fetch the Android and Windows builds")
 
 
+# Only what is released to everyone: a draft is seen by nobody else yet.
+PUBLIC = ("--exclude-drafts", "--exclude-pre-releases")
+
+
 def latest_release(prefix):
     """(tag, published date) of the newest release whose tag starts with `prefix`."""
-    out = run(gh(), "release", "list", "--repo", REPO, "--limit", "50", "--json", "tagName,publishedAt")
+    out = run(gh(), "release", "list", *PUBLIC, "--repo", REPO, "--limit", "50", "--json", "tagName,publishedAt")
     rows = [r for r in json.loads(out) if r["tagName"].startswith(prefix)]
     if not rows:
         return None
@@ -142,7 +146,13 @@ def about_iphone(entry):
 
 # The last release of each app that has no account. A newer one has accounts, and only then does the site say so.
 NO_ACCOUNTS_UP_TO = {"windows": "0.4.0", "android": "0.3.1", "macos": "0.3.2"}
-APPS = {"w": "Windows", "a": "Android"}
+NAMES = {"windows": "Windows", "android": "Android", "macos": "Mac", "ios": "iPhone"}
+APPS = {"w": "Windows", "a": "Android"}  # those of the function list
+
+
+def listed(names):
+    """("Mac", "iPhone") as "The Mac and iPhone apps"."""
+    return f"The {' and '.join(filter(None, (', '.join(names[:-1]), names[-1])))} app{'s' if len(names) > 1 else ''}"
 
 
 def newer(version, than):
@@ -150,29 +160,33 @@ def newer(version, than):
 
 
 def about_accounts(releases):
-    """The words that depend on which of the released apps have accounts. Returns (those of "wa" that do, the words)."""
-    have = "".join(c for c, app in APPS.items() if newer(releases[app.lower()]["version"], NO_ACCOUNTS_UP_TO[app.lower()]))
-    mac = releases["macos"]["version"]
+    """The words that depend on which of the released apps have accounts. Returns (the letters of the function list for
+    those of Windows and Android that do, the words)."""
+    with_one = [pid for pid in NAMES if pid in releases and (pid not in NO_ACCOUNTS_UP_TO or newer(releases[pid]["version"], NO_ACCOUNTS_UP_TO[pid]))]
+    have = [NAMES[pid] for pid in with_one]
+    lack = [NAMES[pid] for pid in NAMES if pid in releases and pid not in with_one]
     words = {
         "CLOSING": "No account, nothing to set up.",
         "LOSS": "<b>No sync and no backup.</b> Lose the device and its profiles are gone.",
         "WHY_ACCOUNT": "",
         "UPDATE_ACCOUNT": "",
-        "MAC_VERSION": mac,
-        "MAC_ACCOUNT": "" if newer(mac, NO_ACCOUNTS_UP_TO["macos"]) else " It has no accounts.",
+        "MAC_VERSION": releases["macos"]["version"],
+        "MAC_ACCOUNT": "" if "macos" in with_one else " It has no accounts.",
         "ACCOUNT_NOTE": "<b>Accounts are not out yet.</b> The wisp you can download today works without an account and has no sync. This page is about the next version, which asks you to make an account or log in before it opens a profile.",
     }
+    marks = "".join(mark for mark, pid in (("w", "windows"), ("a", "android")) if pid in with_one)
     if not have:
-        return have, words
-    one = len(have) == 1
-    if one:
-        app, other = APPS[have], APPS["wa".replace(have, "")]
-    words["CLOSING"] = f"The {app} app takes a username and a password, no email. The {other} app has no account yet." if one else "One username and password, no email."
-    words["LOSS"] = "<b>An account is not a backup.</b> It holds only the newest copy of each profile, for one device at a time, as of the last backup. Lose the password and the recovery code and nobody can open it." + (f" The {other} app has no account yet: lose that device and its profiles are gone." if one else "")
-    words["WHY_ACCOUNT"] = f"""        <details><summary>Why {f"does the {app} app ask for" if one else "do I need"} an account?</summary><p>It holds your profiles, sealed before they leave your device, so they can move to another {"device" if one else "device, between your computer and your phone"}, one device at a time. It is a username and a password, with no email. Do not share it: whoever has both gets every profile with its logins. <a href="/account/">What the server can see, and what the recovery code is for</a>.</p></details>"""
+        return marks, words
+    several = len(have) > 1
+    none_yet = f"{listed(lack)} {'have' if len(lack) > 1 else 'has'} no account yet" if lack else ""
+    words["CLOSING"] = f"{listed(have)} take{'' if several else 's'} a username and a password, no email. {none_yet}." if lack else "One username and password, no email."
+    words["LOSS"] = "<b>An account is not a backup.</b> It holds only the newest copy of each profile, for one device at a time, as of the last backup. Lose the password and the recovery code and nobody can open it." + (f" {none_yet}: lose a device with {'one of those' if len(lack) > 1 else 'it'} and its profiles are gone." if lack else "")
+    asks = f"{'do' if several else 'does'} {listed(have).replace('The', 'the')} ask for" if lack else "do I need"
+    words["WHY_ACCOUNT"] = f"""        <details><summary>Why {asks} an account?</summary><p>It holds your profiles, sealed before they leave your device, so they can move to another {"device" if lack else "device, between your computer and your phone"}, one device at a time. It is a username and a password, with no email. Do not share it: whoever has both gets every profile with its logins. <a href="/account/">What the server can see, and what the recovery code is for</a>.</p></details>"""
     words["UPDATE_ACCOUNT"] = " The first version with accounts asks you to make one, and your profiles go into it."
-    words["ACCOUNT_NOTE"] = f"<b>The {app} app has accounts. The {other} app has none yet:</b> the one you can download today works without an account and has no sync." if one else f"<b>Windows from version {releases['windows']['version']} and Android from version {releases['android']['version']} have accounts.</b> An older version works without one until you update."
-    return have, words
+    words["ACCOUNT_NOTE"] = (f"<b>{listed(have)} {'have' if several else 'has'} accounts. {listed(lack)} {'have' if len(lack) > 1 else 'has'} none yet:</b> what you can download for {'those' if len(lack) > 1 else 'it'} today works without an account and has no sync."
+                             if lack else "<b>The newest version of every wisp app has accounts.</b> An older version works without one until you update.")
+    return marks, words
 
 
 def nice(date):
@@ -261,7 +275,7 @@ def release_name(tag):
 def changelog():
     """Every release's notes, the newest four in view."""
     entries = [(MAC["date"], f"Mac {MAC['version']}", MAC["notes"])]
-    rows = json.loads(run(gh(), "release", "list", "--repo", REPO, "--limit", "40", "--json", "tagName,publishedAt,name"))
+    rows = json.loads(run(gh(), "release", "list", *PUBLIC, "--repo", REPO, "--limit", "40", "--json", "tagName,publishedAt,name"))
     with concurrent.futures.ThreadPoolExecutor(8) as pool:
         bodies = list(pool.map(lambda r: run(gh(), "release", "view", r["tagName"], "--repo", REPO, "--json", "body", "--jq", ".body"), rows))
     for r, body in zip(rows, bodies):
@@ -311,6 +325,7 @@ def main():
     fill = about_iphone(releases.get("ios")) | account_words | {
         "CARDS": "\n".join(cards),
         "OLDER": f'      <p class="older">Still on a Mac? <a href="/downloads/{mac["file"]}" download>Version {mac["version"]} for Apple Silicon</a> has the proxy fix above.</p>',
+        "SMALL": f"About {max(round(app['bytes'] / 1_000_000) for app in (win, droid))} MB on Windows and Android.",
         "WINDOWS_META": f'Version {win["version"]}, {win["size"]}',
         "ANDROID_META": f'Version {droid["version"]}, {droid["size"]}',
         "FUNCTIONS": windows_note(win["version"]) + functions(accounts),
