@@ -212,6 +212,56 @@ pub fn new_store_id(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// (macOS) Where the id of the store a profile is moving to is kept until the move is written.
+#[cfg(target_os = "macos")]
+pub const NEXT_STORE: &str = "store_next";
+
+/// (macOS) A new id for a store the profile in `dir` is about to move to. The profile stays in the one
+/// it has until `take_store`, so a move that fails or never ends loses nothing. The new id is kept in
+/// the folder meanwhile, so that what was written there can be removed.
+#[cfg(target_os = "macos")]
+pub fn next_store(dir: &Path) -> io::Result<[u8; 16]> {
+    let id: [u8; 16] = crate::account::random();
+    write_atomic(&dir.join(NEXT_STORE), &id, false)?;
+    crate::stores::made(&id);
+    Ok(id)
+}
+
+/// (macOS) The logins are written to the store `id`: from now on the profile is in it, with `proxy`,
+/// whose password is given in full. Nothing changes when this fails.
+#[cfg(target_os = "macos")]
+pub fn take_store(dir: &Path, id: [u8; 16], proxy: &Proxy) -> io::Result<()> {
+    let hex = |id: &[u8]| id.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let (service, file) = (secret::service(dir), dir.join("store_id"));
+    let old = fs::read(&file)?;
+    // The password is under both ids until the end: wisp may be killed in between.
+    if let Some(pass) = secret::read(service, &hex(&old))? {
+        secret::write(service, &hex(&id), secret::LABEL, &pass)?;
+    }
+    // The id first, so that the store the profile had never has the new proxy.
+    let taken = write_atomic(&file, &id, false).and_then(|()| save(dir, proxy));
+    if let Err(e) = taken {
+        write_atomic(&file, &old, false)?;
+        secret::remove(service, &hex(&id));
+        return Err(e);
+    }
+    secret::remove(service, &hex(&old));
+    let _ = fs::remove_file(dir.join(NEXT_STORE));
+    Ok(())
+}
+
+/// (macOS) `proxy` with the stored password where it says `KEEP`. A Keychain that does not give it is
+/// an error, not an empty password.
+#[cfg(target_os = "macos")]
+pub fn with_stored_pass(dir: &Path, mut proxy: Proxy) -> io::Result<Proxy> {
+    if proxy.pass == KEEP {
+        let id: String = fs::read(dir.join("store_id"))?.iter().map(|b| format!("{b:02x}")).collect();
+        let stored = secret::read(secret::service(dir), &id)?.unwrap_or_default();
+        proxy.pass = String::from_utf8(stored).map_err(io::Error::other)?;
+    }
+    Ok(proxy)
+}
+
 /// Write `data` to `path` so a reader sees the old file or the new one, never half of it: write a
 /// sibling `.tmp`, then rename it over. `private` makes it readable by the owner only (unix).
 pub fn write_atomic(path: &Path, data: &[u8], private: bool) -> io::Result<()> {
@@ -1171,6 +1221,52 @@ mod tests {
             let old: String = old.iter().map(|b| format!("{b:02x}")).collect();
             assert!(secret::read(secret::service(&dir.0), &old).unwrap().is_none(), "nothing is left under the old id");
         }
+        forget(&dir.0);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_profile_stays_in_its_old_store_while_the_new_one_is_written() {
+        let dir = Scratch::new();
+        let old = crate::store_id(&dir.0).unwrap();
+        let next = next_store(&dir.0).unwrap();
+        assert_ne!(next, old);
+        // wisp ends here: the next start must find the logins where they were.
+        assert_eq!(fs::read(dir.0.join("store_id")).unwrap(), old);
+        assert_eq!(fs::read(dir.0.join(NEXT_STORE)).unwrap(), next, "kept, so that it can be removed");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_move_takes_the_new_store_with_the_new_proxy() {
+        let dir = Scratch::new();
+        save(&dir.0, &proxy(Kind::Http, 1, "u", "pw")).unwrap();
+        let old = crate::store_id(&dir.0).unwrap();
+        let next = next_store(&dir.0).unwrap();
+        take_store(&dir.0, next, &proxy(Kind::Http, 2, "u", "new")).unwrap();
+        assert_eq!(crate::store_id(&dir.0).unwrap(), next);
+        assert_eq!(load_checked(&dir.0).unwrap(), proxy(Kind::Http, 2, "u", "new"));
+        assert!(!dir.0.join(NEXT_STORE).exists());
+        let old: String = old.iter().map(|b| format!("{b:02x}")).collect();
+        assert!(secret::read(secret::service(&dir.0), &old).unwrap().is_none(), "nothing is left under the old id");
+        forget(&dir.0);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_proxy_that_cannot_be_saved_leaves_the_profile_in_its_old_store() {
+        let dir = Scratch::new();
+        save(&dir.0, &proxy(Kind::Http, 1, "u", "pw")).unwrap();
+        let old = crate::store_id(&dir.0).unwrap();
+        let next = next_store(&dir.0).unwrap();
+        fs::create_dir(dir.0.join("network.tmp")).unwrap(); // the settings file cannot be written
+        assert!(take_store(&dir.0, next, &proxy(Kind::Http, 2, "u", "new")).is_err());
+        assert_eq!(fs::read(dir.0.join("store_id")).unwrap(), old);
+        let kept = load_checked(&dir.0).unwrap();
+        assert_eq!((kept.port, kept.pass.as_str()), (1, "pw"), "the old way out, whole");
+        let next: String = next.iter().map(|b| format!("{b:02x}")).collect();
+        assert!(secret::read(secret::service(&dir.0), &next).unwrap().is_none());
+        fs::remove_dir(dir.0.join("network.tmp")).unwrap();
         forget(&dir.0);
     }
 
