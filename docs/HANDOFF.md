@@ -198,7 +198,7 @@ Next, in this order:
 1. Nothing open on cost: no paid plan, sign-ups unlimited (no daily limit, no invite code), no storage limit per
    account
    (`docs/deploy-accounts.md`; decided 2026-12-31, do not ask again).
-2. Done: Android has the two losses fixed and the new protocol (below). Open: A6 to A13 (`docs/android-accounts-findings.md`).
+2. Done: Android has the two losses fixed and the new protocol (below). A6 to A13 are fixed too.
 3. Ask Yash before deploying the Worker, and again before each release (`docs/release-checklist.md`). Before an iPhone release:
    the website's card and answer, above.
 4. After the Worker is deployed, put the accounts build on Yash's iPhone.
@@ -216,7 +216,9 @@ Records are packed, a session is only `active` or `replaced`, nothing is backed 
 A1 to A5 (`docs/android-accounts-findings.md`) are fixed, each with a test (`AccountTest`, `ShareTest`, `ProfilesTest`,
 `AccountRecordTest`). A replaced phone compares by content and keeps what changed; logging in again with the same account
 saves it, or keeps it beside the account's newer copy (`work-2`). Not tried: a real phone.
-Run on the PC: 161 unit tests (10 skipped), 38 of 38 device tests on Android 14 and on Android 16, and `MeetTest` with the
+A6 to A13 are fixed, each with a device test that failed first. An existing profile whose newer copy adds a proxy on a WebView
+without proxy support is still locked (it must not go direct); only new ones are left in the account.
+Run on the PC: 162 unit tests (10 skipped), the device tests (50 then: 48, then the 28 account tests all passed after two fixes); before A6, on Android 14 and on Android 16, and `MeetTest` with the
 Windows app (`--apptest iphone`), one account both ways, proxied profile included. That part now puts its profiles to sleep
 before backing up: on Windows a cookie with no end date lasts only as long as wisp runs (asleep profiles keep theirs).
 
