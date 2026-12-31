@@ -192,13 +192,15 @@ def windows_note(released):
 
 def functions(accounts):
     """The list in functions.txt as HTML. `accounts` are those of "wa" whose released app has accounts: a line that
-    starts with @ holds only for those, one that starts with ! only for the others."""
+    starts with @ holds only for those, one that starts with ! only for the others. A capital W or A: that app has the
+    function once it is one of those."""
     out, group = [], None
     for line in (SITE / "functions.txt").read_text().splitlines():
         if line.startswith("# ") and " | " not in line and not line.endswith("."):
             group = line[2:]
         elif line.count(" | ") == 2 and not line.startswith("#"):
             name, on, text = line.split(" | ")
+            on = "".join(c.lower() for c in on if c.islower() or c.lower() in accounts)
             if name[0] in "@!":
                 on = "".join(c for c in on if (c in accounts) == (name[0] == "@"))
                 name = name[1:]

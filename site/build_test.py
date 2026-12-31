@@ -91,6 +91,8 @@ for name, windows, android, mac in (("no-accounts", False, False, False), ("all-
     mine = ("w" if windows else "") + ("a" if android else "")
     check(f"{name}: account functions are marked for the apps that have them", chips.get("Your profiles on another device") == (mine or None))
     check(f"{name}: 'no account' is marked for the apps without one", chips.get("No account") == ("".join(c for c in "wa" if c not in mine) or None))
+    for row in ("History for each profile", "Bookmarks for all profiles"):
+        check(f"{name}: '{row}' is Windows' only once its release has it", chips.get(row) == ("wa" if windows else "a"))
     check(f"{name}: certificate exception stays", "macOS itself" in text and "On Mac and iPhone, a proxy does not cover everything" in text)
     check(f"{name}: Mac answer", ("It has no accounts" in text) != mac)
     check(f"{name}: Mac version in the answer", f"Version {build.MAC['version']} for Apple Silicon" in text)

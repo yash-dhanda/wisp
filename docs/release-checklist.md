@@ -2,22 +2,59 @@
 
 Nothing is deployed or published without your yes. Each numbered step below is a separate yes.
 
-## Before the release builds
-
-- Android speaks the current account protocol. Run the Windows PC device checks in [android-to-check.md](android-to-check.md).
-- The website shows the iPhone download instructions when the IPA is present, and shows its status when the file is absent.
-- The Mac download currently serves 0.3.2 from `site/mac`. Replace that artifact and update `MAC` in `site/build.py` when the Mac release is approved. Check signing and distribution on a second Mac.
-- Increment each platform’s version at release. Draft notes are in [drafts](drafts).
-- Run the desktop tests, including the Windows WebView2 checks. On macOS, run `--selftest` from the built app bundle. Run the full iPhone unit and five-device screen suites.
-
 ## What you approve, in order
 
-1. **Deploy the server and website.** Follow [deploy-accounts.md](deploy-accounts.md) and check the asset list in the dry run first. The owner’s Free plan and sign-up decisions are recorded there. The deploy replaces the website. Run the build from a checkout with the intended download files.
-2. **Hand test** on a real iPhone and Mac, using a separate account after the deployment is approved. Follow the steps below and verify the Windows and Android builds too.
-3. **Release the apps**, one approval each for Windows, Mac, iPhone and Android. Set the version, build and sign the artifact, and publish the release notes with it.
-4. **Deploy the website again** after approval so it offers the new files.
+1. **Deploy the server and website** from `next` ([deploy-accounts.md](deploy-accounts.md); read the asset list in the dry run
+   first). The server is already deployed; this deploy brings what was fixed since: a share link belongs to whoever
+   reserves it first, and a password change sent again succeeds. The website is safe to build from `next` now: it claims
+   accounts only for apps whose released version has them. **Check that `dist/wisp-ios.ipa` does not exist** in the folder
+   you build in, unless you mean to publish the iPhone app.
+2. **Hand test** (below), with a test account.
+3. **Release the apps**, one approval each.
+4. **Build and deploy the website again** after each release. Only then does the page offer the new file, do installed apps
+   hear of it (they read `releases.json`), and does the wording change to say that app has accounts.
 
-Apps that require an account depend on the Worker from step 1.
+## What each app still needs
+
+### All four
+- The hand test below on the build you release.
+- Release notes: [drafts](drafts). Remove the lines above `---`, and use the rest as the GitHub release text (the website
+  shows it under "What changed", leaving out numbered lines and lines that mention GitHub).
+- Share links: a retry after a lost answer from the server needs the app to keep its claim token. The desktop app and the
+  iPhone app make a new one each time, so such a retry is told the link was used. Fix before releasing them (Android uses the
+  older one-step request).
+
+### Windows
+- Raise `version` in `Cargo.toml` from 0.4.0, which is released, to 0.5.0, and remake `assets/wisp.res` for it
+  (`scripts/build-windows.sh`), or installed apps see no update and the build script stops.
+- On the Windows PC: unit tests, `--apptest` (all parts), and by hand: a proxied page that opens a `mailto:` link must open
+  nothing; quit while a proxy change is still moving logins, start again, still signed in.
+- Build with `scripts/build-windows.ps1`. Release with tag `v0.5.0`, asset `wisp-windows-x64.zip`. The file is unsigned.
+
+### Android
+- **The signing key.** It has not been found since the Linux laptop was moved to Windows (HANDOFF, Open points). Without
+  it the update does not install over the released app, and people would have to uninstall, which deletes their profiles.
+  Do not release before this is settled.
+- Raise `versionName` from 0.3.1 (released) to 0.4.0 and `versionCode` from 17 to 18 in `android/app/build.gradle.kts`.
+- On the Windows PC: unit and device tests, and what [android-to-check.md](android-to-check.md) leaves open. Try a real phone.
+- Release with a tag `android-0.4.0`, asset `wisp-android.apk`.
+
+### Mac
+- A version above 0.3.2 (the number comes from `Cargo.toml`, shared with Windows).
+- `scripts/bundle-macos.sh`, then `--selftest` from the built app, and `--apptest`. Try it by hand as the normal app: the
+  accounts build never has been.
+- Signing: it is signed for this Mac only and not notarized, so another Mac blocks it at first start. Notarizing needs a
+  Developer ID certificate from the paid team; decide whether to do that or to keep the warning.
+- Put the zip at `site/mac/wisp-macos-arm64.zip` and change `MAC` in `site/build.py` (version, date and `notes`, its entry
+  under "What changed"), and the "Mac users with a proxy" note in `site/page.html`, which names 0.3.2.
+
+### iPhone
+- A run on a real iPhone with accounts, which has not happened, and `ios/screens.sh` passing on all five simulators (the last
+  broad run was stopped).
+- `ios/build-ipa.sh` writes `dist/wisp-ios.ipa`, unsigned, for sideloading; its version is `MARKETING_VERSION` in
+  `ios/project.yml`. Building the website with that file there publishes it: there is no separate switch.
+- With a sideloaded app each user signs it with their own Apple ID. The App Store would need another build (wisp uses
+  private WebKit switches, which the store does not allow).
 
 ## Hand test: a real iPhone and a real Mac
 

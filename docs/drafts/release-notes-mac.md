@@ -1,6 +1,6 @@
 # Release notes: Mac, accounts release
 
-Draft, not published. Publish only after the account server is deployed. No version number chosen yet. Before publishing: the released app is not notarized (`docs/release-checklist.md`), and the accounts build has been run with `--apptest` but not tried by hand as the normal app. The website's 0.3.1 warning and `MAC` in `site/build.py` need updating too.
+Draft, not published. What is still needed to release is in `docs/release-checklist.md`. No version number chosen yet. Before publishing: the released app is not notarized (`docs/release-checklist.md`), and the accounts build has been run with `--apptest` but not tried by hand as the normal app. The website's 0.3.1 warning and `MAC` in `site/build.py` need updating too.
 
 ---
 
@@ -19,11 +19,11 @@ Draft, not published. Publish only after the account server is deployed. No vers
 - **Accounts:** log in on a Windows PC, an Android phone or an iPhone that has the accounts version of wisp, and your profiles are there.
 - **Share a whole profile** by a link, with its cookies and, if you want, its page and its proxy. Whoever opens it is signed in to the same accounts as you, so wisp warns you first and makes no link until you confirm. The link is encrypted on your Mac, opens once, runs out after 1 hour, 1 day or 7 days, and can be cancelled until then.
 - **Share several profiles at once:** one link each, after one warning that names them. Links are made one after another, and "Stop" keeps the ones already made. Paste several links together and wisp offers them one at a time.
+- **Bookmarks and history:** one list of bookmarks for all profiles, and each profile's last 200 pages. History stays on this computer.
 - **Import cookies** from a cookie extension, a cookies.txt file, or plain name=value pairs.
 - **Userscripts**, with installs from Greasy Fork. wisp shows what a script can use before you agree.
 
 **Better**
-- Adding a shared profile uses up its link after the local import. Closing the preview leaves the link available.
 - Adding or changing a proxy takes effect at once; you no longer have to quit wisp. The profile's cookies and local storage go along. Other data a site saved, such as IndexedDB, does not.
 - In a profile with a proxy there is no AirPlay, the right-click menu cannot search, look up, translate or share, and a link never opens another app, since each of those could connect outside the proxy.
 - Pages with plain `http://` addresses load in the app.

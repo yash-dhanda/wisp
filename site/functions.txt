@@ -1,6 +1,7 @@
 # Every function on the site's list. "# Group", then: name | w and/or a (Windows, Android) | what it does.
 # Keep it true: a line belongs here only once the released app on that system does it.
 # A line that starts with @ is shown only for the apps whose released version has accounts, one with ! only for the others.
+# A capital letter (W, A): that app gets the function with its first release that has accounts.
 
 # Profiles
 A separate login per profile | wa | Cookies, sign-ins, site data and cache stay inside one profile. Open the same site as ten different people and none of them meet.
@@ -64,8 +65,8 @@ Pull down to refresh | wa | At the top of a page, pull or scroll down to reload.
 Find in page | wa | Jumps between matches.
 Zoom | wa | Remembered for each profile.
 Swipe between profiles | a | Along the bottom bar. Hold the counter to go back to the last one.
-History for each profile | a | The last 200 pages, with search. Remove one page or all of them.
-Bookmarks for all profiles | a | One list that every profile can open, with search.
+History for each profile | Wa | The last 200 pages. Remove one page or all of them.
+Bookmarks for all profiles | Wa | One list that every profile can open.
 Print or save as PDF | a | With the phone's own print screen.
 Default browser | a | Make wisp the app that opens links. It asks which profile to use.
 Sites with a name and password box | a | wisp asks you, and only for the site you are on.

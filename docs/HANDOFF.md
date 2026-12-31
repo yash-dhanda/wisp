@@ -228,7 +228,8 @@ reproduced, so that cause is likely, not proven. Not done: trying the app by han
 
 **Account server deployed (2026-12-31 evening):** the Worker is from `next`; the **website files are still `master`'s**, because
 `next`'s home page says the downloadable Windows and Android apps have accounts, and they do not yet. A plain `wrangler deploy`
-from `next` would publish that wording: build `site/public` from `master` until the accounts apps are released. Checked live:
+from `next` would publish that wording: build `site/public` from `master` until the accounts apps are released. (Fixed
+later on 2026-12-31: the builder now words the page by the released versions, so `next` can be built.) Checked live:
 a share link made before the deploy still opened the old way, `test.mjs` passed, the account object answers. No test account
 was made. Releasing apps that use accounts still needs Yash's yes.
 

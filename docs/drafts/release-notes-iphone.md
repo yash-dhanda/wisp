@@ -1,6 +1,6 @@
 # Release notes: iPhone, first release
 
-Draft for the first iPhone release. It requires the accounts Worker. The accounts build still needs a run on a real iPhone. The website adds the download when the IPA is present. `ios/build-ipa.sh` builds the unsigned IPA for sideloading.
+Draft for the first iPhone release. What is still needed to release is in `docs/release-checklist.md`. The accounts build still needs a run on a real iPhone. The website adds the download when the IPA is present. `ios/build-ipa.sh` builds the unsigned IPA for sideloading.
 
 ---
 
@@ -25,7 +25,7 @@ Draft for the first iPhone release. It requires the accounts Worker. The account
 
 - **Page settings:** Text Size, browser Identity and userscripts. Proxy settings show the exit address, and the card shows when an awake profile’s proxy is down.
 - **Profile files:** Export settings and history as a ZIP. Include Logins also copies cookies and site storage. Keep any ZIP with logins private.
-- **One-use links:** Review a profile before adding it. A preview leaves the link available when you back out.
+- **One-use links:** Review a profile before adding it. A link belongs to whoever opens it first: if you close the preview without adding it, the link is used up.
 
 **In a profile with a proxy**
 - Video calls do not work, and link previews and Safe Browsing warnings are off.

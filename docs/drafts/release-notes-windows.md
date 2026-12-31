@@ -1,6 +1,6 @@
 # Release notes: Windows, accounts release
 
-Draft, not published. Publish only after the account server is deployed. No version number chosen yet. The site and the app read these from the GitHub release.
+Draft, not published. What is still needed to release is in `docs/release-checklist.md`. No version number chosen yet. The website reads these from the GitHub release. Before publishing: try the external-app block with a registered mail app.
 
 ---
 
@@ -17,11 +17,12 @@ Draft, not published. Publish only after the account server is deployed. No vers
 
 **New**
 - **Accounts:** log in on a Mac, an Android phone or an iPhone that has the accounts version of wisp, and your profiles are there.
+- **Bookmarks and history:** one list of bookmarks for all profiles, and each profile's last 200 pages. History stays on this computer.
 - **Share several profiles at once:** one link each, after one warning that names them. Links are made one after another, and "Stop" keeps the ones already made. Paste several links together and wisp offers them one at a time.
 
 **Fixed**
-- Adding a shared profile uses up its link after the local import. Closing the preview leaves the link available.
-- Proxied pages cannot open external apps through WebView2. The Windows runtime still needs a test with a registered mail app.
+- A shared link now belongs to whoever opens it first: anyone who tries after that is told it was already used. Closing the preview without adding the profile uses the link up too.
+- A page in a profile with a proxy can no longer hand a link to another app, which would have connected without the proxy.
 - In a profile with a proxy, closing the share window while a link was uploading cancelled the link over your own connection. It now goes through the profile's proxy.
 
 **Good to know**

@@ -1,6 +1,6 @@
 # Release notes: Android, accounts release
 
-Draft, not published. Publish only after the account server is deployed. No version number chosen yet. Before publishing: the accounts build has not been run on a real phone, and check that the signing key is at hand (`docs/HANDOFF.md`, Open points): without it an update does not install over the current app.
+Draft, not published. What is still needed to release is in `docs/release-checklist.md`. No version number chosen yet. Before publishing: the accounts build has not been run on a real phone, and check that the signing key is at hand (`docs/HANDOFF.md`, Open points): without it an update does not install over the current app.
 
 ---
 
