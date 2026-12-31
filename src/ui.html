@@ -1795,6 +1795,7 @@
           s.here && el('span', { className: 'here', textContent: 'runs on this page' })),
         s.description && el('p', { textContent: s.description }),
         el('p', { textContent: (s.matches.length ? s.matches.join('  ') : 'no @match') + ' · ' + s.runAt }),
+        el('div', { className: 'row', hidden: true }),
         ...(s.warnings || []).map(w => el('p', { className: 'ferr', textContent: w })),
         el('div', { className: 'row' },
           check('On', s.enabled, 'script_on:' + s.id + ':'),
@@ -1802,7 +1803,17 @@
           el('button', { className: 'link', textContent: 'Source', onclick: () => post('script_view:' + s.id) }),
           s.update && el('button', { className: 'link', textContent: 'Update', title: 'Reads the script again from its address through this profile', onclick: () => post('script_upd:' + s.id) }),
           el('button', { className: 'link', textContent: 'Delete', onclick: e => { if (e.currentTarget.dataset.sure) post('script_del:' + s.id); else { e.currentTarget.dataset.sure = '1'; e.currentTarget.textContent = 'Really delete?'; } } })));
+      li.dataset.id = s.id;
       ul.append(li);
+    }
+  }
+  // The commands the scripts gave for a menu, on the page that is open: [script, number, text].
+  function scriptmenu(items, profile) {
+    if (!SC.open || profile !== SC.profile) return;
+    for (const li of $('s-items').children) {
+      const mine = items.filter(m => m[0] === li.dataset.id), row = li.querySelector('.row');
+      row.hidden = !mine.length;
+      row.replaceChildren(...mine.map(m => el('button', { className: 'link menu', textContent: m[2], title: 'A command of this script, on the page that is open', onclick: () => { post('script_menu:' + profile + ':' + m[1]); scriptClose(); } })));
     }
   }
   function scriptsource(name, text) {

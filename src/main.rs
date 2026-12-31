@@ -260,6 +260,9 @@ enum Msg {
     /// A profile's download, on macOS: (profile, how it stands).
     #[cfg(target_os = "macos")]
     Download(String, mac::downloads::News),
+    /// What a profile read for wisp, on macOS: (profile, number of the question, type and bytes or why not).
+    #[cfg(target_os = "macos")]
+    File(String, usize, Result<(String, Vec<u8>), String>),
     /// A profile's web process ended on its own: (profile, engine's reason).
     Died(String, String),
     /// A proxy test finished in the background: (the sidebar's id for it, milliseconds or why not).
@@ -2052,6 +2055,8 @@ impl App {
             }
             Msg::NetTest(id, result) => return self.net_result(&id, &result),
             Msg::Install(profile, url) => self.hub_install_link(&profile, &url),
+            #[cfg(target_os = "macos")]
+            Msg::File(profile, number, answer) => self.hub_file(&profile, number, answer),
             Msg::Read(profile, kind, raw) => self.hub_read(&profile, kind, &raw),
             Msg::Offer(url, profile, route) => {
                 if self.may_use() {
@@ -2528,7 +2533,7 @@ fn main() -> Res {
             return Ok(());
         }
         #[cfg(any(windows, target_os = "macos"))]
-        ["--apptest"] | ["--apptest", "second-lock" | "proxy-change" | "share-route" | "accounts" | "upgrade" | "library" | "downloads" | "screens" | "iphone" | "stress"] => {
+        ["--apptest"] | ["--apptest", "second-lock" | "proxy-change" | "share-route" | "accounts" | "upgrade" | "library" | "scripts" | "downloads" | "screens" | "iphone" | "stress"] => {
             if let Err(failed) = apptest::run(args.get(1).map_or("", String::as_str)) {
                 println!("FAIL {failed}");
                 std::process::exit(1);

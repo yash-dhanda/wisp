@@ -6,7 +6,7 @@
 //! arrives a file is called `<name>.part`, and it gets its name when it is whole.
 
 use crate::{Msg, userscripts};
-use block2::DynBlock;
+use block2::{DynBlock, RcBlock};
 use objc2::{
     MainThreadMarker, MainThreadOnly, define_class, msg_send,
     ffi::{class_getInstanceMethod, method_setImplementation},
@@ -14,7 +14,7 @@ use objc2::{
     runtime::{AnyClass, AnyObject, Imp, NSObject, ProtocolObject, Sel},
     sel,
 };
-use objc2_foundation::{NSData, NSError, NSObjectProtocol, NSString, NSURL, NSURLResponse};
+use objc2_foundation::{NSData, NSError, NSObjectProtocol, NSString, NSURL, NSURLRequest, NSURLResponse};
 use objc2_web_kit::{WKDownload, WKDownloadDelegate, WKWebView};
 use std::{
     cell::RefCell,
@@ -22,6 +22,7 @@ use std::{
     fs,
     os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
+    ptr::NonNull,
     sync::OnceLock,
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -56,6 +57,9 @@ struct Job {
     file: String,
     part: PathBuf,
     tell: EventLoopProxy<Msg>,
+    /// Not for the user: wisp reads it, and this is the number of the answer.
+    read: Option<usize>,
+    kind: String,
 }
 
 thread_local! {
@@ -110,16 +114,50 @@ pub fn busy(name: &str) -> bool {
     JOBS.with_borrow(|jobs| jobs.iter().any(|j| j.name == name))
 }
 
+/// Read `url` for wisp, as profile `name` and over its connection, without touching its page: a site
+/// can forbid its page everything, also to be read. The answer is a `Msg::File` with `number`.
+pub fn read(view: &wry::WebView, url: &str, number: usize) -> Result<(), String> {
+    use wry::WebViewExtMacOS;
+    let view = view.webview();
+    let url = NSURL::URLWithString(&NSString::from_str(url)).ok_or("that is no address")?;
+    let from = at(&view);
+    let started = RcBlock::new(move |download: NonNull<WKDownload>| {
+        // SAFETY: WebKit hands over a live object.
+        keep(from, unsafe { download.as_ref() }, Some(number));
+    });
+    // SAFETY: on the main thread, where web views are; the block takes what WebKit gives it.
+    unsafe { view.startDownloadUsingRequest_completionHandler(&NSURLRequest::requestWithURL(&url), &started) };
+    Ok(())
+}
+
+/// Forget what wisp reads as `name`. Nothing is answered.
+pub fn forget_reads(name: &str) {
+    halt(|j| j.name == name && j.read.is_some());
+}
+
+/// The bytes there are of what wisp reads as `name`.
+pub fn read_size(name: &str) -> u64 {
+    JOBS.with_borrow(|jobs| jobs.iter().filter(|j| j.name == name && j.read.is_some()).filter_map(|j| fs::metadata(&j.part).ok()).map(|m| m.len()).sum())
+}
+
 /// Stop what profile `name` downloads and remove what there is of it. True if there was any.
 pub fn stop(name: &str) -> bool {
-    let gone: Vec<Job> = JOBS.with_borrow_mut(|jobs| jobs.extract_if(.., |j| j.name == name).collect());
+    let gone = halt(|j| j.name == name);
+    for (tell, name, number) in gone.iter().filter_map(|j| Some((&j.tell, &j.name, j.read?))) {
+        let _ = tell.send_event(Msg::File(name.clone(), number, Err("the profile was closed or its downloads stopped".into())));
+    }
+    !gone.is_empty()
+}
+
+fn halt(which: impl Fn(&Job) -> bool) -> Vec<Job> {
+    let gone: Vec<Job> = JOBS.with_borrow_mut(|jobs| jobs.extract_if(.., |j| which(j)).collect());
     for job in &gone {
         // SAFETY: on the main thread. No answer is needed: the file is removed now, and WebKit
         // writes on into one that has no name.
         unsafe { job.download.cancel(None) };
         job.clean();
     }
-    !gone.is_empty()
+    gone
 }
 
 /// The page of profile `name` is closing. True if that cut a download off.
@@ -159,7 +197,11 @@ extern "C-unwind" fn decide(delegate: &AnyObject, cmd: Sel, view: &WKWebView, an
 }
 
 extern "C-unwind" fn begin(_: &AnyObject, _: Sel, view: &WKWebView, _: &AnyObject, download: &WKDownload) {
-    let page = PAGES.with_borrow(|pages| pages.iter().find(|p| p.view == at(view)).map(|p| (p.name.clone(), p.folder.clone(), p.tell.clone())));
+    keep(at(view), download, None);
+}
+
+fn keep(view: usize, download: &WKDownload, read: Option<usize>) {
+    let page = PAGES.with_borrow(|pages| pages.iter().find(|p| p.view == view).map(|p| (p.name.clone(), p.folder.clone(), p.tell.clone())));
     let (Some((name, folder, tell)), Some(mtm)) = (page, MainThreadMarker::new()) else { return };
     JOBS.with_borrow_mut(|jobs| {
         if jobs.iter().filter(|j| j.name == name).count() >= MOST {
@@ -172,7 +214,7 @@ extern "C-unwind" fn begin(_: &AnyObject, _: Sel, view: &WKWebView, _: &AnyObjec
         });
         // SAFETY: a live object WebKit just handed over.
         let download = unsafe { Retained::retain(std::ptr::from_ref(download).cast_mut()) };
-        jobs.extend(download.map(|download| Job { download, name, folder, file: String::new(), part: PathBuf::new(), tell }));
+        jobs.extend(download.map(|download| Job { download, name, folder, file: String::new(), part: PathBuf::new(), tell, read, kind: String::new() }));
     });
 }
 
@@ -192,10 +234,23 @@ define_class!(
     // SAFETY: each method has the arguments the protocol gives it.
     unsafe impl WKDownloadDelegate for Keeper {
         #[unsafe(method(download:decideDestinationUsingResponse:suggestedFilename:completionHandler:))]
-        fn place(&self, download: &WKDownload, _: &NSURLResponse, suggested: &NSString, answer: &DynBlock<dyn Fn(*const NSURL)>) {
+        fn place(&self, download: &WKDownload, response: &NSURLResponse, suggested: &NSString, answer: &DynBlock<dyn Fn(*const NSURL)>) {
             let part = JOBS.with_borrow_mut(|jobs| {
                 let taken: Vec<PathBuf> = jobs.iter().filter(|j| !j.file.is_empty()).map(|j| j.folder.join(&j.file)).collect();
                 let job = jobs.iter_mut().find(|j| std::ptr::eq(&*j.download, download))?;
+                if let Some(number) = job.read {
+                    // SAFETY: only an answer that came over HTTP is asked for its status.
+                    let status: isize = unsafe { if response.respondsToSelector(sel!(statusCode)) { msg_send![response, statusCode] } else { 200 } };
+                    if !(200..300).contains(&status) {
+                        job.kind = format!("the site answered {status}");
+                        return None;
+                    }
+                    job.kind = response.MIMEType().map_or(String::new(), |m| m.to_string());
+                    job.file = format!("wisp-read-{}-{number}", std::process::id());
+                    job.part = std::env::temp_dir().join(&job.file);
+                    let _ = fs::remove_file(&job.part); // WebKit does not write over a file
+                    return Some(NSString::from_str(&job.part.to_string_lossy()));
+                }
                 let _ = fs::create_dir_all(&job.folder);
                 job.file = free_name(&job.folder, &safe_name(&suggested.to_string()), &taken);
                 job.part = job.folder.join(format!("{}{PART}", job.file));
@@ -211,6 +266,12 @@ define_class!(
         #[unsafe(method(downloadDidFinish:))]
         fn finished(&self, download: &WKDownload) {
             let Some(job) = take(download) else { return };
+            if let Some(number) = job.read {
+                let answer = fs::read(&job.part).map(|bytes| (job.kind.clone(), bytes)).map_err(|e| e.to_string());
+                job.clean();
+                let _ = job.tell.send_event(Msg::File(job.name, number, answer));
+                return;
+            }
             from_the_internet(&job.part);
             let mut file = job.folder.join(&job.file); // free when it began; its own part is still there
             if fs::symlink_metadata(&file).is_ok() {
@@ -227,6 +288,11 @@ define_class!(
         fn failed(&self, download: &WKDownload, error: &NSError, _: Option<&NSData>) {
             let Some(job) = take(download) else { return };
             job.clean();
+            if let Some(number) = job.read {
+                let why = if job.file.is_empty() && !job.kind.is_empty() { job.kind.clone() } else { error.localizedDescription().to_string() };
+                let _ = job.tell.send_event(Msg::File(job.name, number, Err(why)));
+                return;
+            }
             let file = if job.file.is_empty() { "The file".to_string() } else { job.file.clone() };
             let _ = job.tell.send_event(Msg::Download(job.name, News::Failed(file, error.localizedDescription().to_string())));
         }

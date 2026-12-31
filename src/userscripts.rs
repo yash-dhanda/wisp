@@ -24,6 +24,13 @@ const INDEX: &str = "index";
 pub const MAX_SOURCE: usize = 2 * 1024 * 1024;
 pub const MAX_REQUIRE_TOTAL: usize = 6 * 1024 * 1024;
 const MAX_SCRIPTS: usize = 500;
+/// What a script finds by name. `userscripts.js` has each of them.
+const NAMES: [&str; 24] = [
+    "unsafeWindow", "GM_info", "GM_addStyle", "GM_getValue", "GM_setValue", "GM_deleteValue", "GM_listValues", "GM_getValues", "GM_setValues",
+    "GM_deleteValues", "GM_openInTab", "GM_setClipboard", "GM_registerMenuCommand", "GM_unregisterMenuCommand", "GM_log", "GM_notification",
+    "GM_xmlhttpRequest", "GM_addValueChangeListener", "GM_removeValueChangeListener", "GM_getResourceText", "GM_getResourceURL", "GM_addElement",
+    "GM_download", "GM",
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RunAt {
@@ -84,6 +91,8 @@ pub struct Meta {
     pub grants: Vec<String>,
     pub no_frames: bool,
     pub requires: Vec<String>,
+    /// `@resource name address`: files the script reads by name.
+    pub resources: Vec<(String, String)>,
     pub download_url: Option<String>,
     pub update_url: Option<String>,
     /// Things in the block wisp could not use (a bad pattern, an unknown @run-at). Shown at install.
@@ -121,6 +130,7 @@ pub fn parse(src: &str) -> Result<Meta, String> {
         grants: vec![],
         no_frames: false,
         requires: vec![],
+        resources: vec![],
         download_url: None,
         update_url: None,
         warnings: vec![],
@@ -163,6 +173,11 @@ pub fn parse(src: &str) -> Result<Meta, String> {
             "require" if !value.is_empty() => {
                 meta.requires.push(http_url(&value).ok_or_else(|| format!("@require {value} is not an http or https address."))?)
             }
+            "resource" => {
+                let (name, url) = value.split_once(char::is_whitespace).ok_or_else(|| format!("@resource {value} has no address."))?;
+                let url = http_url(url).ok_or_else(|| format!("@resource {value} is not an http or https address."))?;
+                meta.resources.push((name.to_string(), url));
+            }
             "downloadURL" => meta.download_url = http_url(&value),
             "updateURL" => meta.update_url = http_url(&value),
             _ => {} // @author, @icon, @homepage, @name:fr ... nothing here uses them
@@ -184,6 +199,26 @@ pub fn parse(src: &str) -> Result<Meta, String> {
 }
 
 impl Meta {
+    /// What a user should know before installing it, beside the warnings.
+    pub fn notes(&self) -> Vec<String> {
+        let plain = |g: &String| g.replacen("GM.", "GM_", 1).to_ascii_lowercase();
+        let known = |g: &String| matches!(g.as_str(), "none" | "window.close" | "window.focus") || NAMES.iter().any(|n| n.eq_ignore_ascii_case(&plain(g)));
+        let mut notes: Vec<String> = vec![];
+        let missing: BTreeSet<&str> = self.grants.iter().filter(|g| !known(g)).map(String::as_str).collect();
+        if !missing.is_empty() {
+            notes.push(format!("wisp does not have {}. What needs it in this script will not work.", missing.into_iter().collect::<Vec<_>>().join(", ")));
+        }
+        if self.grants.iter().any(|g| plain(g) == "gm_xmlhttprequest") {
+            notes.push("It can ask other sites only for what they let any page read, so parts that need more may not work.".into());
+        }
+        notes
+    }
+
+    /// The addresses of all it needs, the @require files first.
+    pub fn files(&self) -> Vec<String> {
+        self.requires.iter().chain(self.resources.iter().map(|(_, url)| url)).cloned().collect()
+    }
+
     /// The compiled rules, and a warning for each one that could not be read.
     pub fn rules(&self) -> (Rules, Vec<String>) {
         let mut warnings = vec![];
@@ -381,9 +416,22 @@ pub struct Installed {
     pub source: String,
     /// The @require files, one after the other.
     pub require: String,
+    /// The @resource files, from `resources_js`; empty for none.
+    pub resources: String,
     pub enabled: bool,
     /// Profiles this script is switched off for.
     pub off: BTreeSet<String>,
+}
+
+/// The @resource files as the JavaScript list the page gets: (name, type, base64).
+pub fn resources_js(files: &[(String, String, String)]) -> String {
+    let one = |(name, kind, data): &(String, String, String)| js_list(&[name.clone(), kind.clone(), data.clone()]);
+    if files.is_empty() { String::new() } else { format!("[{}]", files.iter().map(one).collect::<Vec<_>>().join(",")) }
+}
+
+/// A script with its @require files, as one text: what the page runs, and what the sidebar checks for syntax errors.
+pub fn joined(require: &str, source: &str) -> String {
+    format!("{require}\n;{source}")
 }
 
 /// Whether `url` is an http(s) address whose path ends in `.user.js`: a script to install.
@@ -428,7 +476,8 @@ impl Library {
             let Ok(source) = fs::read_to_string(dir.join(format!("{id}.user.js"))) else { continue };
             let Ok(meta) = parse(&source) else { continue };
             let require = fs::read_to_string(dir.join(format!("{id}.req.js"))).unwrap_or_default();
-            scripts.push(Installed { id: id.to_string(), meta, source, require, enabled: on == "1", off });
+            let resources = fs::read_to_string(dir.join(format!("{id}.res.js"))).unwrap_or_default();
+            scripts.push(Installed { id: id.to_string(), meta, source, require, resources, enabled: on == "1", off });
         }
         scripts.truncate(MAX_SCRIPTS);
         Library { dir: dir.to_path_buf(), scripts }
@@ -447,10 +496,10 @@ impl Library {
         self.scripts.iter().find(|s| s.id == id)
     }
 
-    /// Install `source` with its already-fetched `require` text, or replace the script with the
+    /// Install `source` with its already-fetched `require` text and `resources_js`, or replace the script with the
     /// same name and namespace (keeping its on/off switches). Returns its id.
-    pub fn install(&mut self, source: &str, require: &str) -> Result<String, String> {
-        if source.len() > MAX_SOURCE || require.len() > MAX_REQUIRE_TOTAL {
+    pub fn install(&mut self, source: &str, require: &str, resources: &str) -> Result<String, String> {
+        if source.len() > MAX_SOURCE || require.len() > MAX_REQUIRE_TOTAL || resources.len() > MAX_REQUIRE_TOTAL * 3 / 2 {
             return Err("That script is too big.".into());
         }
         let meta = parse(source)?;
@@ -461,14 +510,16 @@ impl Library {
         }
         fs::create_dir_all(&self.dir).map_err(|e| e.to_string())?;
         write_file(&self.dir.join(format!("{id}.user.js")), source)?;
-        let req_file = self.dir.join(format!("{id}.req.js"));
-        if require.is_empty() {
-            let _ = fs::remove_file(&req_file);
-        } else {
-            write_file(&req_file, require)?;
+        for (ext, text) in [("req.js", require), ("res.js", resources)] {
+            let file = self.dir.join(format!("{id}.{ext}"));
+            if text.is_empty() {
+                let _ = fs::remove_file(&file);
+            } else {
+                write_file(&file, text)?;
+            }
         }
         let (enabled, off) = old.map_or((true, BTreeSet::new()), |i| (self.scripts[i].enabled, self.scripts[i].off.clone()));
-        let item = Installed { id: id.clone(), meta, source: source.to_string(), require: require.to_string(), enabled, off };
+        let item = Installed { id: id.clone(), meta, source: source.to_string(), require: require.to_string(), resources: resources.to_string(), enabled, off };
         match old {
             Some(i) => self.scripts[i] = item,
             None => self.scripts.push(item),
@@ -503,7 +554,7 @@ impl Library {
         }
         self.scripts.retain(|s| s.id != id);
         self.save_index()?;
-        for ext in ["user.js", "req.js"] {
+        for ext in ["user.js", "req.js", "res.js"] {
             let _ = fs::remove_file(self.dir.join(format!("{id}.{ext}")));
         }
         Ok(())
@@ -547,7 +598,8 @@ fn write_file(path: &Path, text: &str) -> Result<(), String> {
 const RUNTIME: &str = include_str!("userscripts.js");
 
 /// The wrapper: the runtime with these scripts, each in a function of its own with the GM
-/// bindings as parameters. Empty for no scripts.
+/// bindings as parameters. That one is in another, or a script with a `const GM_log` of its own would
+/// be a syntax error, and with it every script of the profile. Empty for no scripts.
 pub fn build_page_script(scripts: &[&Installed]) -> String {
     if scripts.is_empty() {
         return String::new();
@@ -560,9 +612,7 @@ pub fn build_page_script(scripts: &[&Installed]) -> String {
             let rules_js = |r: &[Rule]| format!("[{}]", r.iter().map(Rule::js).collect::<Vec<_>>().join(","));
             format!(
                 "{{id:{},name:{},ns:{},ver:{},desc:{},runAt:{},noframes:{},grants:{},matches:{},includes:{},excludes:{},excludeMatches:{},meta:{},inc:{},exc:{},\
-                 fn:function(unsafeWindow,GM_info,GM_addStyle,GM_getValue,GM_setValue,GM_deleteValue,GM_listValues,GM_openInTab,GM_setClipboard,\
-                 GM_registerMenuCommand,GM_unregisterMenuCommand,GM_log,GM_notification,GM_xmlhttpRequest,GM_addValueChangeListener,\
-                 GM_removeValueChangeListener,GM){{\n{}\n;{}\n}}}}",
+                 res:{},fn:function({}){{return (function(){{\n{}\n}}).call(this)}}}}",
                 js_string(&s.id),
                 js_string(&m.name),
                 js_string(&m.namespace),
@@ -578,12 +628,14 @@ pub fn build_page_script(scripts: &[&Installed]) -> String {
                 js_string(&m.block),
                 rules_js(&rules.include),
                 rules_js(&rules.exclude),
-                s.require,
-                s.source
+                if s.resources.is_empty() { "[]" } else { &s.resources },
+                NAMES.join(","),
+                joined(&s.require, &s.source)
             )
         })
         .collect();
-    let (head, tail) = RUNTIME.split_once("/*SCRIPTS*/").expect("userscripts.js has its marker");
+    let runtime = RUNTIME.replacen("/*NAMES*/", &NAMES.map(js_string).join(","), 1);
+    let (head, tail) = runtime.split_once("/*SCRIPTS*/").expect("userscripts.js has its marker");
     debug_assert!(!tail.contains("/*SCRIPTS*/"), "the marker is there once");
     format!("{head}\n{}\n{tail}", entries.join(",\n"))
 }
@@ -640,6 +692,20 @@ mod tests {
         let none = parse("// ==UserScript==\n// @name a\n// ==/UserScript==\n").unwrap();
         assert!(none.warnings.iter().any(|w| w.contains("never run")));
         assert_eq!(parse("// ==UserScript==\n// ==/UserScript==\n").unwrap().name, "Unnamed script");
+    }
+
+    #[test]
+    fn resources_are_read_and_what_wisp_lacks_is_said() {
+        let with = |extra: &str| parse(&format!("// ==UserScript==\n// @name a\n// @match *://*/*\n{extra}\n// ==/UserScript==\n"));
+        let m = with("// @require https://a.org/lib.js\n// @resource css   //a.org/x.css\n// @resource img http://a.org/i.png").unwrap();
+        assert_eq!(m.resources, [("css".to_string(), "https://a.org/x.css".to_string()), ("img".to_string(), "http://a.org/i.png".to_string())]);
+        assert_eq!(m.files(), ["https://a.org/lib.js", "https://a.org/x.css", "http://a.org/i.png"]);
+        assert!(with("// @resource css").is_err() && with("// @resource css file:///etc/passwd").is_err());
+        let notes = |grants: &[&str]| with(&grants.iter().map(|g| format!("// @grant {g}\n")).collect::<String>()).unwrap().notes();
+        assert!(notes(&["none", "unsafeWindow", "GM_info", "GM.info", "GM.getResourceUrl", "GM_getResourceURL", "GM.setValue", "window.close"]).is_empty());
+        let odd = notes(&["GM_cookie", "GM.webRequest", "GM_getValue"]);
+        assert!(odd.len() == 1 && odd[0].contains("GM_cookie") && odd[0].contains("GM.webRequest") && !odd[0].contains("getValue"), "{odd:?}");
+        assert!(notes(&["GM_xmlhttpRequest"])[0].contains("other sites") && notes(&["GM.xmlHttpRequest"]).len() == 1);
     }
 
     #[test]
@@ -753,15 +819,15 @@ mod tests {
     fn the_index_keeps_switches_across_restarts_and_reinstalls() {
         let dir = temp("index");
         let mut lib = Library::open(&dir);
-        let a = lib.install(&script("A", "// @match *://*/*", "1;"), "").unwrap();
-        let b = lib.install(&script("B", "// @match *://*/*", "2;"), "var lib=1;").unwrap();
+        let a = lib.install(&script("A", "// @match *://*/*", "1;"), "", "").unwrap();
+        let b = lib.install(&script("B", "// @match *://*/*", "2;"), "var lib=1;", &resources_js(&[("css".into(), "text/css".into(), "YQ==".into())])).unwrap();
         assert!(valid_id(&a) && a != b);
         lib.set_enabled(&b, false).unwrap();
         lib.set_off_for(&a, "work", true).unwrap();
         lib.set_off_for(&a, "play", true).unwrap();
         lib.set_off_for(&a, "play", false).unwrap();
         // The same name and namespace replaces the script and keeps its switches.
-        let again = lib.install(&script("A", "// @match *://*/*\n// @version 2", "3;"), "").unwrap();
+        let again = lib.install(&script("A", "// @match *://*/*\n// @version 2", "3;"), "", "").unwrap();
         assert_eq!(again, a);
         assert_eq!(lib.scripts.len(), 2);
 
@@ -773,6 +839,7 @@ mod tests {
         assert_eq!(sa.meta.version, "2");
         assert!(sa.source.contains("3;"));
         assert_eq!(sb.require, "var lib=1;");
+        assert_eq!(sb.resources, r#"[["css","text/css","YQ=="]]"#);
         assert!(lib.page_script("work").is_empty(), "A is off for work and B is disabled: nothing to inject");
         assert!(lib.page_script("home").contains("\"A\""));
         assert!(!lib.page_script("home").contains("\"B\""));
@@ -784,7 +851,7 @@ mod tests {
         assert!(Library::open(&dir).get(&a).unwrap().off.is_empty());
         lib.remove(&b).unwrap();
         let lib = Library::open(&dir);
-        assert!(lib.get(&b).is_none() && !dir.join(format!("{b}.user.js")).exists() && !dir.join(format!("{b}.req.js")).exists());
+        assert!(lib.get(&b).is_none() && !["user.js", "req.js", "res.js"].iter().any(|e| dir.join(format!("{b}.{e}")).exists()));
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -792,13 +859,13 @@ mod tests {
     fn a_damaged_folder_loads_what_it_can() {
         let dir = temp("damaged");
         let mut lib = Library::open(&dir);
-        let a = lib.install(&script("A", "// @match *://*/*", "1;"), "").unwrap();
+        let a = lib.install(&script("A", "// @match *://*/*", "1;"), "", "").unwrap();
         fs::write(dir.join(INDEX), format!("junk\n../../etc\t1\t\n{a}\t1\t\n{a}\t0\t\n0123456789abcdef\t1\t\n")).unwrap();
         let lib = Library::open(&dir);
         assert_eq!(lib.scripts.len(), 1, "junk, a duplicate and a script without a file are skipped");
         assert!(lib.scripts[0].enabled);
         let mut lib = lib;
-        assert!(lib.install("nonsense", "").is_err());
+        assert!(lib.install("nonsense", "", "").is_err());
         assert!(lib.remove("../x").is_err());
         let _ = fs::remove_dir_all(&dir);
     }
@@ -813,7 +880,7 @@ mod tests {
     fn lib_with(dir: &Path, scripts: &[(&str, &str, &str)]) -> Library {
         let mut lib = Library::open(dir);
         for (name, extra, body) in scripts {
-            lib.install(&script(name, extra, body), "").unwrap();
+            lib.install(&script(name, extra, body), "", "").unwrap();
         }
         lib
     }
@@ -826,7 +893,7 @@ mod tests {
             ("Weird \"name\" </script> \u{2028}", "// @match *://*/*\n// @include /a\\/b/i\n// @run-at document-start", "GM_addStyle('a{}'); // trailing comment"),
             ("Two", "// @match <all_urls>\n// @noframes", "return;"),
         ]);
-        lib.install(&script("Lib", "// @match *://*/*", "x();"), "var needed = 1;\n").unwrap();
+        lib.install(&script("Lib", "// @match *://*/*", "x();"), "var needed = 1;\n", "").unwrap();
         let js = lib.page_script("any");
         assert!(js.contains("var needed = 1;"));
         for (what, text) in [("wrapper", js), ("runtime", RUNTIME.to_string()), ("pull to refresh", include_str!("pull.js").to_string())] {
@@ -853,6 +920,7 @@ globalThis.__ran = []; globalThis.window = globalThis; globalThis.top = {top} ? 
 globalThis.location = {{ href: u.href, protocol: u.protocol, hostname: u.hostname, port: u.port, pathname: u.pathname, search: u.search, assign() {{}} }};
 const later = [];
 globalThis.document = {{ readyState: {ready:?}, addEventListener: (n, f) => later.push(f), createElement: () => ({{}}), head: {{ appendChild() {{}} }} }};
+globalThis.addEventListener = () => {{}};
 globalThis.requestIdleCallback = f => later.push(f);
 require({file:?}.replace(/\\/g, '/'));
 __ran.push('|');
@@ -886,6 +954,9 @@ console.log(JSON.stringify(__ran));"#,
             ("noframes", "// @match <all_urls>\n// @noframes", "__ran.push('noframes');"),
             ("api", "// @match https://api.test/*", "GM_setValue('k', {a: 1}); GM_setValue('n', 2); GM_deleteValue('n'); __ran.push(JSON.stringify(GM_getValue('k')) + GM_listValues() + (GM_getValue('gone', 'dflt')) + (unsafeWindow === window) + GM_info.script.name + (typeof GM.getValue) + (typeof GM_xmlhttpRequest));"),
             ("broken", "// @match https://api.test/*", "throw new Error('boom');"),
+            ("own names", "// @match https://names.test/*", "const GM_log = 1, GM = 2; let unsafeWindow = 3; return __ran.push('own' + (GM_log + GM + unsafeWindow));"),
+            ("all names", "// @match https://names.test/*", &format!("__ran.push('missing:' + [{}].filter(t => t[1] === 'undefined').map(t => t[0]));", NAMES.map(|n| format!("['{n}', typeof {n}]")).join(","))),
+            ("listens", "// @match https://names.test/*", "const id = GM_addValueChangeListener('a', (k, was, now, far) => __ran.push([k, was, now, far].join())); GM_setValue('a', 1); GM_setValue('a', 1); GM_setValue('a', 2); GM_removeValueChangeListener(id); GM_setValue('a', 3); __ran.push(JSON.stringify(GM_getValues({a: 0, b: 7})));"),
         ]);
         let js = lib.page_script("p");
         let ran = |url: &str, top: bool| run_in_node(&js, url, top, "loading");
@@ -901,6 +972,7 @@ console.log(JSON.stringify(__ran));"#,
             ["|", "noframes", "{\"a\":1}kdflttrueapifunctionfunction"],
             "values and GM_info work, and a script that throws does not stop the others"
         );
+        assert_eq!(ran("https://names.test/", true), ["|", "noframes", "own6", "missing:", "a,,1,false", "a,1,2,false", "{\"a\":3,\"b\":7}"], "a script may use wisp's names for its own, and finds each of them");
         assert_eq!(ran("about:blank", true), ["|"], "never on a page that is not http(s)");
         let _ = fs::remove_dir_all(&dir);
     }

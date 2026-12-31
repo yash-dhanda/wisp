@@ -28,6 +28,8 @@ mod screens;
 mod upgrade;
 #[path = "apptest/library.rs"]
 mod library;
+#[path = "apptest/scripts.rs"]
+mod scripts;
 #[cfg(target_os = "macos")]
 #[path = "apptest/downloads.rs"]
 mod downloads;
@@ -75,10 +77,11 @@ pub fn run(only: &str) -> Check {
         "upgrade" => lab.upgrade(),
         "screens" => lab.screens(),
         "library" => lab.bookmarks(),
+        "scripts" => lab.scripts(),
         "share-route" => lab.share_route(),
         #[cfg(target_os = "macos")]
         "downloads" => lab.downloads(),
-        _ => lab.checks().and_then(|()| lab.bookmarks()).and_then(|()| lab.files()).and_then(|()| lab.accounts(false)).and_then(|()| lab.upgrade()).and_then(|()| lab.screens()),
+        _ => lab.checks().and_then(|()| lab.bookmarks()).and_then(|()| lab.files()).and_then(|()| lab.scripts()).and_then(|()| lab.accounts(false)).and_then(|()| lab.upgrade()).and_then(|()| lab.screens()),
     };
     if result.is_err() {
         eprintln!("site: {:#?}", lab.site.seen());
@@ -1560,6 +1563,14 @@ fn answer(mut s: TcpStream, seen: &Mutex<Vec<(String, String)>>, shares: &Mutex<
         if path.starts_with("/udp?") {
             more = "Content-Type: text/html\r\n".to_string();
             body = UDP_PAGE.as_bytes().to_vec();
+        }
+        if let Some(name) = path.strip_prefix("/us/") {
+            let (head, text) = scripts::file(name, &format!("http://{}", header("host")), &header("user-agent"));
+            if name.starts_with("gone") {
+                status = "404 Not Found";
+            }
+            more = head.to_string();
+            body = text.into_bytes();
         }
         // Files: a whole one, one that never ends, and one that breaks off.
         if let Some((kind, name)) = path.trim_start_matches('/').split_once('/').filter(|p| ["dl", "drip", "cut"].contains(&p.0)) {

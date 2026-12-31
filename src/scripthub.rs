@@ -3,8 +3,10 @@
 //!
 //! Reading a script never uses wisp's own network: the profile that met the `.user.js` link
 //! loads it in its own page (so through its own proxy), wisp reads the text off that page, and
-//! the profile goes back. `@require` files are fetched by that page too. The update check is the
-//! one thing here that is wisp's own traffic (see `update`).
+//! the profile goes back. `@require` and `@resource` files are fetched by that page too. On macOS
+//! all of these are downloads of the profile instead (`mac::downloads::read`), over the same
+//! connection: the page stays, and a site that allows its pages nothing, as GitHub's raw files, is
+//! read all the same. The update check is the one thing here that is wisp's own traffic (see `update`).
 
 use super::{App, Msg, Res};
 use crate::{json, update, userscripts as us};
@@ -29,7 +31,10 @@ const VIEW_LIMIT: usize = 200_000;
 pub enum Read {
     /// The text of the page we navigated to.
     Text,
-    /// How far the @require fetches are.
+    /// The menu commands of the scripts on the page.
+    Menu,
+    /// How far the @require fetches are. Not on macOS, where the page fetches nothing.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     Poll,
 }
 
@@ -53,17 +58,43 @@ struct Fetch {
     update_of: Option<String>,
     source: String,
     meta: Option<us::Meta>,
+    /// macOS: the number of the file asked for now, and the files that came: (type, bytes).
+    #[cfg(target_os = "macos")]
+    asked: usize,
+    #[cfg(target_os = "macos")]
+    files: Vec<(String, Vec<u8>)>,
+}
+
+impl Fetch {
+    fn new(profile: &str, back: Option<String>, navigated: bool, update_of: Option<String>) -> Fetch {
+        Fetch {
+            profile: profile.to_string(),
+            back,
+            navigated,
+            stage: if navigated { Stage::Navigate } else { Stage::Text },
+            deadline: Instant::now() + READ_LIMIT,
+            next_poll: Instant::now(),
+            update_of,
+            source: String::new(),
+            meta: None,
+            #[cfg(target_os = "macos")]
+            asked: 0,
+            #[cfg(target_os = "macos")]
+            files: Vec::new(),
+        }
+    }
 }
 
 pub struct Pending {
     source: String,
     require: String,
+    resources: String,
     meta: us::Meta,
 }
 
 pub struct Hub {
     pub library: us::Library,
-    pending: Option<Pending>,
+    pub pending: Option<Pending>,
     fetch: Option<Fetch>,
     /// While a script is being read, the profile may navigate to its address (see `load`'s
     /// navigation handler, which otherwise turns every `.user.js` link into an install).
@@ -102,7 +133,7 @@ impl Hub {
     }
 
     pub fn fetch_due(&self) -> Option<Instant> {
-        self.fetch.as_ref().map(|f| if matches!(f.stage, Stage::Requires) { f.deadline.min(f.next_poll) } else { f.deadline })
+        self.fetch.as_ref().map(|f| if cfg!(target_os = "macos") || matches!(f.stage, Stage::Requires) { f.deadline.min(f.next_poll) } else { f.deadline })
     }
 }
 
@@ -235,23 +266,71 @@ impl App {
             return Err("Another script is still being read.".into());
         }
         let view = self.live.get(profile).map(|p| &p.view).ok_or("Open a profile first: scripts are read through a profile.")?;
-        let back = view.url().ok().filter(|u| u.starts_with("http"));
+        #[cfg(target_os = "macos")]
+        {
+            let _ = view;
+            self.hub.fetch = Some(Fetch::new(profile, None, false, update_of));
+            self.busy("Reading the script through this profile…");
+            return self.ask_file(url);
+        }
+        #[cfg(not(target_os = "macos"))]
+        self.read_page(profile, url, update_of, view.url().ok().filter(|u| u.starts_with("http")))
+    }
+
+    /// Ask the profile of the fetch for the file at `url`.
+    #[cfg(target_os = "macos")]
+    fn ask_file(&mut self, url: &str) -> Res {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
+        let Some(f) = self.hub.fetch.as_mut() else { return Ok(()) };
+        f.asked = NEXT.fetch_add(1, Ordering::Relaxed);
+        let asked = f.asked;
+        match self.live.get(&f.profile).ok_or("the profile is asleep".to_string()).and_then(|p| crate::mac::downloads::read(&p.view, url, asked)) {
+            Ok(()) => Ok(()),
+            Err(why) => self.fail_read(&format!("Could not read {url}: {why}.")),
+        }
+    }
+
+    /// A file the profile was asked for, or why there is none.
+    #[cfg(target_os = "macos")]
+    pub fn hub_file(&mut self, profile: &str, number: usize, answer: Result<(String, Vec<u8>), String>) -> Res {
+        let Some(f) = self.hub.fetch.as_mut().filter(|f| f.profile == profile && f.asked == number) else { return Ok(()) };
+        if matches!(f.stage, Stage::Text) {
+            let update_of = f.update_of.clone();
+            return match answer {
+                Ok((_, bytes)) => self.got_source(&String::from_utf8_lossy(&bytes), update_of),
+                Err(why) => self.fail_read(&format!("Could not read the script: {why}.")),
+            };
+        }
+        let Some(meta) = f.meta.clone() else { return Ok(()) };
+        let wanted = meta.files();
+        match answer {
+            Ok(file) => f.files.push(file),
+            Err(why) => {
+                let url = wanted.get(f.files.len()).cloned().unwrap_or_default();
+                return self.fail_read(&format!("A file it needs could not be read, so the script was not installed: {url}: {why}."));
+            }
+        }
+        if f.files.iter().map(|(_, b)| b.len()).sum::<usize>() > us::MAX_REQUIRE_TOTAL {
+            return self.fail_read("The files it needs are too big.");
+        }
+        if let Some(url) = wanted.get(f.files.len()) {
+            return self.ask_file(url);
+        }
+        let mut files = std::mem::take(&mut f.files);
+        let resources = files.split_off(meta.requires.len());
+        let require = files.iter().map(|(_, b)| String::from_utf8_lossy(b).trim_start_matches('\u{feff}').to_string()).collect();
+        self.got_files(require, resources.into_iter().map(|(kind, b)| (kind, crate::network::base64(&b))).collect())
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn read_page(&mut self, profile: &str, url: &str, update_of: Option<String>, back: Option<String>) -> Res {
+        let Some(view) = self.live.get(profile).map(|p| &p.view) else { return Ok(()) };
         *self.hub.reading.lock().unwrap() = true;
         if let Err(e) = view.load_url(url) {
             *self.hub.reading.lock().unwrap() = false;
             return Err(e.into());
         }
-        self.hub.fetch = Some(Fetch {
-            profile: profile.to_string(),
-            back,
-            navigated: true,
-            stage: Stage::Navigate,
-            deadline: Instant::now() + READ_LIMIT,
-            next_poll: Instant::now(),
-            update_of,
-            source: String::new(),
-            meta: None,
-        });
+        self.hub.fetch = Some(Fetch::new(profile, back, true, update_of));
         self.busy("Reading the script through this profile…");
         Ok(())
     }
@@ -260,6 +339,8 @@ impl App {
     fn end_read(&mut self) -> Option<Fetch> {
         *self.hub.reading.lock().unwrap() = false;
         let f = self.hub.fetch.take()?;
+        #[cfg(target_os = "macos")]
+        crate::mac::downloads::forget_reads(&f.profile);
         if f.navigated
             && f.back.is_some()
             && let Some(p) = self.live.get(&f.profile)
@@ -277,6 +358,19 @@ impl App {
 
     /// The page answered. Errors are for the sidebar's error line.
     pub fn hub_read(&mut self, profile: &str, kind: Read, raw: &str) -> Res {
+        if matches!(kind, Read::Menu) {
+            // From a page, so not to be trusted: ids that are ids, numbers that are numbers, and text shown as text.
+            let list = json::parse(raw);
+            let items: Vec<String> = list.as_ref().and_then(|l| l.arr()).unwrap_or(&[]).iter().take(50).filter_map(|m| {
+                let [id, number, text] = m.arr()? else { return None };
+                let (id, number, text) = (id.str()?, number.str()?, text.str()?);
+                (us::valid_id(id) && number.parse::<u32>().is_ok()).then(|| strings(&[id.into(), number.into(), text.chars().take(100).collect()]))
+            }).collect();
+            if self.active.as_deref() == Some(profile) {
+                self.ui_call(&format!("scriptmenu([{}],{})", items.join(","), us::js_string(profile)));
+            }
+            return Ok(());
+        }
         let Some(f) = self.hub.fetch.as_ref().filter(|f| f.profile == profile) else { return Ok(()) };
         match (kind, &f.stage) {
             (Read::Text, Stage::Text) => {
@@ -286,29 +380,37 @@ impl App {
                 self.got_source(&text, update_of)
             }
             (Read::Poll, Stage::Requires) => {
-                let want = f.meta.as_ref().map_or(0, |m| m.requires.len());
+                let (want, more) = f.meta.as_ref().map_or((0, 0), |m| (m.requires.len(), m.resources.len()));
                 let Some(state) = json::parse(raw).filter(|j| j.get("finished").and_then(|v| v.str()) == Some("yes")) else { return Ok(()) };
                 if let Some(why) = state.get("fail").and_then(|w| w.str()) {
                     return self.fail_read(&format!(
                         "A required file could not be fetched, so the script was not installed: {why}. The page may block it; try from another site."
                     ));
                 }
-                let texts: Vec<&str> = state.get("texts").and_then(|t| t.arr()).unwrap_or(&[]).iter().filter_map(|t| t.str()).collect();
-                if texts.len() != want {
+                let list = |key: &str| -> Vec<String> { state.get(key).and_then(|t| t.arr()).unwrap_or(&[]).iter().filter_map(|t| t.str().map(String::from)).collect() };
+                let (texts, resources) = (list("texts"), list("res"));
+                if texts.len() != want || resources.len() != more {
                     return self.fail_read("A required file came back empty, so the script was not installed.");
                 }
-                let require: String = texts.iter().map(|t| format!("{t}\n;\n")).collect();
-                if require.len() > us::MAX_REQUIRE_TOTAL {
-                    return self.fail_read("The required files are too big.");
-                }
-                let Some(f) = self.end_read() else { return Ok(()) };
-                let Some(meta) = f.meta else { return Ok(()) };
-                self.hub.pending = Some(Pending { source: f.source, require, meta });
-                self.show_pending();
-                Ok(())
+                let resources = resources.iter().map(|r| r.split_once(',').unwrap_or_default()).map(|(kind, data)| (kind.trim_start_matches("data:").trim_end_matches(";base64").to_string(), data.to_string())).collect();
+                self.got_files(texts, resources)
             }
             _ => Ok(()),
         }
+    }
+
+    /// All the script needs is there: show the install panel. `resources`: type and base64 of each, in the script's order.
+    fn got_files(&mut self, require: Vec<String>, resources: Vec<(String, String)>) -> Res {
+        let require: String = require.iter().map(|t| format!("{t}\n;\n")).collect();
+        if require.len() > us::MAX_REQUIRE_TOTAL || resources.iter().map(|(_, b)| b.len()).sum::<usize>() > us::MAX_REQUIRE_TOTAL * 4 / 3 {
+            return self.fail_read("The files it needs are too big.");
+        }
+        let Some(f) = self.end_read() else { return Ok(()) };
+        let Some(meta) = f.meta else { return Ok(()) };
+        let named: Vec<_> = meta.resources.iter().zip(resources).map(|((name, _), (kind, data))| (name.clone(), kind, data)).collect();
+        self.hub.pending = Some(Pending { source: f.source, require, resources: us::resources_js(&named), meta });
+        self.show_pending();
+        Ok(())
     }
 
     /// The script text is in: parse it, then fetch its @require files or show the install panel.
@@ -325,18 +427,28 @@ impl App {
         {
             return self.fail_read("The address gave a different script than the one being updated.");
         }
-        if meta.requires.is_empty() {
+        if meta.files().is_empty() {
             self.end_read();
-            self.hub.pending = Some(Pending { source: text.to_string(), require: String::new(), meta });
+            self.hub.pending = Some(Pending { source: text.to_string(), require: String::new(), resources: String::new(), meta });
             self.show_pending();
             return Ok(());
         }
-        let urls = strings(&meta.requires);
+        #[cfg(target_os = "macos")]
+        if let (Some(f), Some(first)) = (self.hub.fetch.as_mut(), meta.files().first()) {
+            f.stage = Stage::Requires;
+            f.source = text.to_string();
+            f.meta = Some(meta);
+            self.busy("Reading the files the script needs through this profile…");
+            return self.ask_file(first);
+        }
+        let (urls, more) = (strings(&meta.requires), strings(&meta.resources.iter().map(|(_, url)| url.clone()).collect::<Vec<_>>()));
         // The page does the fetching: its own network, so a proxied profile stays on its proxy.
         let js = format!(
-            "window.__wispReq={{done:false,fail:null,texts:[],finished:'no'}};(async()=>{{const R=window.__wispReq;try{{const us={urls};\
-             for(let i=0;i<us.length;i++){{const r=await fetch(us[i],{{credentials:'omit'}});\
-             if(!r.ok)throw new Error(us[i]+' answered HTTP '+r.status);R.texts[i]=await r.text();}}}}\
+            "window.__wispReq={{done:false,fail:null,texts:[],res:[],finished:'no'}};(async()=>{{const R=window.__wispReq;try{{const us={urls},more={more};\
+             const get=async u=>{{const r=await fetch(u,{{credentials:'omit'}});if(!r.ok)throw new Error(u+' answered HTTP '+r.status);return r;}};\
+             for(const u of us)R.texts.push(await(await get(u)).text());\
+             for(const u of more){{const b=await(await get(u)).blob();R.res.push(await new Promise((ok,no)=>{{const f=new FileReader();\
+             f.onload=()=>ok(f.result);f.onerror=()=>no(new Error(u));f.readAsDataURL(b);}}));}}}}\
              catch(e){{R.fail=String((e&&e.message)||e);}}R.done=true;R.finished='yes';}})();"
         );
         let Some(f) = self.hub.fetch.as_mut() else { return Ok(()) };
@@ -358,14 +470,22 @@ impl App {
         if Instant::now() >= f.deadline {
             return self.fail_read("Reading the script took too long, so it was not installed.");
         }
-        if matches!(f.stage, Stage::Requires) && Instant::now() >= f.next_poll {
-            f.next_poll = Instant::now() + POLL;
+        if Instant::now() < f.next_poll {
+            return Ok(());
+        }
+        f.next_poll = Instant::now() + POLL;
+        #[cfg(target_os = "macos")]
+        if crate::mac::downloads::read_size(&f.profile) > us::MAX_REQUIRE_TOTAL as u64 {
+            return self.fail_read("That script or a file it needs is too big.");
+        }
+        #[cfg(not(target_os = "macos"))]
+        if matches!(f.stage, Stage::Requires)
+            && let Some(p) = self.live.get(&f.profile)
+        {
             let (tx, who) = (self.proxy.clone(), f.profile.clone());
-            if let Some(p) = self.live.get(&f.profile) {
-                let _ = p.view.evaluate_script_with_callback("window.__wispReq||null", move |raw| {
-                    let _ = tx.send_event(Msg::Read(who.clone(), Read::Poll, raw));
-                });
-            }
+            let _ = p.view.evaluate_script_with_callback("window.__wispReq||null", move |raw| {
+                let _ = tx.send_event(Msg::Read(who.clone(), Read::Poll, raw));
+            });
         }
         Ok(())
     }
@@ -377,9 +497,10 @@ impl App {
         let old = self.hub.library.get(&us::id_for(m));
         let mut matches: Vec<String> = m.matches.iter().chain(&m.includes).cloned().collect();
         matches.truncate(30);
+        // Each alone, so that a stray bracket cannot pass, and together as they will run.
         let mut checks = vec![p.source.clone()];
         if !p.require.is_empty() {
-            checks.push(p.require.clone());
+            checks.extend([p.require.clone(), us::joined(&p.require, &p.source)]);
         }
         let info = format!(
             "{{name:{},version:{},description:{},matches:{},excludes:{},grants:{},runAt:{},noframes:{},requires:{},warnings:{},replaces:{},checks:[{}]}}",
@@ -391,8 +512,8 @@ impl App {
             strings(&m.grants),
             us::js_string(m.run_at.word()),
             m.no_frames,
-            strings(&m.requires),
-            strings(&m.warnings),
+            strings(&m.files()),
+            strings(&m.warnings.iter().cloned().chain(m.notes()).collect::<Vec<_>>()),
             old.map_or("null".to_string(), |o| us::js_string(&o.meta.version)),
             checks.iter().map(|c| us::js_string(c)).collect::<Vec<_>>().join(",")
         );
@@ -430,6 +551,12 @@ impl App {
             })
             .collect();
         self.ui_call(&format!("scriptlist([{}],{})", items.join(","), us::js_string(&profile)));
+        if let Some(view) = self.active_view() {
+            let tx = self.proxy.clone();
+            let _ = view.evaluate_script_with_callback("window.__wispMenu?window.__wispMenu():[]", move |raw| {
+                let _ = tx.send_event(Msg::Read(profile.clone(), Read::Menu, raw));
+            });
+        }
     }
 
     /// Sidebar commands of the hub. Returns false for a command that is not one of its own.
@@ -470,6 +597,12 @@ impl App {
                 self.hub.library.remove(arg)?;
                 self.send_scripts();
             }
+            "script_menu" => {
+                let (profile, number) = arg.split_once(':').and_then(|(p, n)| Some((p, n.parse::<u32>().ok()?))).ok_or("bad script command")?;
+                if let Some(view) = self.active_view().filter(|_| self.active.as_deref() == Some(profile)) {
+                    view.evaluate_script(&format!("window.__wispMenu&&window.__wispMenu('{number}')"))?;
+                }
+            }
             "script_view" => {
                 let s = self.hub.library.get(arg).ok_or("There is no such script.")?;
                 let mut text: String = s.source.chars().take(VIEW_LIMIT).collect();
@@ -492,29 +625,19 @@ impl App {
                 if self.hub.fetch.is_some() {
                     return Err("Another script is still being read.".into());
                 }
-                if meta.requires.is_empty() {
-                    self.hub.pending = Some(Pending { source: arg.to_string(), require: String::new(), meta });
+                if meta.files().is_empty() {
+                    self.hub.pending = Some(Pending { source: arg.to_string(), require: String::new(), resources: String::new(), meta });
                     self.show_pending();
                 } else {
                     // Its @require files are fetched by the visible profile's current page.
                     let profile = self.active.clone().ok_or("Open a profile first: the script's @require files are fetched through it.")?;
-                    self.hub.fetch = Some(Fetch {
-                        profile,
-                        back: None,
-                        navigated: false,
-                        stage: Stage::Text,
-                        deadline: Instant::now() + READ_LIMIT,
-                        next_poll: Instant::now(),
-                        update_of: None,
-                        source: String::new(),
-                        meta: None,
-                    });
+                    self.hub.fetch = Some(Fetch::new(&profile, None, false, None));
                     self.got_source(arg, None)?;
                 }
             }
             "script_install" => {
                 let p = self.hub.pending.take().ok_or("There is nothing to install.")?;
-                self.hub.library.install(&p.source, &p.require)?;
+                self.hub.library.install(&p.source, &p.require, &p.resources)?;
                 self.ui_call(&format!("scriptinstalled({})", us::js_string(&p.meta.name)));
                 self.send_scripts();
             }

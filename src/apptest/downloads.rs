@@ -14,7 +14,7 @@ impl Lab {
         self.app.root.join(".downloads")
     }
 
-    fn page_runs(&mut self, name: &str, js: &str) -> Check {
+    pub(super) fn page_runs(&mut self, name: &str, js: &str) -> Check {
         self.act(|app| app.live[name].view.evaluate_script(js).map_err(|e| e.to_string()))?
     }
 
@@ -89,28 +89,65 @@ impl Lab {
         })?;
         self.check("a profile with a proxy downloads through it, or not at all", |lab| {
             for kind in [Kind::Socks5, Kind::Http] {
-                let (name, mock) = (kind.word(), relay::upstream(kind, lab.site.port, "alice", "s3cret"));
-                lab.say(&format!("newprofile:{name}\t{name}\t127.0.0.1\t{}\talice\ts3cret", mock.port))?;
+                let (word, mock) = (kind.word(), relay::upstream(kind, lab.site.port, "alice", "s3cret"));
+                let name = &format!("files-{word}");
+                lab.say(&format!("newprofile:{name}\t{word}\t127.0.0.1\t{}\talice\ts3cret", mock.port))?;
                 lab.say(&format!("go:http://{FAR}/title?Far"))?;
                 lab.until("the page", |app, _| (app.live.get(name)?.title.1 == "Far").then_some(()))?;
                 // The host is known to the proxy only.
                 lab.page_runs(name, &format!("location.href = 'http://{FAR}/dl/{name}.bin'"))?;
                 lab.arrives(&format!("{name}.bin"), b"a file")?;
                 ensure(mock.asked().iter().any(|a| a.contains(FAR)), "the file did not come through the proxy")?;
-                // A dead proxy, and a file that the Mac could reach without one.
-                lab.say(&format!("netset:{name}\t{name}\t127.0.0.1\t9\talice\ts3cret"))?;
+                // An address the Mac could reach without the proxy, in every way a page can ask for a file.
+                let ear = Outside::start()?;
+                for (n, how) in ["location.href = TO", "(() => { const a = document.createElement('a'); a.href = TO; a.download = ''; a.click(); })()"].iter().enumerate() {
+                    lab.page_runs(name, &how.replace("TO", &format!("'{}/dl/{word}{n}.bin'", ear.base)))?;
+                    lab.arrives(&format!("{word}{n}.bin"), b"a file")?;
+                }
+                ensure(ear.heard() == 0, "a file came round the proxy")?;
+                lab.say(&format!("netset:{name}\t{word}\t127.0.0.1\t9\talice\ts3cret"))?;
                 lab.until("the profile to wake", |app, _| app.live.contains_key(name).then_some(()))?;
-                lab.idle(500); // its page never comes
-                let from = lab.site.seen().len();
-                let to = format!("{}/dl/{name}-direct.bin", lab.site.base());
-                lab.page_runs(name, &format!("(() => {{ const a = document.createElement('a'); a.href = '{to}'; a.download = ''; a.click(); }})(); location.href = '{to}'"))?;
+                lab.say(&format!("go:{}/dl/{word}-dead.bin", ear.base))?;
                 lab.idle(1500);
-                ensure(!lab.site.seen()[from..].iter().any(|(p, _)| p.contains("direct")), "it went round the dead proxy")?;
-                ensure(!lab.on_disk().iter().any(|n| n.contains("direct")), "a file came with a dead proxy")?;
+                ensure(ear.heard() == 0, "a file came round the dead proxy")?;
+                ensure(!lab.on_disk().iter().any(|n| n.contains("dead")), "a file came with a dead proxy")?;
+                // The ear does hear: without a proxy it is asked.
+                lab.say(&format!("netset:{name}\tnone\t\t\t\t"))?;
+                lab.until("the profile to wake", |app, _| app.live.contains_key(name).then_some(()))?;
+                lab.say(&format!("go:{}/dl/{word}-none.bin", ear.base))?;
+                lab.until("the ear to hear", |_, _| (ear.heard() > 0).then_some(()))?;
                 lab.say(&format!("del:{name}"))?;
             }
             Ok(())
         })
+    }
+}
+
+/// This Mac by its name on the network, which WebKit does give to a proxy, unlike 127.0.0.1. The test
+/// proxies take everything to the test site, so what is heard here went round them.
+pub(super) struct Outside {
+    pub base: String,
+    heard: Arc<AtomicUsize>,
+}
+
+impl Outside {
+    pub fn start() -> Result<Outside, String> {
+        let fail = |e: std::io::Error| e.to_string();
+        let out = std::process::Command::new("/usr/sbin/scutil").args(["--get", "LocalHostName"]).output().map_err(fail)?;
+        let listener = TcpListener::bind("[::]:0").map_err(fail)?;
+        let base = format!("http://{}.local:{}", String::from_utf8_lossy(&out.stdout).trim(), listener.local_addr().map_err(fail)?.port());
+        let heard = Arc::new(AtomicUsize::new(0));
+        let count = heard.clone();
+        thread::spawn(move || {
+            for _ in listener.incoming() {
+                count.fetch_add(1, SeqCst);
+            }
+        });
+        Ok(Outside { base, heard })
+    }
+
+    pub fn heard(&self) -> usize {
+        self.heard.load(SeqCst)
     }
 }
 

@@ -85,6 +85,22 @@ number. A profile is not put to sleep to save memory while it downloads; if you 
 stops and what there was of it is removed. macOS checks a downloaded app before its first start, as with other browsers. At most 20 at
 once for each profile.
 
+## Userscripts (Windows, macOS, Linux)
+
+Settings > Scripts. Open a `.user.js` address in a profile, or paste a script, and wisp shows what it is, where it runs, what it uses and
+which files it loads before you install it. Each script can be off everywhere or for one profile, and is read again from its address only
+when you press Update. A change counts from the profile's next wake; "Restart this profile" does that at once. wisp reads scripts and the files they
+need (`@require`, `@resource`) through the profile that is open, so through its proxy.
+
+A script can read and change every page it runs on, with your logins there. Install only what you trust. Scripts run in the page itself,
+so the page can also see what a script does, and:
+
+- what a script saves (`GM_setValue`) is kept in that site's own storage in that profile. It is there again on the next visit, separate for
+  each site and profile, goes with the site's data, and the site can read it: do not give a script a password to keep.
+- a script's requests (`GM_xmlhttpRequest`) go out as the page's own, through the profile's proxy, and reach other sites only where those let any page read them.
+- the commands a script puts in a menu are under its name in the Scripts panel, for the page that is open.
+- `GM_cookie`, `GM_webRequest` and tab functions are not there; the install panel says so for a script that asks for them.
+
 ## Bookmarks and history (Windows, macOS, Linux)
 
 The star by the page's controls adds the page you are on, or takes it off (Cmd+D on macOS). "Bookmarks and history…" (Cmd+Y)
