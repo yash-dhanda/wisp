@@ -411,7 +411,7 @@ class Account(private val app: Application, private val context: Context, privat
 
     private fun clearState() {
         prefs.edit().clear().commit()
-        for (f in listOf("record", "version", "hash", "sent")) File(profiles.root, ".account_$f").delete()
+        for (f in listOf("record", "version", "hash", "sent", "older")) File(profiles.root, ".account_$f").delete()
     }
 
     // ---- the backup ----
@@ -498,12 +498,17 @@ class Account(private val app: Application, private val context: Context, privat
         val listed = list.map { it.id }.toSet()
         onMain {
             for (name in profiles.names()) if (text(name, "version") != null && text(name, "id") !in listed) forgetSaved(name)
-            if (AccountRecord.SHARED_ID !in listed) for (f in listOf("version", "hash", "sent")) sharedFile(f).delete()
         }
+        // No wisp deletes the shared record, and a server that keeps to its rules never has less of it than it had. One that
+        // does is not believed: nothing is taken, sent or forgotten, or an older copy would pass for a newer one from then on.
+        val common = list.firstOrNull { it.id == AccountRecord.SHARED_ID }
+        val seen = sharedVersion()
+        val back = common?.gone == true || seen > 0 && (common == null || common.version < seen)
+        if (back) sharedFile("older").createNewFile() else sharedFile("older").delete()
         val joining = !prefs.getBoolean("joined", false)
         val left = ArrayList<String>() // need a proxy, which this WebView cannot use
         for (e in list) {
-            if (e.id == AccountRecord.SHARED_ID) { pullShared(e, joining); continue }
+            if (e.id == AccountRecord.SHARED_ID) { if (!back) pullShared(e, joining); continue }
             val deleted = gone().firstOrNull { it.startsWith(e.id) }
             if (deleted != null) {
                 val parts = deleted.split(':')
@@ -590,13 +595,14 @@ class Account(private val app: Application, private val context: Context, privat
 
     private fun sharedFile(f: String) = File(profiles.root, ".account_$f")
 
+    private fun sharedVersion() = sharedFile("version").takeIf { it.isFile }?.readText()?.toLongOrNull() ?: 0
+
     private fun sharedText(): String? = runCatching {
         String(AccountCrypto.openRecord(data!!, AccountRecord.SHARED_ID, sharedFile("version").readText().toLong(), sharedFile("record").readBytes()))
     }.getOrNull()
 
     private fun pullShared(e: Entry, joining: Boolean) {
-        val have = sharedFile("version").takeIf { it.isFile }?.readText()?.toLongOrNull() ?: 0
-        if (e.gone || e.version <= have) return
+        if (e.gone || e.version <= sharedVersion()) return
         val got = request("GET", "/records/${e.id}")
         val version = got.version ?: return
         val plain = String(AccountCrypto.openRecord(data!!, e.id, version, got.body))
@@ -715,16 +721,18 @@ class Account(private val app: Application, private val context: Context, privat
 
     /** Bookmarks, home page or search differ from what the server was last given. */
     private fun sharedUnsaved(): Boolean {
+        if (sharedFile("older").exists()) return true // what is here may be the only good copy
         val base = sharedText()
         return AccountRecord.hash(onMain { hub.sharedContent(base) }) != sharedFile("hash").takeIf { it.isFile }?.readText()
     }
 
     private fun pushShared(): Boolean {
+        if (sharedFile("older").exists()) return false
         val base = sharedText()
         val plain = onMain { hub.sharedContent(base) }
         val hash = AccountRecord.hash(plain)
         if (sharedFile("hash").takeIf { it.isFile }?.readText() == hash) return true
-        val before = sharedFile("version").takeIf { it.isFile }?.readText()?.toLongOrNull() ?: 0
+        val before = sharedVersion()
         if (plain.toByteArray().size > AccountCrypto.UNPACKED_MAX) return false // the others could not read it
         val sealed = AccountCrypto.sealRecord(data!!, AccountRecord.SHARED_ID, before + 1, plain.toByteArray())
         sharedFile("sent").writeText(hash)

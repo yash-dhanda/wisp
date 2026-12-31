@@ -833,6 +833,57 @@ class AccountTest {
         }
     }
 
+    /**
+     * A server that was tampered with cannot bring an older copy of the bookmarks back, also after it first left the record out or
+     * called it deleted: sent again as version 1, the phone would forget what it has seen.
+     */
+    @Test fun anOlderCopyOfTheBookmarksIsRefusedHoweverTheServerGoesAboutIt() {
+        ready()
+        Clash().use { clash ->
+            val old = "https://old.example/"
+            val new = "https://new.example/"
+            fun marked() = main { hub.profiles.bookmarks().map { it.url } }
+            fun mark(url: String) = main { hub.applyShared(AccountRecord.Shared(listOf(Bookmark(url, "kept")), null, null), merge = true) }
+            fun shared(f: String) = File(hub.profiles.root, ".account_$f")
+            main { hub.account.required = false; hub.account.api = clash.api; hub.profiles.create("work") }
+            signIn("work", "kept")
+            val user = someone("s")
+            makeAccount(user)
+            mark(old); sync()
+            val oldVersion = shared("version").readText().toLong()
+            val oldBytes = shared("record").readBytes()
+            main { hub.removeBookmark(old) }
+            mark(new); sync()
+            val version = shared("version").readText().toLong()
+            val work = """{"id":"${text("work", "id")}","version":${text("work", "version")}}"""
+            fun listing(sharedEntry: String?) = """{"records":[${listOfNotNull(work, sharedEntry).joinToString()}]}"""
+            fun entry(v: Long, gone: Boolean = false) = """{"id":"${AccountRecord.SHARED_ID}","version":$v,"gone":$gone}"""
+
+            for (tampered in listOf(listing(null), listing(entry(version + 5, gone = true)), listing(entry(oldVersion)))) {
+                clash.list = tampered
+                syncFails()
+                assertEquals(listOf(new), marked())
+                assertEquals("what was seen is not forgotten", "$version", shared("version").takeIf { it.isFile }?.readText())
+            }
+            // Then the older copy itself.
+            clash.list = listing(entry(oldVersion))
+            clash.newer = Triple(AccountRecord.SHARED_ID, oldVersion, oldBytes)
+            syncFails()
+            assertEquals(listOf(new), marked())
+            // What may be the only good copy does not go without a question.
+            main { hub.account.logOut() }
+            waitFor("the answer to log out") { hub.account.state.busy == null && (hub.account.state.unsaved.isNotEmpty() || !hub.account.state.active) }
+            assertEquals(listOf("the bookmarks"), hub.account.state.unsaved)
+            main { hub.account.keepProfiles() }
+            // A server that is right again is believed again.
+            clash.list = null; clash.newer = null
+            sync()
+            assertEquals(listOf(new), marked())
+            main { hub.removeBookmark(new) }
+            cleanUp()
+        }
+    }
+
     // ---- the second review's findings (docs/android-accounts-findings.md) ----
 
     private fun serverRecord(user: String, id: String): Map<*, *> = Device(user).let { d -> d.logIn(); d.read(id).also { d.call("POST", "/release") } }
