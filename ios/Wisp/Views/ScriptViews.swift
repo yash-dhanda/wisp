@@ -45,6 +45,8 @@ struct IdentityView: View {
 struct ScriptListView: View {
     @EnvironmentObject private var hub: Hub
     @ObservedObject var scripts: Scripting
+    /// Leaves the settings for Greasy Fork, in the profile on screen.
+    var find: (() -> Void)?
     @State private var source = ""
 
     var body: some View {
@@ -64,6 +66,7 @@ struct ScriptListView: View {
                     scripts.offer(source, url: "", profile: hub.state.active)
                 }
                 .disabled(source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                if let find, hub.state.active != nil { Button("Find scripts on Greasy Fork", action: find) }
             }
         }
         .navigationTitle("Userscripts")

@@ -77,7 +77,7 @@ final class FeatureScreens: XCTestCase {
         go(site.base + "one")
         XCTAssertTrue(shows("/one"))
         tap(app.buttons["Menu"], "Menu")
-        tap(app.buttons["Page Settings"], "Page Settings")
+        tap(app.buttons["Page"], "Page")
         picture("menu")
         tap(app.buttons["Console"], "Console")
         let line = app.textFields["consoleCode"]
@@ -207,7 +207,7 @@ final class FeatureScreens: XCTestCase {
         XCTAssertTrue(shows("/words"))
         let small = app.webViews.staticTexts["/words"].frame.height
         tap(app.buttons["Menu"], "Menu")
-        tap(app.buttons["Page Settings"], "Page Settings")
+        tap(app.buttons["Page"], "Page")
         tap(button(containing: "Text Size"), "Text Size")
         tap(app.buttons["200%"], "200%")
         sleep(1)
@@ -269,7 +269,7 @@ final class FeatureScreens: XCTestCase {
         tap(app.navigationBars.buttons["Save"], "Save")
         // Follow proxy too: with no answer from the proxy there is nothing to follow, and nothing goes direct.
         tap(app.buttons["Menu"], "Menu")
-        tap(app.buttons["Page Settings"], "Page Settings")
+        tap(app.buttons["Page"], "Page")
         tap(app.buttons["Identity…"], "Identity")
         let follow = app.switches["Follow proxy"].firstMatch
         XCTAssertTrue(follow.waitForExistence(timeout: 8))

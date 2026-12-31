@@ -103,12 +103,19 @@ struct BrowserView: View {
                     .accessibilityLabel("Script button")
                     .accessibilityValue(s.scriptRuns ? "Running" : "Off")
                 }
-                // The switcher button shows how many profiles are awake, like a browser's tab count.
-                Button(action: openSwitcher) {
+                // The switcher button shows how many profiles are awake, like a browser's tab count. Held, it offers the one before.
+                Menu {
+                    if let previous = s.previous, s.all.contains(previous), previous != active {
+                        Button { hub.openPrevious() } label: { Label("Back to \(previous)", systemImage: "arrow.uturn.backward") }
+                    }
+                    Button(action: openSwitcher) { Label("Show Profiles", systemImage: "square.on.square") }
+                } label: {
                     Text("\(s.live.count)")
                         .font(.footnote.bold())
                         .frame(minWidth: 24, minHeight: 24)
                         .overlay(RoundedRectangle(cornerRadius: 6).stroke(lineWidth: 2))
+                } primaryAction: {
+                    openSwitcher()
                 }
                 .accessibilityLabel("\(s.live.count) profiles awake. Show profiles")
                 Menu {
@@ -140,7 +147,24 @@ struct BrowserView: View {
                         Button { openData(active) } label: {
                             Label(s.counting ? "Data Used: \(formatBytes(s.dataSession[active] ?? 0))…" : "Data Used…", systemImage: "chart.bar")
                         }
-                        Menu("Page Settings") {
+                        Menu("Page") {
+                            Button { hub.forward() } label: { Label("Forward", systemImage: "chevron.forward") }
+                            if let page = s.sites[active], let link = URL(string: stripTracking(page)) {
+                                ShareLink(item: link) { Label("Share Link…", systemImage: "link") }
+                            }
+                            if s.all.count > 1 {
+                                Menu("Open in Another Profile") {
+                                    ForEach(s.all.filter { $0 != active }, id: \.self) { other in Button(other) { hub.openPage(in: other) } }
+                                }
+                            }
+                            Button { hub.printPage() } label: { Label("Print or Save as PDF…", systemImage: "printer") }
+                            if let page = s.sites[active] {
+                                if page == s.startPage {
+                                    Button("New Profiles Start on Search") { hub.setStartPage(nil) }
+                                } else {
+                                    Button("New Profiles Start on This Page") { hub.setStartPage(page) }
+                                }
+                            }
                             TextSizeMenu(profile: active)
                             Button("Identity…") { hub.scripting.identityOf = IdentityTarget(profile: active) }
                             if s.console == nil {
@@ -161,6 +185,11 @@ struct BrowserView: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
             .background(.bar)
+            // A swipe along the bar goes to the next or previous awake profile.
+            .simultaneousGesture(DragGesture(minimumDistance: 50).onEnded { drag in
+                guard !editing, abs(drag.translation.width) > 2 * abs(drag.translation.height) else { return }
+                hub.step(drag.translation.width < 0 ? 1 : -1)
+            })
         }
     }
 

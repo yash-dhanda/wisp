@@ -40,6 +40,9 @@ struct HubState {
     var counting = false
     /// The console under the page on screen, or nil when it has none.
     var console: ConsoleLog?
+    var startPage: String?
+    var google = false
+    var pull = true
     /// The script button: whether wisp has one, whether it can be used on the page on screen, whether it runs there.
     var scriptHave = false
     var scriptCan = false
@@ -82,6 +85,8 @@ final class Hub: NSObject, ObservableObject {
     var lookup: NameLookup? { didSet { reroute() } }
     /// Asks the user about share links: the text they came in, and the profile it was in. False when there are none.
     var takeShareLink: ((_ text: String, _ from: String?) -> Bool)?
+    /// Asks the user for a site's name and password; the tests answer for them.
+    var askLogin: ((_ place: String) async -> (String, String)?)?
     /// Whether a newer wisp is out. Asks nothing until WispApp starts it.
     private(set) lazy var updates = UpdateCheck(profiles: profiles)
     /// The account these profiles belong to. The app sets it; from then on no page opens unless someone is logged in.
@@ -250,6 +255,7 @@ final class Hub: NSObject, ObservableObject {
         view.allowsBackForwardNavigationGestures = true
         view.allowsLinkPreview = proxy.kind == .none // a preview is a page load of its own
         view.isFindInteractionEnabled = true
+        pullToRefresh(view)
         view.pageZoom = Double(profiles.textSize(name)) / 100
         let l = Live(view: view, used: 0)
         l.history = profiles.history(name)
@@ -262,7 +268,8 @@ final class Hub: NSObject, ObservableObject {
         owner[ObjectIdentifier(view)] = name
         account?.touch(name)
         ads.watch(view, adsOn: profiles.adsOn(name), url: profiles.lastUrl(name))
-        let url = URL(string: profiles.lastUrl(name) ?? home) ?? URL(string: home)!
+        let start = profiles.lastUrl(name) ?? profiles.startPage() ?? (profiles.setting("google") == nil ? home : google)
+        let url = URL(string: start) ?? URL(string: home)!
         let load: () -> Void = { [weak self] in
             guard let self else { return }
             guard let cookies = self.waiting.removeValue(forKey: name) else {
@@ -350,7 +357,7 @@ final class Hub: NSObject, ObservableObject {
     }
 
     /// WebKit refuses while a just-closed page still holds the store: try again a little later.
-    private func removeStore(_ id: UUID, tries: Int) {
+    func removeStore(_ id: UUID, tries: Int) {
         WKWebsiteDataStore.remove(forIdentifier: id) { [weak self] error in
             guard error != nil, tries > 1 else { return }
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
@@ -688,7 +695,7 @@ final class Hub: NSObject, ObservableObject {
 
     func go(_ input: String) {
         if !parseLinks(input).isEmpty, takeShareLink?(input, active) == true { return }
-        guard let s = addressOf(input), let url = URL(string: s) else { return }
+        guard let s = addressOf(input, google: profiles.setting("google") != nil), let url = URL(string: s) else { return }
         if let a = active, let l = live[a], l.filling { l.wanted = url; return }
         if let a = active { live[a]?.seen = nil } // asked for by hand: list it, even straight after forgetting it
         if let a = active, let l = live[a] { load(url, in: l) }
@@ -714,6 +721,12 @@ final class Hub: NSObject, ObservableObject {
             view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
             container.addSubview(view)
         }
+    }
+
+    func forgetImage(_ name: String) {
+        images.removeValue(forKey: name)
+        imageLoaded.remove(name)
+        snapshots += 1
     }
 
     func snapshotActive() { if let a = active { snapshot(a) } }
@@ -823,6 +836,7 @@ final class Hub: NSObject, ObservableObject {
     }
 
     private func changed(_ view: WKWebView) {
+        if !view.isLoading { view.scrollView.refreshControl?.endRefreshing() }
         if let name = owner[ObjectIdentifier(view)] {
             if let u = live[name].flatMap(shownAddress), u != profiles.lastUrl(name) { profiles.setLastUrl(name, u); account?.touch(name) }
             if !view.isLoading, let url = address(view), live[name]?.seen != url {
@@ -863,6 +877,9 @@ final class Hub: NSObject, ObservableObject {
             dataAll: dataAll,
             counting: data.counting,
             console: active.flatMap { live[$0]?.console },
+            startPage: profiles.startPage(),
+            google: profiles.setting("google") != nil,
+            pull: profiles.setting("no_pull") == nil,
             scriptHave: scriptButton.have,
             scriptCan: active.flatMap { live[$0] }.flatMap { pageHost($0.view) } != nil,
             scriptRuns: active.flatMap { live[$0]?.pressing } ?? false
@@ -924,12 +941,15 @@ extension Hub: WKNavigationDelegate {
 
     /// A proxied profile's page failed to load: say so. There is no other way out for it to try.
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        webView.scrollView.refreshControl?.endRefreshing()
         ads.shows(webView, address(webView)) // the page that was there stays
         guard let name = owner[ObjectIdentifier(webView)] else { return }
         let e = error as NSError
         if e.code == NSURLErrorCancelled || e.domain == "WebKitErrorDomain" { return } // stopped, or became a download
         let known = helperFailure(name, e)
-        if proxies.isProxied(name) {
+        if untrusted(e) {
+            message = "\(name): the page did not load: its security certificate is not trusted."
+        } else if proxies.isProxied(name) {
             message = "\(name): the page did not load through its proxy. wisp does not use the normal connection instead. \(known?.why ?? "Check the proxy, or the address (error \(e.code)).")"
         } else if let known, known.dns {
             message = "\(name): the page did not load. \(known.why)"
@@ -989,14 +1009,14 @@ extension Hub: WKUIDelegate {
 }
 
 extension Hub {
-    private func topController() -> UIViewController? {
+    func topController() -> UIViewController? {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         var top = scenes.lazy.compactMap { $0.keyWindow }.first?.rootViewController
         while let next = top?.presentedViewController { top = next }
         return top
     }
 
-    private func isActive(_ webView: WKWebView) -> Bool {
+    func isActive(_ webView: WKWebView) -> Bool {
         guard let name = owner[ObjectIdentifier(webView)] else { return false }
         return name == active
     }
