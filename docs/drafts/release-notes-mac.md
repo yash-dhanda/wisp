@@ -7,7 +7,7 @@ Draft, not released. The website's shorter form is `MAC` in `site/build.py`, cha
 **A developer console and a script button.**
 
 - **Developer console:** F12, Cmd+Option+I or Ctrl+Option+I, or the menu, opens the web engine's own console for the page on screen.
-- **Script button,** in the sidebar and the menu bar. It does nothing until you click it or add a website. Where it runs, every 2 seconds it enables the first disabled button and presses the first button on the page, also **Buy, Send or Delete**. A click runs it in that profile while you stay on that site; click again to stop. It does not run in frames.
+- **Script button,** in the sidebar and the menu bar. It does nothing until you click it or add a website. Where it runs, every 2 seconds it enables the first disabled button and presses the first button on the page, also **Buy, Send or Delete**. A click runs it in that profile until you leave that site or the profile sleeps; click again to stop. It does not run in frames.
 - **Websites where it always runs:** paste a link and it runs on that host, with or without `www.`, in every profile. The list stays on this Mac.
 - The log in and account screens ask whether you want the button, with the switch on. Off takes it away and the list does nothing. You can change it in settings.
 

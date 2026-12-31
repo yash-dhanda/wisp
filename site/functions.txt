@@ -109,7 +109,7 @@ Paste your own | wma | Paste a whole script and review it before it is added.
 Off for some profiles | wma | Switch a script off in the profiles that should not run it.
 
 # Script button
-+The script button | wma | Like an extension's button, and nothing runs until you use it. Click it and the page in front gets a small script that every 2 seconds enables the first disabled button and presses the first button, also Buy, Send or Delete. It runs in that profile while you stay on that site, not in frames. Click again to stop.
++The script button | wma | Like an extension's button, and nothing runs until you use it. Click it and the page in front gets a small script that every 2 seconds enables the first disabled button and presses the first button, also Buy, Send or Delete. It runs in that profile until you leave that site or the profile sleeps, and not in frames. Click again to stop.
 +Websites where it always runs | wma | Paste a link and the script always runs on that host, with or without www, in every profile. Remove it to stop. The list stays on your device.
 +A switch for the button | wma | The screens to log in or make an account ask whether you want it, already set to on. Off takes the button away and the list does nothing. Change it in settings at any time.
 
