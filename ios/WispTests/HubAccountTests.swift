@@ -314,6 +314,74 @@ final class HubAccountTests: XCTestCase {
         XCTAssertTrue(p.hub.proxies.isProxied("work"), "it must not go out without the proxy")
     }
 
+    /// `p` has backed up `work`, then gives it a proxy, and `q` takes the account over before that is sent.
+    private func shutOutWithAProxy(_ p: Phone, _ q: Phone) async throws {
+        try p.make("work")
+        await p.signUp("yash-1")
+        await p.keeper.sync(.full)
+        XCTAssertNil(p.hub.setProxy("work", ProxySpec(kind: .socks5, host: "proxy.example", port: 1080)))
+        await q.logIn("yash-1")
+        await q.keeper.sync(.full)
+        await p.keeper.sync(.look)
+        XCTAssertEqual(p.keeper.phase, .moved)
+        XCTAssertEqual(p.names, ["work"])
+    }
+
+    func testAProxyKeptWhenShutOutStaysOnTheNameAtTheNextLogin() async throws {
+        let p = phone(), q = phone("Two")
+        try await shutOutWithAProxy(p, q)
+        await p.logIn("yash-1")
+        await p.keeper.sync(.full)
+        XCTAssertEqual(p.names, ["work"])
+        XCTAssertTrue(p.hub.proxies.isProxied("work"), "it must not go out without the proxy")
+        XCTAssertEqual(live, 1)
+        await q.logIn("yash-1")
+        await q.keeper.sync(.full)
+        XCTAssertEqual(q.names, ["work"])
+        XCTAssertTrue(q.hub.proxies.isProxied("work"), "and the account has the proxy now")
+    }
+
+    func testAProxyKeptWhenShutOutLocksTheAccountsNewerCopy() async throws {
+        let p = phone(), q = phone("Two")
+        try await shutOutWithAProxy(p, q)
+        q.hub.profiles.setLastUrl("work", "https://two.example/"); q.keeper.touch("work")
+        await q.keeper.sync(.full)
+        p.restart()
+        await p.logIn("yash-1")
+        await p.keeper.sync(.full)
+        XCTAssertEqual(p.names, ["work"])
+        XCTAssertTrue(p.hub.proxies.isProxied("work"), "it must not go out without the proxy")
+    }
+
+    func testAProxyKeptWhenShutOutOutlivesACancelledLogin() async throws {
+        let p = phone(), q = phone("Two")
+        try await shutOutWithAProxy(p, q)
+        await p.logIn("yash-1")
+        XCTAssertEqual(p.keeper.phase, .joining)
+        await p.keeper.cancelJoining()
+        XCTAssertEqual(p.names, ["work"])
+        await p.logIn("yash-1")
+        await p.keeper.sync(.full)
+        XCTAssertEqual(p.names, ["work"])
+        XCTAssertTrue(p.hub.proxies.isProxied("work"), "it must not go out without the proxy")
+    }
+
+    func testWhatStayedWhenShutOutIsNewToAnotherAccount() async throws {
+        let p = phone(), q = phone("Two"), r = phone("Three")
+        try r.make("home")
+        await r.signUp("other-1")
+        await r.keeper.sync(.full)
+        try await shutOutWithAProxy(p, q)
+        let old = try XCTUnwrap(q.hub.profiles.accountID("work"))
+        await p.logIn("other-1")
+        await p.keeper.sync(.full)
+        XCTAssertEqual(p.names, ["home", "work"])
+        XCTAssertNotEqual(p.hub.profiles.accountID("work"), old)
+        XCTAssertTrue(p.hub.proxies.isProxied("work"))
+        XCTAssertEqual(server.account("other-1")?.records[old]?.gone, nil)
+        XCTAssertEqual(server.account("other-1")?.records.filter { !$0.value.gone && $0.key != RecordFile.common }.count, 2)
+    }
+
     func testTheRecoveryCodeShutsTheOtherDeviceOut() async throws {
         let p = phone(), q = phone("Two")
         try p.make("work")

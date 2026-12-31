@@ -697,18 +697,24 @@ final class AccountKeeper: ObservableObject {
     // MARK: - Another device took over
 
     /// The server said, with status 200, that this device is replaced. What it never had is sent first, and only what it has
-    /// goes from here. Anything else stays, is named, and joins the next login as a profile of its own.
+    /// goes from here. Other changes keep their last backup for comparison when the same account returns.
     private func moveOut(_ who: OtherDevice?) async throws {
         guard let me, let data = secrets?.data else { return }
         phase = .moving
         other = who
         var kept: [Unsynced] = []
+        var keepIDs: Set<String> = []
         // Before the pages close: a cookie that lasts as long as its page is still there. A page may change with nothing to say
         // so, and nothing was asked of the server since: whatever was open since the last backup is compared.
         for name in profiles.names() where profiles.version(name) > 0 && !profiles.flag(name, Profiles.big)
             && (profiles.flag(name, Profiles.used) || profiles.flag(name, Profiles.awake) || hub.live[name] != nil) {
             let base = await base(of: name), now = try await hub.now(name, known: base?.profile)
-            if let base, hub.proxies.kept(name, by: base.profile.proxy), try await aside({ base.with(now).mark == base.mark }) { untouch(name) } else { kept.append(Unsynced(name: name, why: Self.late)) }
+            if let base, hub.proxies.kept(name, by: base.profile.proxy), try await aside({ base.with(now).mark == base.mark }) {
+                untouch(name)
+            } else {
+                kept.append(Unsynced(name: name, why: Self.late))
+                if hub.proxies.isProxied(name), base?.profile.locked == false { keepIDs.insert(name) }
+            }
         }
         let new = profiles.names().filter { profiles.version($0) == 0 }
         for (n, name) in new.enumerated() {
@@ -716,10 +722,9 @@ final class AccountKeeper: ObservableObject {
             if let trouble = try await send(name, me, data, nil) { kept.append(trouble) }
         }
         hub.closeAll()
-        let marks = profiles.bookmarks()
         // The bookmarks: sent when the account has none. Changes it does not have stay here and join the next login.
         do { if profiles.version(nil) == 0 { _ = try await sendCommon(me, data, nil) } } catch AccountFault.notActive(.replaced) {}
-        let unsentMarks = !marks.isEmpty && (note.marks || profiles.version(nil) == 0)
+        let unsentMarks = note.marks || (profiles.version(nil) == 0 && !profiles.bookmarks().isEmpty)
         for name in profiles.names() where profiles.flag(name, Profiles.big) && !kept.contains(where: { $0.name == name }) { kept.append(tooBig(name)) }
         try fuse("before removing")
         let staying = Set(kept.map(\.name))
@@ -729,16 +734,17 @@ final class AccountKeeper: ObservableObject {
             try fuse("removed one")
         }
         unsynced = kept
-        // Bookmarks that the account does not have stay on the disk all along, wherever wisp is stopped.
-        if unsentMarks { try profiles.dropRecord(nil) }
-        try forgetSession(bookmarksToo: !unsentMarks) { $0 = AccountNote(user: $0.user, moved: who ?? OtherDevice(device: "another device"), kept: kept) }
+        for name in keepIDs where profiles.exists(name) { touch(name) }
+        try forgetSession(bookmarksToo: !unsentMarks, keepIDs: keepIDs) {
+            $0 = AccountNote(user: $0.user, moved: who ?? OtherDevice(device: "another device"), kept: kept, marks: unsentMarks)
+        }
         phase = .moved
     }
 
-    /// No session any more. The profiles that stay belong to no account: a new one gets them as new ones.
-    private func forgetSession(bookmarksToo: Bool = true, _ change: (inout AccountNote) -> Void) throws {
+    /// End the session. Kept records retain their versions until the next login can compare account keys.
+    private func forgetSession(bookmarksToo: Bool = true, keepIDs: Set<String> = [], _ change: (inout AccountNote) -> Void) throws {
         let stay = profiles.names()
-        for name in stay { try profiles.forgetAccount(name) }
+        for name in stay where !keepIDs.contains(name) { try profiles.forgetAccount(name) }
         if bookmarksToo {
             hub.setBookmarks([])
             try profiles.dropRecord(nil)
@@ -865,6 +871,7 @@ final class AccountKeeper: ObservableObject {
         unsynced = []
         due = .full
         try await sort(data)
+        touched.formUnion(profiles.names().filter { profiles.flag($0, Profiles.used) })
         phase = place()
         run()
     }
@@ -929,8 +936,8 @@ final class AccountKeeper: ObservableObject {
             for name in self.profiles.names() where self.profiles.version(name) > 0 && self.profiles.flag(name, Profiles.waiting) && !self.touched.contains(name) {
                 self.hub.remove(name)
             }
-            try? self.profiles.dropRecord(nil)
-            try? self.forgetSession(bookmarksToo: false) { $0 = AccountNote() } // the bookmarks here stay
+            let keepIDs = Set(self.profiles.names().filter { self.profiles.flag($0, Profiles.used) && self.hub.proxies.isProxied($0) })
+            try? self.forgetSession(bookmarksToo: false, keepIDs: keepIDs) { $0 = AccountNote(marks: $0.marks) }
             self.phase = .start
         }
     }

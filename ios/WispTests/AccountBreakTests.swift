@@ -481,6 +481,27 @@ final class AccountBreakTests: XCTestCase {
         XCTAssertEqual(live, 4)
     }
 
+    func testRemovingAllBookmarksOfflineSurvivesTakeoverAndRestart() async throws {
+        let p = phone(), q = phone("Two")
+        let a = Page(url: "https://a.example/", title: "A")
+        let b = Page(url: "https://b.example/", title: "B")
+        await p.signUp("yash-1")
+        p.hub.setBookmarks([a]); p.keeper.touchBookmarks()
+        await p.keeper.sync(.full)
+        p.hub.removeBookmark(a.url)
+
+        await q.logIn("yash-1")
+        await q.keeper.sync(.full)
+        q.hub.setBookmarks([a, b]); q.keeper.touchBookmarks()
+        await q.keeper.sync(.full)
+        await p.keeper.sync(.look)
+        XCTAssertEqual(p.keeper.phase, .moved)
+        p.restart()
+        await p.logIn("yash-1")
+        await p.keeper.sync(.full)
+        XCTAssertEqual(p.hub.profiles.bookmarks(), [b])
+    }
+
     /// A bookmark removed on the other device does not come back when this one logs in again without a restart.
     func testARemovedBookmarkStaysRemoved() async throws {
         let p = phone(), q = phone("Two")
