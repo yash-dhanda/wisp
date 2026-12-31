@@ -2,6 +2,7 @@
 
 pub mod adblock;
 pub mod ask;
+pub mod console;
 pub mod downloads;
 pub mod handoff;
 pub mod mem;

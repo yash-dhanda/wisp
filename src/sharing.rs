@@ -558,6 +558,7 @@ impl App {
             // WebView2 refuses to open a folder it has open with others.
             .with_autoplay(self.bench)
             .with_javascript_disabled()
+            .with_devtools(false)
             .with_on_page_load_handler(move |event, url| {
                 if matches!(event, PageLoadEvent::Finished) {
                     let _ = tx.send_event(Msg::PorterAt(id, url));

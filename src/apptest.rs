@@ -39,6 +39,9 @@ mod scripts;
 #[path = "apptest/press.rs"]
 mod press;
 #[cfg(target_os = "macos")]
+#[path = "apptest/console.rs"]
+mod console;
+#[cfg(target_os = "macos")]
 #[path = "apptest/downloads.rs"]
 mod downloads;
 
@@ -87,6 +90,8 @@ pub fn run(only: &str) -> Check {
         "library" => lab.bookmarks(),
         "scripts" => lab.scripts(),
         "press" => lab.press(),
+        #[cfg(target_os = "macos")]
+        "console" => lab.console(),
         "share-route" => lab.share_route(),
         #[cfg(target_os = "macos")]
         "downloads" => lab.downloads(),

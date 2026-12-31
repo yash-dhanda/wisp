@@ -454,6 +454,8 @@ impl Host {
 
 struct Profile {
     view: WebView, // declared first so it drops before its context
+    #[cfg(target_os = "macos")]
+    pane: Option<mac::console::Pane>,
     _ctx: WebContext,
     /// Value of `App::tick` when this profile was last shown; lowest = first to be put to sleep.
     used: u64,
@@ -653,6 +655,7 @@ impl App {
                 .with_html(html)
                 .with_navigation_handler(move |url| own_page(&url, first.replace(false)))
                 .with_bounds(host.rects(true).0)
+                .with_devtools(false) // for pages only, and a debug build has it on by itself
                 .with_ipc_handler(move |req| drop(ipc.send_event(Msg::Ui(req.into_body())))),
         )?;
         #[cfg(target_os = "linux")]
@@ -814,6 +817,7 @@ impl App {
             "bookmark" => self.on_ui("star").map(|()| true),
             "reload" | "back" | "fwd" => self.on_ui(word).map(|()| false),
             "press" => self.on_ui("press").map(|()| true),
+            "console" => self.on_ui("console").map(|()| false),
             _ => self.page_said(&active, word),
         }
     }
@@ -991,6 +995,7 @@ impl App {
             .with_visible(false)
             .with_autoplay(self.bench)
             .with_bounds(self.host.rects(false).1)
+            .with_devtools(true)
             .with_initialization_script_for_main_only(PAGE_WINDOWS, false)
             // This profile's userscripts, in every frame. Fixed for the life of the webview: a script
             // changed meanwhile reaches the profile when it next wakes (see `scripthub`).
@@ -1091,6 +1096,12 @@ impl App {
             builder.with_profile_name(webview2_name(&dir)?).with_additional_browser_args(env_args)
         };
         let view = self.host.attach(builder)?;
+        #[cfg(target_os = "macos")]
+        let pane = mac::console::Pane::around(&view);
+        #[cfg(target_os = "macos")]
+        if let Some(pane) = &pane {
+            pane.show(false);
+        }
         #[cfg(windows)]
         win::remember_data(&view, &dir).map_err(|e| {
             format!("This WebView2 is too old to keep profiles apart ({e}). Update Microsoft Edge WebView2 Runtime.")
@@ -1169,7 +1180,7 @@ impl App {
         }
         let first = cfg!(windows).then(|| url.to_string());
         let asked = view.url().ok();
-        self.live.insert(name.to_string(), Profile { view, _ctx: ctx, used: 0, loading: Some(Instant::now()), first, next: None, asked, pressed: None, pressing: false, zoom, title: Default::default() });
+        self.live.insert(name.to_string(), Profile { view, #[cfg(target_os = "macos")] pane, _ctx: ctx, used: 0, loading: Some(Instant::now()), first, next: None, asked, pressed: None, pressing: false, zoom, title: Default::default() });
         self.touch(name, "la");
         self.estimate(true);
         Ok(())
@@ -1181,6 +1192,10 @@ impl App {
         let tick = self.tick;
         for (n, p) in &mut self.live {
             p.view.set_visible(n == name)?;
+            #[cfg(target_os = "macos")]
+            if let Some(pane) = &p.pane {
+                pane.show(n == name);
+            }
             if n == name {
                 p.used = tick;
             }
@@ -2033,6 +2048,14 @@ impl App {
             "back" => drop(self.active_view().map(|v| v.evaluate_script("history.back()")).transpose()?),
             "fwd" => drop(self.active_view().map(|v| v.evaluate_script("history.forward()")).transpose()?),
             "reload" => drop(self.active_view().map(|v| v.reload()).transpose()?),
+            "console" => {
+                if let Some(view) = self.active_view() {
+                    #[cfg(target_os = "macos")]
+                    if mac::console::is_open(view) { mac::console::close(view) } else { mac::console::open(view) }
+                    #[cfg(not(target_os = "macos"))]
+                    view.open_devtools();
+                }
+            }
             // The answer to a page's question: its number, "yes" or "no", "hush" or nothing, and the text.
             #[cfg(target_os = "macos")]
             "said" => {
@@ -2266,6 +2289,11 @@ impl App {
             self.host.hbox.set_child_packing(&widget, wide, wide, 0, gtk::PackType::Start);
         }
         for p in self.live.values() {
+            #[cfg(target_os = "macos")]
+            if let Some(pane) = &p.pane {
+                pane.place(content);
+                continue; // the page and its console share it between them
+            }
             let _ = p.view.set_bounds(content);
         }
     }
@@ -2674,7 +2702,7 @@ fn main() -> Res {
             return Ok(());
         }
         #[cfg(any(windows, target_os = "macos"))]
-        ["--apptest"] | ["--apptest", "second-lock" | "proxy-change" | "share-route" | "accounts" | "upgrade" | "library" | "scripts" | "downloads" | "outside" | "asks" | "press" | "screens" | "iphone" | "stress"] => {
+        ["--apptest"] | ["--apptest", "second-lock" | "proxy-change" | "share-route" | "accounts" | "upgrade" | "library" | "scripts" | "downloads" | "outside" | "asks" | "press" | "console" | "screens" | "iphone" | "stress"] => {
             if let Err(failed) = apptest::run(args.get(1).map_or("", String::as_str)) {
                 println!("FAIL {failed}");
                 std::process::exit(1);

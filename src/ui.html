@@ -555,6 +555,7 @@
     <button class="btn" id="o-marks" title="Your bookmarks, and where this profile has been">Bookmarks and history…</button>
     <button class="btn" id="o-scripts" title="Userscripts: add, switch on and off, update">Scripts…</button>
     <button class="btn" id="o-press" title="The script button by the page's controls, and the websites where its script always runs">Script button…</button>
+    <button class="btn" id="o-console" title="The developer console of the page in front (F12)" onclick="post('console')">Console</button>
     <button class="btn" id="o-add" title="Add a profile someone sent you as a link">Add a shared profile…</button>
   </div>
 </section>
@@ -1203,6 +1204,7 @@
   // Cmd on macOS (where the menu bar usually takes these first), Ctrl elsewhere. Never Control on
   // a Mac: there Control+K and Control+F are text editing keys.
   document.addEventListener('keydown', e => {
+    if (e.key === 'F12' && !MAC()) { e.preventDefault(); return post('console'); } // the Mac's is in its menu bar
     if (A.gate || A.open) return acctKey(e);
     if (X.open) return shareKey(e);
     if (SC.open) return scriptKey(e);

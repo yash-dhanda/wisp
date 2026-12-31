@@ -13,7 +13,7 @@ native-tls = "0.2"
 pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
 sha2 = "0.10"
 tao = "0.37.2"
-wry = "0.57.2"
+wry = { version = "0.57.2", features = ["devtools"] } # the console, in release builds too
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.18"
