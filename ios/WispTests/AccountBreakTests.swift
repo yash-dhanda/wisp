@@ -183,6 +183,30 @@ final class AccountBreakTests: XCTestCase {
         XCTAssertEqual(end, .done)
     }
 
+    /// What the server refused is not on its way: the next backup sends what is here now, once, not the refused one first.
+    func testARefusedUploadIsNotSentAgain() async throws {
+        for (status, code) in [(413, "big"), (413, "full")] {
+            server.change("yash-1") { $0 = nil }
+            server.play(nil)
+            let p = phone()
+            try p.make("work", url: "https://one.example/")
+            await p.signUp("yash-1")
+            await p.keeper.sync(.full)
+            change(p, "work", "https://two.example/")
+            server.play { $0.hasPrefix("PUT") ? .answer(status, "{\"error\":\"Too much.\",\"code\":\"\(code)\"}") : nil }
+            await p.keeper.sync(.full)
+            XCTAssertEqual(p.keeper.unsynced.map(\.name), ["work"], code)
+            server.play(nil)
+            server.forget()
+            change(p, "work", "https://three.example/")
+            await p.keeper.sync(.full)
+            XCTAssertEqual(server.asked.filter { $0.hasPrefix("PUT") }.count, 1, code)
+            XCTAssertEqual(p.keeper.unsynced, [], code)
+            phones.forEach { $0.end() }
+            phones = []
+        }
+    }
+
     /// A full account refuses the bookmarks: the profiles still go, and a replaced device keeps the bookmarks and finishes.
     func testAFullAccountDoesNotStopTheProfiles() async throws {
         let p = phone(), q = phone("Two")
