@@ -775,13 +775,22 @@ impl App {
     /// because of the account; it runs when the server said in full that another device took over, or
     /// when the user logged out, and again at the next start if it was cut short.
     fn account_empty(&mut self) {
-        for name in self.account.files.safe() {
+        let leaving = self.account.about.place == Place::Leaving;
+        let names = if leaving { self.account.files.names() } else { self.account.files.safe() };
+        for name in names {
             if let Err(e) = self.remove(&name) {
                 self.account.problem = format!("{name} could not be removed from this device: {e}");
+                if leaving {
+                    return;
+                }
             }
         }
-        if let Err(e) = self.account.files.let_go() {
+        let bookmarks = if leaving { self.account.files.discard(None) } else { self.account.files.let_go() };
+        if let Err(e) = bookmarks {
             self.account.problem = e.to_string();
+            if leaving {
+                return;
+            }
         }
         match self.account.about.place {
             Place::Leaving => self.account_out(),
@@ -886,33 +895,34 @@ impl App {
         let a = &mut self.account;
         let names = a.left_behind();
         if names.is_empty() {
-            return self.account_leave(false);
+            return self.account_leave();
         }
         let why = a.troubles.first().map_or_else(|| a.problem.clone(), |t| t.why.clone());
         a.leave = Leave::Asking(names, why);
     }
 
-    /// Log out now. `all`: the user said that what is not on the server may go too.
-    fn account_leave(&mut self, all: bool) {
+    /// Written down before anything goes: from here on wisp, also started again, only finishes it.
+    pub(crate) fn account_decide_to_leave(&mut self) -> bool {
         let a = &mut self.account;
         a.about.place = Place::Leaving;
         if let Err(e) = a.files.set_about(&a.about) {
             a.about.place = Place::Here;
             a.leave = Leave::Asking(Vec::new(), format!("wisp could not write to its folder: {e}"));
+            return false;
+        }
+        true
+    }
+
+    /// Log out once there is a backup or the user has agreed to discard the changes.
+    fn account_leave(&mut self) {
+        if !self.account_decide_to_leave() {
             return;
         }
+        let a = &mut self.account;
         // The server forgets this device. If it does not hear of it, nothing is lost by that.
         if let (Some(token), Some(api)) = (a.secrets.session.clone(), a.api.clone()) {
             let user = a.about.user.clone();
             std::thread::spawn(move || Session { wire: &Net(api), user: &user, token: &token }.release());
-        }
-        if all {
-            for name in self.account.files.names() {
-                if let Err(e) = self.remove(&name) {
-                    self.account.problem = format!("{name} could not be removed from this device: {e}");
-                }
-            }
-            let _ = self.account.files.discard(None);
         }
         self.account_empty();
     }
@@ -1077,7 +1087,7 @@ impl App {
                 Ok(())
             }
             ("acct_leave", _) if matches!(self.account.leave, Leave::Asking(..)) => {
-                self.account_leave(true);
+                self.account_leave();
                 Ok(())
             }
             ("acct_stay", _) if matches!(self.account.leave, Leave::Asking(..)) => {

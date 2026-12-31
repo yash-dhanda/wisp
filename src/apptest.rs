@@ -1120,6 +1120,39 @@ impl Lab {
             lab.say("open:office")?;
             lab.until("office to be open", |app, _| app.live.contains_key("office").then_some(()))
         })?;
+        self.check("wisp stopped while logging out anyway removes it all, and another account gets none of it", |lab| {
+            lab.act(|app| app.account.bookmarks_unsaved().map_err(|e| e.to_string()))??;
+            lab.app.account.api = Some("http://127.0.0.1:9/api/account".to_string());
+            lab.say("newprofile:only-here\tnone\t\t\t\t")?;
+            lab.click("$('o-acct').click(); $('a-to-logout').click(); $('a-logout-go').click()")?;
+            lab.shows("[A.gate, $('a-leave-ask').hidden].join()", "leave,false")?;
+            ensure(lab.act(|app| app.account_decide_to_leave())?, "it could not be noted")?;
+            // Killed here, with everything still on the disk, and started again.
+            let root = lab.app.root.clone();
+            let other = lab.other.take().ok_or("no other device")?;
+            drop(std::mem::replace(&mut lab.app, other));
+            let again = lab.device(&root, api)?;
+            lab.other = Some(std::mem::replace(&mut lab.app, again));
+            lab.shows("typeof acct", "function")?;
+            lab.act(App::account_start)?;
+            lab.act(|app| app.sync(""))?;
+            lab.shows("A.gate", "start")?;
+            let next = format!("{user}x");
+            lab.click(&format!("$('a-which-make').click(); $('a-new-user').value='{next}'; $('a-new-pass').value=$('a-new-pass2').value='{password}'; $('a-make-go').click()"))?;
+            lab.shows("A.view", "code")?;
+            lab.click("$('a-saved').click(); $('a-code-go').click()")?;
+            lab.synced()?;
+            ensure(lab.app.names().is_empty(), &format!("the next account got {:?}", lab.app.names()))?;
+            ensure(lab.app.account.files.items().is_empty(), "the next account got the bookmarks")?;
+            lab.click("$('o-acct').click(); $('a-to-logout').click(); $('a-logout-go').click()")?;
+            lab.within(Duration::from_secs(60), "the logout", |app, _| app.account_state().contains("\"gate\":\"start\"").then_some(()))?;
+            // The first account has all it had, and not the one that was never backed up.
+            lab.click(&format!("$('a-which-login').click(); $('a-user').value='{user}'; $('a-pass').value='{password}3'; $('a-login-go').click()"))?;
+            lab.shows("[A.gate, S.all.join('+')].join()", ",brand-new+far+far-2+office+office-2")?;
+            lab.synced()?;
+            lab.say("open:office")?;
+            lab.until("office to be open", |app, _| app.live.contains_key("office").then_some(()))
+        })?;
         self.check("deleting the account leaves the profiles here", |lab| {
             lab.settled("office")?;
             lab.click(&format!("$('o-acct').click(); $('a-to-erase').click(); $('a-e-pass').value='{password}3'; $('a-erase-go').click()"))?;
