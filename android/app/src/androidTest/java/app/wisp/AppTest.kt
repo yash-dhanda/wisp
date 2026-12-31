@@ -315,6 +315,48 @@ class AppTest {
         if (Build.VERSION.SDK_INT in 31..32) { ins.sendKeyDownUpSync(KeyEvent.KEYCODE_CALL); SystemClock.sleep(500) }
     }
 
+    /** A share link for a new profile `name`, made and then put out of sight. */
+    private fun linkOf(name: String, proxy: ProxySpec? = null): String {
+        main { if (!hub.profiles.exists(name)) hub.profiles.create(name); if (proxy != null) assertNull(hub.setProxy(name, proxy)); hub.sharing.start(name); hub.sharing.create(ShareChoice()) }
+        waitFor("a link for $name", 40) { state.shareOut?.link != null || state.shareOut?.error != null }
+        assertNull(state.shareOut?.error)
+        return state.shareOut!!.link!!.also { main { hub.sharing.close() } }
+    }
+
+    @Test fun b_aPageCannotReplaceTheShareThatIsWaiting() {
+        val first = linkOf("alpha"); val pages = linkOf("beta"); val third = linkOf("gamma")
+        main { hub.open("alpha") }
+        main { assertTrue(hub.sharing.offer(first)); hub.sharing.fetch() }
+        waitFor("what is in it") { state.shareIn?.got != null }
+        main { hub.onShareLink("alpha", pages) }
+        assertEquals("alpha", main { hub.sharing.incoming?.got?.name })
+        main { hub.sharing.dismiss() }
+
+        main { assertTrue(hub.sharing.offer(third)); hub.onShareLink("alpha", pages); hub.sharing.fetch() }
+        waitFor("what is in it") { state.shareIn?.got != null }
+        assertEquals("gamma", state.shareIn?.got?.name)
+        // A link the user opens waits its turn.
+        main { assertTrue(hub.sharing.offer(pages)) }
+        assertEquals("gamma", main { hub.sharing.incoming?.got?.name })
+        assertEquals(2, main { hub.sharing.incoming?.of })
+        main { hub.sharing.dismiss(); hub.sharing.dismiss() }
+    }
+
+    @Test fun b_aShareThatCouldNotBeAddedIsStillThereAfterARestart() {
+        val link = linkOf("alpha", stage.proxy(ProxyKind.Http))
+        try {
+            ProxyNet.without = true
+            main { assertTrue(hub.sharing.offer(link)); hub.sharing.fetch() }
+            waitFor("what is in it") { state.shareIn?.got != null }
+            main { hub.sharing.accept() }
+            assertTrue(state.shareIn?.error.orEmpty(), main { hub.sharing.incoming?.error } != null)
+            assertEquals("alpha", main { Sharing(app, app, hub).incoming?.got?.name })
+        } finally { ProxyNet.without = false }
+        main { Sharing(app, app, hub).dismiss() }
+        assertNull("thrown away is gone", main { Sharing(app, app, hub).incoming })
+        main { hub.sharing.dismiss() }
+    }
+
     @Test fun b_aWholeProfileIsSharedOnceAndOnlyOnce() {
         fresh("giver", "/in"); waitFor("giver to sign in") { stage.saw("/saw?ck=tmp%3D2&ls=t0k3n").isNotEmpty() }
         fresh("other", "/page-other")

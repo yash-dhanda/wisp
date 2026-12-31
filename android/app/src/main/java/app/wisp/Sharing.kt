@@ -4,8 +4,11 @@ import android.app.Application
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import androidx.webkit.ProfileStore
+import java.io.File
 import java.io.IOException
+import java.util.Base64
 
 /** What goes along when a profile is shared. */
 data class ShareChoice(val logins: Boolean = true, val history: Boolean = true, val proxy: Boolean = true, val hours: Int = 24)
@@ -35,7 +38,8 @@ data class ShareMany(
  * A share link someone sent. `got` is what was in it, waiting for the user's yes. When several came in one paste, this is
  * number `at` of `of`.
  */
-data class ShareIn(val busy: String? = null, val got: SharedProfile? = null, val error: String? = null, val at: Int = 1, val of: Int = 1)
+/** `taken`: the link is used up, and what it held is kept on this phone until it is added or thrown away. */
+data class ShareIn(val busy: String? = null, val got: SharedProfile? = null, val error: String? = null, val at: Int = 1, val of: Int = 1, val taken: Boolean = false)
 
 /**
  * Sending a whole profile to someone, and taking one in. The profile is encrypted here; the site browser.yashnas.xyz holds the
@@ -60,7 +64,8 @@ class Sharing(private val app: Application, private val context: Context, privat
     private var revoke: Pair<String, String>? = null // the last share's id and the token that cancels it
     private val revokes = HashMap<String, Pair<String, String>>() // the same per profile, for a share of several
     private var link: Pair<String, ByteArray>? = null // the link being taken in
-    private val waiting = ArrayDeque<Pair<String, ByteArray>>() // links of the same paste that come after it
+    private class Waiting(val link: Pair<String, ByteArray>, val from: String?)
+    private val waiting = ArrayDeque<Waiting>() // links that come after it, each with the profile it was found in
     private var total = 0
     private var via: String? = null // the profile the link was found in
     var out: ShareOut? = null; private set
@@ -313,8 +318,16 @@ class Sharing(private val app: Application, private val context: Context, privat
     fun offer(text: String, from: String? = null): Boolean {
         val found = SharedProfile.parseLinks(text)
         if (found.isEmpty()) return false
-        via = from
-        waiting.clear(); waiting.addAll(found); total = found.size
+        val more = found.map { Waiting(it, from) }
+        // One that is waiting for a yes is never replaced: these come after it.
+        val now = incoming
+        if (now != null) {
+            val new = more.filter { m -> m.link.first != link?.first && waiting.none { it.link.first == m.link.first } }
+            waiting.addAll(new); total += new.size
+            incoming = now.copy(of = total); hub.publish()
+            return true
+        }
+        waiting.clear(); waiting.addAll(more); total = found.size
         following()
         return true
     }
@@ -322,13 +335,38 @@ class Sharing(private val app: Application, private val context: Context, privat
     /** Ask about the next link of the paste, or close the dialog when there is none. */
     private fun following() {
         gen++
-        link = waiting.removeFirstOrNull()
+        val next = waiting.removeFirstOrNull()
+        link = next?.link; via = next?.from
         incoming = link?.let { ShareIn(at = total - waiting.size, of = total) }
         hub.publish()
     }
 
     /** Not this one: on to the next, if there is one. */
-    fun dismiss() = following()
+    fun dismiss() { if (incoming?.taken == true) forget(); following() }
+
+    // What a link held, from when the server let go of it until it is in a profile: wisp may be stopped in between.
+    private val keptBytes get() = File(app.filesDir, "share_taken")
+    private val keptKey get() = File(app.filesDir, "share_taken_key")
+    private val keptInto get() = File(app.filesDir, "share_taken_into") // the profile already made for it
+
+    private fun keep(sealed: ByteArray, key: ByteArray) {
+        forget()
+        keptKey.writeText(Vault.seal(Base64.getEncoder().encodeToString(key)))
+        val part = File(app.filesDir, "share_taken.part")
+        part.writeBytes(sealed); part.renameTo(keptBytes)
+    }
+
+    private fun forget() { keptBytes.delete(); keptKey.delete(); keptInto.delete() }
+
+    /** Show again what was taken and is not in a profile yet. */
+    private fun restore() {
+        if (!keptBytes.isFile) return
+        val key = runCatching { Base64.getDecoder().decode(Vault.unseal(keptKey.readText())!!) }.getOrNull() ?: return forget()
+        incoming = runCatching { SharedProfile.open(keptBytes.readBytes(), key) }
+            .fold({ ShareIn(got = it, taken = true) }, { ShareIn(error = it.message, taken = true) })
+    }
+
+    init { restore() }
 
     /** The user said open: fetch the sealed profile (which deletes it from the server) and show what is in it. */
     fun fetch() {
@@ -343,12 +381,15 @@ class Sharing(private val app: Application, private val context: Context, privat
                 // The way of the profile it was found in, so one with a proxy does not show the phone's own address here either.
                 Http.send(from?.let(hub::routeOf) ?: Route.Direct, "POST", "$api/$id/take", listOf("User-Agent" to "wisp")).use { r ->
                     if (r.status != 200) answer(r)
-                    SharedProfile.open(r.bytes(SharedProfile.MAX_BYTES + 1024), key)
+                    r.bytes(SharedProfile.MAX_BYTES + 1024)
                 }
             }
+            val opened = got.mapCatching { SharedProfile.open(it, key) }
             main.post {
                 if (me != gen) return@post
-                incoming = got.fold({ link = null; asked.copy(got = it, error = null) }, { asked.copy(error = explain(it, from)) })
+                val now = incoming ?: return@post
+                got.onSuccess { link = null; runCatching { keep(it, key) }.onFailure { e -> Log.w("wisp", "could not keep a shared profile: ${e.javaClass.simpleName}") } }
+                incoming = opened.fold({ now.copy(busy = null, got = it, error = null, taken = true) }, { now.copy(busy = null, error = explain(it, from), taken = got.isSuccess) })
                 hub.publish()
             }
         }
@@ -361,17 +402,26 @@ class Sharing(private val app: Application, private val context: Context, privat
         if (asked.busy != null) return
         val me = ++gen
         incoming = asked.copy(busy = "Adding ${got.name}...", error = null); hub.publish()
-        val name = try { hub.adopt(got) } catch (e: Exception) { incoming = asked.copy(error = "Could not add it: ${e.message}"); return hub.publish() }
-        fun end(note: String) { if (me == gen) following(); hub.open(name); hub.say(note) }
+        // A second try goes into the profile the first one made.
+        val made = keptInto.takeIf { it.isFile }?.readText()?.takeIf(hub.profiles::exists)
+        val name = made ?: try { hub.adopt(got) } catch (e: Exception) { incoming = asked.copy(error = "Could not add it: ${e.message}"); return hub.publish() }
+        runCatching { keptInto.writeText(name) }
+        fun end(note: String, whole: Boolean) {
+            if (me != gen) return
+            val now = incoming ?: return
+            // Not all of it went in: the dialog stays, and the link's contents with it, until the user tries again or throws them away.
+            if (!whole) { incoming = now.copy(busy = null, error = note); hub.publish(); return }
+            forget(); following(); hub.open(name); hub.say(note)
+        }
         try {
             val engine = hub.profiles.engineId(name)
             ProfileData.putCookies(ProfileStore.getInstance().getOrCreateProfile(engine).cookieManager, got.cookies) { n ->
                 ProfileData.writeStorage(context, engine, got.storage) { stored ->
                     val lost = got.storage.size - stored
-                    end("Added $name with $n of ${plural(got.cookies.size, "cookie")}" + (if (lost > 0) "; what ${plural(lost, "site")} had saved could not be put in place" else "") + ". Sites that keep the login elsewhere will ask you to sign in.")
+                    end("Added $name with $n of ${plural(got.cookies.size, "cookie")}" + (if (lost > 0) "; what ${plural(lost, "site")} had saved could not be put in place" else "") + ". Sites that keep the login elsewhere will ask you to sign in.", n == got.cookies.size && lost <= 0)
                 }
             }
-        } catch (e: Throwable) { end("Added $name, but its logins could not be put in place: ${e.message}") }
+        } catch (e: Throwable) { end("Added $name, but its logins could not be put in place: ${e.message}", false) }
     }
 }
 

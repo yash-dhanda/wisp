@@ -192,7 +192,7 @@ fun SharedDialog(hub: Hub, i: ShareIn) {
     val got = i.got
     val busy = i.busy != null
     AlertDialog(
-        onDismissRequest = { if (!busy && got == null && i.of == 1) hub.sharing.dismiss() }, // with more to come, a stray tap skips none
+        onDismissRequest = { if (!busy && got == null && !i.taken && i.of == 1) hub.sharing.dismiss() }, // with more to come, a stray tap skips none
         title = { Text((if (got != null) "Add the profile ${got.name}?" else if (i.error != null) "Could not open the link" else "Open a shared profile?") + if (i.of > 1) " (${i.at} of ${i.of})" else "") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -216,10 +216,10 @@ fun SharedDialog(hub: Hub, i: ShareIn) {
         },
         confirmButton = {
             if (got != null) TextButton(onClick = { hub.sharing.accept() }, enabled = !busy) { Text("Add profile") }
-            else if (i.error != null) TextButton(onClick = { hub.sharing.fetch() }, enabled = !busy) { Text("Try again") }
+            else if (i.error != null) { if (!i.taken) TextButton(onClick = { hub.sharing.fetch() }, enabled = !busy) { Text("Try again") } }
             else TextButton(onClick = { hub.sharing.fetch() }, enabled = !busy) { Text("Open") }
         },
-        dismissButton = { TextButton(onClick = { hub.sharing.dismiss() }, enabled = !busy || got == null) { Text(if (got != null) "Throw away" else "Not now") } },
+        dismissButton = { TextButton(onClick = { hub.sharing.dismiss() }, enabled = !busy || got == null) { Text(if (got != null || i.taken) "Throw away" else "Not now") } },
     )
 }
 

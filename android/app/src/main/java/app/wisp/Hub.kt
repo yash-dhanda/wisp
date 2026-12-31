@@ -887,7 +887,8 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
     private val resetDied = Runnable { died = 0 }
 
     override fun onExternal(profile: String, uri: Uri) { host?.openExternal(uri, profile.takeIf(::isProxied)) }
-    override fun onShareLink(profile: String, url: String) { if (profile == active) sharing.offer(url, profile) }
+    // A page can send itself to a share link with no tap: it never takes the place of one that is waiting.
+    override fun onShareLink(profile: String, url: String) { if (profile == active && sharing.incoming == null) sharing.offer(url, profile) }
     override fun onFileChooser(profile: String, callback: ValueCallback<Array<Uri>>, params: WebChromeClient.FileChooserParams) =
         host?.chooseFiles(callback, params) ?: false
     override fun onPermission(profile: String, request: PermissionRequest) {
