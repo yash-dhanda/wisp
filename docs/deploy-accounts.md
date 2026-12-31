@@ -150,7 +150,7 @@ curl -s https://browser.yashnas.xyz/releases.json; cat site/public/releases.json
 npx --yes wrangler@4.177.0 deploy --dry-run
 ```
 
-The dry run on 2026-12-31 listed `SHARES`, `ACCOUNTS`, five rate limits and `ASSETS` at 26.09 KiB (7.49 KiB gzip). It compiled locally and exited before upload.
+The dry run on 2026-12-31 listed `SHARES`, `ACCOUNTS`, five rate limits and `ASSETS` at 26.21 KiB (7.53 KiB gzip). It compiled locally and exited before upload.
 
 Then make a share link to test with, and note its `id`:
 

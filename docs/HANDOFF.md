@@ -2,6 +2,49 @@
 
 Written 2026-12-30 by the session on the Windows PC `YASH`. Read this whole file, then README.md.
 
+## Codex handoff, 2026-12-31
+
+The macOS, iPhone and Worker changes are on `next`. The previous session’s `p6-*` worktrees were read in place.
+The Worker and the apps still need release approval and live-platform checks.
+
+- **iPhone accounts.** A proxy added offline retains its lock across takeover and a later sign-in to the same account.
+  Kept bookmarks retain the last common record for a three-way merge, including when all bookmarks were removed
+  offline. A canceled join and an interrupted restore now have regression coverage. The profile and account
+  wire formats are the same.
+- **iPhone profiles.** Page Settings offers text size and Identity. Settings offers per-profile userscript switches.
+  The proxy panel checks the exit address through the proxy and the app checks awake proxies periodically.
+  Follow proxy sets the page’s JavaScript defaults for time zone and language and supplies approximate location
+  when available. The HTTP language header and other WebKit settings can still reflect the phone.
+  File export offers Android-compatible settings-only ZIPs and a ZIP with cookies and site storage. The latter
+  carries readable logins and requires confirmation.
+- **Desktop accounts and sharing.** A confirmed logout finishes on restart before another account signs in.
+  The full-account message stays distinct from the record-size error. New desktop and iPhone clients reserve a
+  share during preview, then finish the redemption after adding it. Desktop ignores new offers while it has one
+  awaiting confirmation. The Worker keeps the older take endpoint for shipped clients. A stopped app’s
+  unfinished reservation expires after five minutes.
+- **Windows.** The proxy-change porter queues its work and records incomplete moves for restart. A proxied
+  WebView2 page cannot hand a link to another app. Windows runtime verification remains on the PC.
+- **Tests and docs.** Both clients bound or validate malformed imports and records. The account Worker has a
+  separate session rate limit. The website already has the account page and conditional iPhone download card.
+  The release notes for all four apps and the release checklist are ready for review.
+
+### Verification for this handoff
+
+| Area | Result |
+|---|---|
+| Rust and Windows | 280 unit tests passed, 3 ignored. Windows MSVC `cargo check --all-targets` passed. The Mac desktop app test passed 42 checks, the second-lock run passed 5, and the live proxy-change check passed. |
+| Desktop proxy routes | Six macOS listener checks passed, including a dead proxy, downloads, page close and delete, sleep and wake, service workers and restart. Separate listener names prevented pending mDNS from one run being counted in another. |
+| iPhone account and import | The full suite ran 439 tests with 40 skips and 3 failures. Both data-helper failures and the device-identity failure passed in focused reruns after fixture and timing changes. The offline sign-in with a local proxy, bookmark removal and interrupted login regressions passed. The Mac-to-iPhone round trip and all 3 iPhone-to-Worker tests passed locally. |
+| iPhone proxy routes | Two initial helper checks heard the Mac test's multicast DNS names. Both passed with names scoped to the iPhone test page. The other 29 tests in that leak run passed and the two HTTP/3 cases passed separately. Six focused checks passed for mid-page proxy failure, restore and data-helper behavior. WebKit did not expose service workers in the iPhone test configuration. |
+| Worker and website | Account integration and unit checks passed locally. Share checks passed with limits enabled and explicitly reported the skip when the local Worker had no limits. Site generation and tests passed. Wrangler 4.177.0 dry run listed both Durable Objects, five rate limits and static assets at 26.21 KiB (7.53 KiB gzip). |
+
+**Still open.** Real Windows and iPhone runtime checks, Linux build, production Worker migration, and releases. The Mac has no
+Linux target or WebKitGTK build environment. The Apple certificate-issuer fetch outside a profile's proxy remains documented.
+Ordinary DNS, real-device proxy health and a live exit-address lookup remain unverified. The five-model screen walks, bundled
+macOS self-test and 221-profile desktop stress retry were still running when these results were first recorded.
+The earlier stress run timed out while completing a backup after a quit. The earlier bundle run timed out in its
+same-store proxy-change fixture, which now exercises the app's store move.
+
 ## The new split (Yash, 2026-12-30)
 
 - **This MacBook session:** wisp is now worked on from the Mac, and the **iPhone app starts now**.
@@ -50,8 +93,7 @@ Share server check: `node site/worker/test.mjs https://browser.yashnas.xyz`.
   Found and closed by those tests: WebRTC and WebTransport sent UDP past the proxy (turned off with private WebKit
   switches), and a profile given a proxy while open kept using its old direct connection. On the Simulator, the Mac's
   own network address is never proxied, so the tests reach the site by the Mac's `.local` name.
-  Not done compared with Android: time zone, language and location following the proxy; the periodic "proxy down"
-  check; the exit address.
+  The later Codex handoff above covers proxy exit information and health checks.
 - Bookmarks and history added on 2026-12-30 (`Library.swift`, `Views/PagesView.swift`), in Android's file format.
 - Yash asked for the app to be made for the iPhone 15, 16, 17, 17 Pro and 17 Pro Max: run `ios/screens.sh`
   after any change to a screen (XCUITest in `ios/WispScreens/`, all five Simulators at once). Its first run found
@@ -78,11 +120,7 @@ Share server check: `node site/worker/test.mjs https://browser.yashnas.xyz`.
   going direct. A page through each of the three real DNS services was loaded in the Simulator (`WISP_LIVE_DNS=1`).
   Not checked: a real iPhone, iOS taking the helper's socket from a suspended app, Wi-Fi to mobile data switches,
   the local network permission prompt. "Stopped" counts come from a private WebKit call.
-- The website has no iPhone download card and its questions say there is no iPhone app. `site/build.py` lists
-  `dist/wisp-ios.ipa` in releases.json once it exists; the card and that answer have to be written before publishing
-  (an older card is in `git show 0221c34:site/build.py`).
-- Still missing compared with Android: time zone, language and location following the proxy, the "proxy down" check,
-  device looks, userscripts, text size, export to a file.
+- The website’s iPhone card and download answer follow whether `dist/wisp-ios.ipa` is present at build time.
 - iOS only allows WebKit, so no Chromium engine or extensions there.
 - Data stores by identifier need iOS 17.
 
@@ -176,11 +214,8 @@ server, so a website cannot choose the certificate.
 in" against `dev.sh`, which has no rate limits, as expected. A test site asked for by the Mac's name now also answers at
 its network address.
 
-**Found and not changed:** a quit has 10 s, enough for about 250 changed profiles (the rest go at the next backup); if wisp is
-killed during "Log out anyway", the unsaved profiles stay and would join the next account that logs in; a profile refused
-because the account has 2,000 profiles is later called "too big"; a share link is spent even if adding the profile then fails; a page can
-navigate to a share link and replace the one waiting for your yes; on Windows a proxy can be changed while another profile's
-logins are still moving. The owner's decisions on the free plan are in `docs/deploy-accounts.md`; recovery code and data key never change.
+**Known limits:** quitting has 10 seconds for the last backup. Large batches may finish at the next backup.
+See [deploy-accounts.md](deploy-accounts.md) for the Free plan limits. The recovery code and data key stay with the account.
 
 **On the Windows PC (2026-12-31):** Android: 155 unit tests (10 skipped), 31 of 31 device tests on Android 14 and on Android 16,
 and `MeetTest` passed (one account made in the Windows app, taken over by an Android 16 emulator and back, proxied profile
@@ -207,8 +242,7 @@ Next, in this order:
    account
    (`docs/deploy-accounts.md`; decided 2026-12-31, do not ask again).
 2. Done: Android has the two losses fixed and the new protocol (below). A6 to A13 are fixed too.
-3. Ask Yash before deploying the Worker, and again before each release (`docs/release-checklist.md`). Before an iPhone release:
-   the website's card and answer, above.
+3. Ask Yash before deploying the Worker, and again before each release (`docs/release-checklist.md`).
 4. After the Worker is deployed, put the accounts build on Yash's iPhone.
 
 `ios/screens.sh` uses the iPhone 15, 16, 17, 17 Pro and 17 Pro Max simulators and removes wisp from them first; use others meanwhile.
