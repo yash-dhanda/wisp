@@ -242,12 +242,14 @@ private struct RecoverView: View {
     @State private var again = ""
     @State private var problem: String?
     @State private var busy = false
+    @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
         Form {
             Section {
                 UserField(user: $user)
-                TextField("Recovery code", text: $code, axis: .vertical)
+                // With very large text "Recovery code" does not fit the empty field; VoiceOver still says it in full.
+                TextField("Recovery code", text: $code, prompt: size.isAccessibilitySize ? Text("Code") : nil, axis: .vertical)
                     .font(code.isEmpty ? .body : .body.monospaced()) // the wider letters would cut the empty field's words
                     .textInputAutocapitalization(.characters)
                     .autocorrectionDisabled()
@@ -290,9 +292,9 @@ private struct CodeView: View {
     @State private var copied = false
     @Environment(\.dynamicTypeSize) private var size
 
-    /// Four groups to a line, two with very large text: left to itself it breaks them unevenly.
-    private var lines: String {
-        let groups = code.split(separator: "-"), each = size.isAccessibilitySize ? 2 : 4
+    /// So many groups to a line: left to itself it breaks them unevenly.
+    private func lines(_ each: Int) -> String {
+        let groups = code.split(separator: "-")
         return stride(from: 0, to: groups.count, by: each).map { groups.dropFirst($0).prefix(each).joined(separator: "-") }.joined(separator: "-\n")
     }
 
@@ -300,12 +302,11 @@ private struct CodeView: View {
         NavigationStack {
             Form {
                 Section {
-                    Text(lines)
-                        .font(.title3.monospaced())
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .accessibilityIdentifier("code")
-                        .accessibilityLabel(code.map(String.init).joined(separator: " "))
+                    // Four groups to a line, two with very large text, one where two are too wide.
+                    ViewThatFits(in: .horizontal) {
+                        groups(size.isAccessibilitySize ? 2 : 4)
+                        groups(1)
+                    }
                     Button(copied ? "Copied" : "Copy", action: copy)
                 } footer: {
                     Text("If you forget your password, this code is the only way back to your profiles. wisp cannot send it again. Keep it where you keep important things, not only on this iPhone.")
@@ -316,6 +317,15 @@ private struct CodeView: View {
             .navigationTitle("Your Recovery Code")
             .navigationBarTitleDisplayMode(.inline)
         }
+    }
+
+    private func groups(_ each: Int) -> some View {
+        Text(lines(each))
+            .font(.title3.monospaced())
+            .textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityIdentifier("code")
+            .accessibilityLabel(code.map(String.init).joined(separator: " "))
     }
 
     private func copy() {
