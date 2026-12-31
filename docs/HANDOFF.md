@@ -235,8 +235,9 @@ was made. Releasing apps that use accounts still needs Yash's yes.
 
 **Second server deploy (2026-12-31, night):** Worker version 2b4574cb (before it 3cfac229, which can be rolled back to; no
 new migration). A share link now belongs to whoever reserves it first, and a password change sent twice succeeds. All four
-server tests passed locally and `test.mjs` passed live. Website files unchanged (`master`'s). The Mac and iPhone apps still
-make a new claim token on each try, so a lost reply uses the link up until they are updated. Since 244fc0b the home page on
+server tests passed locally and `test.mjs` passed live. Website files unchanged (`master`'s). The desktop app still
+makes a new claim token on each try, so a lost reply uses the link up until it is updated; the iPhone app keeps one for each link since
+51505be, until it is closed. Since 244fc0b the home page on
 `next` claims accounts only for released versions that have them, so the warning above about its wording is out of date.
 
 **Known limits:** quitting has 10 seconds for the last backup. Large batches may finish at the next backup.
