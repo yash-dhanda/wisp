@@ -39,7 +39,7 @@ No address leak through WebRTC | wa | Video-call code can reveal your own addres
 Counts the data | wa | See how much a profile has sent through its proxy. Android adds a list of the sites that used most.
 
 # Device look
-Its own device | wa | Each profile reports its own processor count, memory and screen, with its own canvas, graphics and audio signature. It stays the same every time and differs from every other profile.
+Its own device | wa | Each profile reports its own processor count and memory, with its own canvas, graphics and audio signature. On Windows its own screen size too; on Android that comes with a Windows or Linux look. It stays the same every time and differs from every other profile.
 Choose the browser sites see | a | Android Chrome, Windows Chrome or Linux Chrome, with matching details.
 Choose the language | a | The language a page's scripts read.
 Timezone and place follow the proxy | a | wisp looks up where the proxy comes out and matches the clock and location to it. Or set a timezone yourself.
@@ -99,10 +99,10 @@ No sound until you play it | wa | Pages cannot start video or audio on their own
 Userscripts | wa | Run your own JavaScript on the sites you choose. Works with scripts written for Greasemonkey and Tampermonkey.
 Install from Greasy Fork | wa | Open a script's page and install it. wisp shows what it can use and where it runs before you agree.
 Paste your own | wa | Paste a whole script and review it before it is added.
-Off for some profiles | a | Switch a script off in the profiles that should not run it.
+Off for some profiles | wa | Switch a script off in the profiles that should not run it.
 
 # Updates and privacy
-Tells you about updates | wa | wisp asks this site whether there is a newer version. Nothing is installed until you say so, and you can turn the check off on Windows.
+Tells you about updates | wa | wisp asks this site whether there is a newer version. Nothing is installed until you say so, and you can turn the check off.
 @No email | wa | An account is a username and a password.
 No analytics | wa | Neither the apps nor this website count you or report crashes.
 !Your profiles stay with you | wa | They live on your device. The only time one leaves is when you make a share link.

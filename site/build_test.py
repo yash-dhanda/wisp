@@ -126,6 +126,9 @@ for name, mine in (("no-accounts", ""), ("all-accounts", "wam"), ("all-accounts-
     check(f"{name}: 'no account' is marked for the apps without one", chips.get("No account") == ("".join(c for c in "wa" if c not in mine) or None))
     for row in ("History for each profile", "Bookmarks for all profiles"):
         check(f"{name}: '{row}' is Windows' only once its release has it", chips.get(row) == ("wa" if windows else "a"))
+    check(f"{name}: Windows has the per-profile script switch too", chips.get("Off for some profiles") == "wa")
+    check(f"{name}: Android is not said to report another screen by itself", "processor, memory and screen" not in text and "processor count, memory and screen" not in text)
+    check(f"{name}: the update check can be turned off on both", "turn the check off on Windows" not in text)
     check(f"{name}: certificate exception stays", "macOS itself" in text and "On Mac and iPhone, a proxy does not cover everything" in text)
     check(f"{name}: Mac answer", ("It has no accounts" in text) != mac)
     check(f"{name}: Mac version in the answer", f"Version {build.MAC['version']} for Apple Silicon" in text)
