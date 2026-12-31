@@ -239,7 +239,7 @@ enum Msg {
     /// The background check found a newer wisp: its version.
     Update(String),
     /// A page linked to a shared profile: the address (see `sharing`).
-    Offer(String, network::Proxy),
+    Offer(String, String, network::Proxy),
     /// The webview that moves site data is on a page, or its page answered: (which job, address or answer).
     PorterAt(u64, String),
     PorterSaid(u64, String),
@@ -865,7 +865,7 @@ impl App {
             .with_navigation_handler(move |url| {
                 // A shared profile is for wisp to open, not for this profile.
                 if share::parse_link(&url).is_some() {
-                    let _ = links.send_event(Msg::Offer(url, share_route.clone()));
+                    let _ = links.send_event(Msg::Offer(url, who.clone(), share_route.clone()));
                     return false;
                 }
                 if userscripts::is_install_url(&url) && !*reading.lock().unwrap() {
@@ -1616,6 +1616,7 @@ impl App {
             self.previous = Some(new.to_string());
         }
         self.hub.library.profile_changed(old, Some(new));
+        self.share_source_renamed(old, new);
         // The marker files moved with the folder.
         for set in [&mut self.pinned, &mut self.lite] {
             if set.remove(old) {
@@ -1830,7 +1831,7 @@ impl App {
                 self.evict();
             }
             // A share link in the address box is a profile to add, not a page.
-            "go" if self.share_offer(arg) => {}
+            "go" if self.share_address(arg) => {}
             "go" => self.go(arg)?,
             // Find in page, forwards or backwards: window.find(text, match case, backwards, wrap).
             // `{arg:?}` is a JS string literal (see `sync`), so the text cannot run as script.
@@ -1931,9 +1932,9 @@ impl App {
             Msg::NetTest(id, result) => return self.net_result(&id, &result),
             Msg::Install(profile, url) => self.hub_install_link(&profile, &url),
             Msg::Read(profile, kind, raw) => self.hub_read(&profile, kind, &raw),
-            Msg::Offer(url, route) => {
+            Msg::Offer(url, profile, route) => {
                 if self.may_use() {
-                    self.share_offer_through(&url, route);
+                    self.share_offer_through(&url, Some(&profile), route);
                 }
                 return;
             }
@@ -2406,7 +2407,7 @@ fn main() -> Res {
             return Ok(());
         }
         #[cfg(any(windows, target_os = "macos"))]
-        ["--apptest"] | ["--apptest", "second-lock" | "proxy-change" | "accounts" | "iphone" | "stress"] => {
+        ["--apptest"] | ["--apptest", "second-lock" | "proxy-change" | "share-route" | "accounts" | "iphone" | "stress"] => {
             if let Err(failed) = apptest::run(args.get(1).map_or("", String::as_str)) {
                 println!("FAIL {failed}");
                 std::process::exit(1);

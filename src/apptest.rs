@@ -61,6 +61,7 @@ pub fn run(only: &str) -> Check {
         "proxy-change" => lab.proxy_change(),
         "accounts" | "iphone" => lab.accounts(only == "iphone"),
         "stress" => lab.stress(),
+        "share-route" => lab.share_route(),
         _ => lab.checks().and_then(|()| lab.accounts(false)),
     };
     if result.is_err() {
@@ -247,6 +248,21 @@ impl Lab {
         self.click(&format!("$('o-add').click(); $('x-paste').value='{link}'; $('x-paste-go').click()"))?;
         self.shows("X.view", "ask")?;
         self.click("$('x-take').click()")
+    }
+
+    fn share_route(&mut self) -> Check {
+        self.check("a shared link opened from a proxied profile fails closed", |lab| {
+            lab.shows("typeof shareOpen", "function")?;
+            lab.say("newprofile:giver\tnone\t\t\t\t")?;
+            let link = lab.make_link("giver")?;
+            lab.click("shareClose()")?;
+            lab.say("newprofile:locked\thttp\t127.0.0.1\t9\t\t")?;
+            lab.say(&format!("go:{link}"))?;
+            lab.shows("X.view", "ask")?;
+            lab.click("$('x-take').click()")?;
+            lab.holds("!$('x-err').hidden && $('x-err').textContent.length > 0")?;
+            lab.shows("X.view", "ask")
+        })
     }
 
     fn checks(&mut self) -> Check {

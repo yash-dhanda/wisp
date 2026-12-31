@@ -244,6 +244,7 @@ pub struct Sharing {
     at: (usize, usize),
     got: Option<Box<Shared>>,
     claim: Option<Claim>,
+    incoming_profile: Option<String>,
     incoming_route: network::Proxy,
     /// A profile written to disk whose link still needs confirmation.
     imported: Option<(String, String)>,
@@ -1100,11 +1101,11 @@ impl App {
                     self.share_ui("sharein", &[("got", facts)]);
                 }
                 Err(why) => {
-                    claim.release(self.sharing.api());
+                    self.release_claim(claim);
                     self.share_ui("sharein", &[("error", js_string(&why))]);
                 }
             },
-            Answer::Got(claim, _) => claim.release(self.sharing.api()),
+            Answer::Got(claim, _) if claim.route.is_on() => claim.release(self.sharing.api()),
             Answer::Finished(Ok(())) if current => {
                 self.sharing.claim = None;
                 self.sharing.got = None;
@@ -1116,7 +1117,7 @@ impl App {
             Answer::Finished(Err(why)) if current => {
                 self.share_ui("sharein", &[("error", js_string(&why))]);
             }
-            Answer::Waiting | Answer::Cancelled(..) | Answer::Finished(_) => {}
+            Answer::Waiting | Answer::Cancelled(..) | Answer::Got(..) | Answer::Finished(_) => {}
         }
         Ok(())
     }
@@ -1125,10 +1126,10 @@ impl App {
 
     /// Ask before fetching a pasted or clicked link. False when there is no link in the text.
     pub fn share_offer(&mut self, text: &str) -> bool {
-        self.share_offer_through(text, network::Proxy::default())
+        self.share_offer_through(text, None, network::Proxy::default())
     }
 
-    pub fn share_offer_through(&mut self, text: &str, route: network::Proxy) -> bool {
+    pub fn share_offer_through(&mut self, text: &str, profile: Option<&str>, route: network::Proxy) -> bool {
         let links = share::parse_links(text);
         if links.is_empty() {
             return false;
@@ -1138,12 +1139,37 @@ impl App {
             return true; // the open prompt stays with the link the user saw
         }
         if self.sharing.out.is_none() {
+            self.sharing.incoming_profile = profile.map(str::to_string);
             self.sharing.incoming_route = route;
             self.sharing.at = (0, links.len());
             self.sharing.links = links.into();
             self.share_present();
         }
         true
+    }
+
+    /// An address entered in a profile uses that profile's connection to open its share.
+    pub fn share_address(&mut self, text: &str) -> bool {
+        let profile = self.active.clone();
+        let route = profile.as_ref().and_then(|name| self.net.get(name)).cloned().unwrap_or_default();
+        self.share_offer_through(text, profile.as_deref(), route)
+    }
+
+    pub fn share_source_renamed(&mut self, old: &str, new: &str) {
+        if self.sharing.incoming_profile.as_deref() == Some(old) {
+            self.sharing.incoming_profile = Some(new.to_string());
+        }
+    }
+
+    fn share_receiver_route(&self) -> Res<network::Proxy> {
+        let original = &self.sharing.incoming_route;
+        let Some(name) = &self.sharing.incoming_profile else { return Ok(original.clone()) };
+        let folder = self.root.join(name);
+        if folder.is_dir() {
+            let latest = network::load_checked(&folder)?;
+            return Ok(if latest.is_on() { latest } else { original.clone() });
+        }
+        if original.is_on() { Ok(original.clone()) } else { Err("The profile that opened the link is no longer here.".into()) }
     }
 
     /// Ask about the next link, or say that there is none left.
@@ -1160,9 +1186,19 @@ impl App {
         self.share_ui("sharein", &[("ask", "true".to_string()), ("number", number.to_string()), ("total", total.to_string())]);
     }
 
+    fn release_claim(&self, mut claim: Claim) {
+        if self.refresh_claim_route(&mut claim).is_ok() { claim.release(self.sharing.api()); }
+    }
+
+    fn refresh_claim_route(&self, claim: &mut Claim) -> Res {
+        let latest = self.share_receiver_route()?;
+        if latest.is_on() || !claim.route.is_on() { claim.route = latest; }
+        Ok(())
+    }
+
     fn share_release(&mut self) {
         if let Some(claim) = self.sharing.claim.take() {
-            if self.sharing.imported.take().is_none() { claim.release(self.sharing.api()); }
+            if self.sharing.imported.take().is_none() { self.release_claim(claim); }
         }
     }
 
@@ -1171,19 +1207,20 @@ impl App {
         let id = self.share_turn();
         let claim = Claim {
             link, token: account::random::<16>().iter().map(|byte| format!("{byte:02x}")).collect(),
-            route: self.sharing.incoming_route.clone(),
+            route: self.share_receiver_route()?,
         };
         self.share_busy("sharein", "Opening…");
         let (tx, api) = (self.proxy.clone(), self.sharing.api());
         std::thread::spawn(move || {
             let got = claim.reserve(&api, &key);
-            if tx.send_event(Msg::Share(id, Answer::Got(claim.clone(), got))).is_err() { claim.release(api); }
+            let _ = tx.send_event(Msg::Share(id, Answer::Got(claim, got)));
         });
         Ok(())
     }
 
     fn share_finish(&mut self) -> Res {
-        let claim = self.sharing.claim.clone().ok_or("There is no open link to finish.")?;
+        let mut claim = self.sharing.claim.clone().ok_or("There is no open link to finish.")?;
+        self.refresh_claim_route(&mut claim)?;
         let id = self.share_turn();
         let (tx, api) = (self.proxy.clone(), self.sharing.api());
         self.share_busy("sharein", "Confirming…");
