@@ -342,6 +342,10 @@ fn device_path(path: &Path) -> bool {
 
 const DEVICE_NAME: &str = "Windows keeps that name for itself. Pick another name.";
 
+/// Windows: unpacked browser extensions, a folder each, in this folder of the profiles' folder (not a profile: the dot).
+#[cfg(windows)]
+const EXTENSIONS: &str = ".extensions";
+
 fn data_root() -> PathBuf {
     let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
     #[cfg(target_os = "macos")]
@@ -1104,7 +1108,12 @@ impl App {
             use wry::WebViewBuilderExtWindows;
             // These replace wry's own arguments (win::environment repeats them), and must be the
             // same for every profile in one folder.
-            builder.with_profile_name(webview2_name(&dir)?).with_additional_browser_args(env_args)
+            let builder = builder.with_profile_name(webview2_name(&dir)?).with_additional_browser_args(env_args);
+            // Every browser of these folders says the same about extensions, or WebView2 fails the next one.
+            let builder = builder.with_browser_extensions_enabled(true);
+            // Never in a profile with a proxy: an extension may change the proxy, and the page would go direct.
+            let extensions = self.root.join(EXTENSIONS);
+            if !net.is_on() && extensions.is_dir() { builder.with_extensions_path(extensions) } else { builder }
         };
         let view = self.host.attach(builder)?;
         #[cfg(target_os = "macos")]

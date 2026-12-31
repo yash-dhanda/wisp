@@ -101,6 +101,35 @@ impl Lab {
             ensure(awake == ["cases"], &format!("awake are {awake:?}"))?;
             lab.say("del:cases")
         })?;
+        self.check("an unpacked extension runs in a profile without a proxy, never in one with a proxy, and not once removed", |lab| {
+            let folder = lab.app.root.join(".extensions").join("mark");
+            std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+            let manifest = r#"{"manifest_version":3,"name":"mark","version":"1","content_scripts":[{"matches":["<all_urls>"],"js":["mark.js"],"run_at":"document_end"}]}"#;
+            std::fs::write(folder.join("manifest.json"), manifest).map_err(|e| e.to_string())?;
+            std::fs::write(folder.join("mark.js"), "document.documentElement.dataset.mark='yes'").map_err(|e| e.to_string())?;
+            let mock = relay::upstream(Kind::Http, lab.site.port, "alice", "s3cret");
+            const MARK: &str = "document.documentElement.dataset.mark||'no'";
+            lab.say("newprofile:plain\tnone\t\t\t\t")?;
+            lab.say(&format!("newprofile:hidden\thttp\t127.0.0.1\t{}\talice\ts3cret", mock.port))?;
+            for (name, want) in [("plain", "\"yes\""), ("hidden", "\"no\"")] {
+                lab.say(&format!("open:{name}"))?;
+                lab.arrive(name, "one")?;
+                lab.idle(1000); // an extension is added as the page is made
+                lab.arrive(name, "two")?;
+                let got = lab.in_page(name, MARK)?;
+                ensure(got == want, &format!("{name}: {got}, expected {want}"))?;
+            }
+            std::fs::remove_dir_all(lab.app.root.join(".extensions")).map_err(|e| e.to_string())?;
+            lab.say("close:plain")?;
+            lab.say("close:hidden")?;
+            lab.idle(5000); // the browser ends with its last page
+            lab.say("open:plain")?;
+            lab.arrive("plain", "three")?;
+            let got = lab.in_page("plain", MARK)?;
+            ensure(got == "\"no\"", &format!("removed, and it still runs: {got}"))?;
+            lab.say("del:plain")?;
+            lab.say("del:hidden")
+        })?;
         self.check("workers and a canvas off the page are the profile's own too", |lab| {
             let mut pictures = Vec::new();
             for name in ["worker", "worker-2"] {

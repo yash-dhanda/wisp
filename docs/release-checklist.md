@@ -23,8 +23,7 @@ Nothing is deployed or published without your yes. Each numbered step below is a
   keep one for each link while they run. Android uses the older one-step request, so there a lost answer still loses the link.
 
 ### Windows
-- Raise `version` in `Cargo.toml` from 0.4.0, which is released, to 0.5.0, and remake `assets/wisp.res` for it
-  (`scripts/build-windows.sh`), or installed apps see no update and the build script stops.
+- `Cargo.toml` and `assets/wisp.res` say 0.5.0. Notes: [releases/windows-0.5.0.md](releases/windows-0.5.0.md).
 - On the Windows PC: unit tests, `--apptest` (all parts), and by hand: a proxied page that opens a `mailto:` link must open
   nothing; quit while a proxy change is still moving logins, start again, still signed in.
 - Build with `scripts/build-windows.ps1`. Release with tag `v0.5.0`, asset `wisp-windows-x64.zip`. The file is unsigned.

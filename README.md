@@ -103,6 +103,13 @@ so the page can also see what a script does, and:
 - the commands a script puts in a menu are under its name in the Scripts panel, for the page that is open.
 - `GM_cookie`, `GM_webRequest` and tab functions are not there; the install panel says so for a script that asks for them.
 
+## Extensions (Windows)
+
+Put each unpacked extension (the folder with its `manifest.json`) inside `%LOCALAPPDATA%\wisp\profiles\.extensions`. A profile
+gets them the next time it wakes; restart wisp after removing one. A profile with a proxy never gets any: an extension can
+change the browser's proxy. They are not backed up with the account and there is no screen for them. The Mac, iPhone and Android
+apps have no extensions.
+
 ## Bookmarks and history (Windows, macOS, Linux)
 
 The star by the page's controls adds the page you are on, or takes it off (Cmd+D on macOS). "Bookmarks and history…" (Cmd+Y)
