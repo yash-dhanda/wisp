@@ -31,8 +31,85 @@ which Cloudflare counts on its own; a save makes two (one before the body is rea
 | A backup from a phone with nothing changed and no page open | 0 | 0 | 0 |
 
 So a device that is opened 10 times and backs up 5 times with 3 changed profiles each makes about 50 object requests and 75
-rows a day, and **800 such accounts stay just inside 100,000 of each** (125 per account). Rows read (about 10 a request, plus
-one per profile listed) are far from their limit of 5,000,000.
+rows a day. 800 such accounts use about **40,000 of the 100,000 object requests and 60,000 of the 100,000 rows written** (the
+budget is 125 of each per account a day). Rows read (about 10 a request, plus one per profile listed) are far from their limit of
+5,000,000.
+
+## Does it fit the Free plan (about 800 accounts)
+
+Yes for CPU and requests. **Storage runs out first** if accounts are big, and that depends on how much people keep.
+Limits read on 2026-12-31: [Workers](https://developers.cloudflare.com/workers/platform/limits/),
+[Durable Objects](https://developers.cloudflare.com/durable-objects/platform/limits/),
+[Durable Objects pricing](https://developers.cloudflare.com/durable-objects/platform/pricing/).
+
+| Free limit | | 800 accounts |
+|---|---|---|
+| CPU, the Worker | 10 ms a request (occasional overruns are tolerated) | under it, see below |
+| CPU, the Durable Object | 30 s a request | far under |
+| Worker requests | 100,000 a day, all Workers of your Cloudflare account together; the website's files do not count | about 28,000 |
+| Object requests | 100,000 a day | about 40,000 |
+| Rows written / read | 100,000 / 5,000,000 a day | about 60,000 / under 1,000,000 |
+| Duration | 13,000 GB-s a day, 128 MB an object; idle time that could hibernate is not counted | far under: our objects have no timers or sockets, share links have one alarm |
+| Stored data | **5 GB in all**, accounts and share links together | see below |
+| Memory, row size | 128 MB, 8 MB | at most 6 MB at once, rows of 1 MB |
+
+Past a daily limit, object requests fail until 00:00 UTC. Past 5 GB, saving fails for everyone.
+
+### CPU, measured
+
+CPU time of the whole local `workerd` process divided by the number of requests, on an M5 Pro: Worker, object, SQLite and HTTP
+together, so the Worker's own share (what the 10 ms is about) is less.
+
+| Request | CPU | Request | CPU |
+|---|---|---|---|
+| an unknown address (for comparison) | 1.0 ms | `PUT` 400 KB | 1.5 ms |
+| `GET /state` | 1.0 ms | `GET` 400 KB | 1.1 ms |
+| `GET /records`, 20 profiles | 1.1 ms | `PUT` 6 MB | 5 to 6 ms |
+| login | 0.8 to 1.1 ms | `GET` 6 MB | 2.5 to 2.7 ms |
+| recover, both steps | 0.7 to 1.0 ms | | |
+
+A 6 MB upload costs about the same when the Worker never reads the body, so most of it is the server taking the bytes in, not
+our code. The password work (600,000 rounds) is done on the device. Cloudflare's machines are not this one: after the deploy,
+look at CPU time in the dashboard, and for `exceededCpu` (error 1102) after saving a big profile.
+
+### How big a backup is (estimates)
+
+No real profile was looked at. These are made-up records in the shape of `src/share.rs`, with assumed numbers. A record is not
+compressed. History stops at 200 pages (phones; a desktop keeps none).
+
+| A profile | Assumed | Saved size |
+|---|---|---|
+| Light | 60 cookies, 5 sites with 5 KB of storage, 50 pages of history | 41 KB |
+| Ordinary | 300 cookies, 20 sites with 12 KB, 200 pages | 320 KB |
+| Heavy | 1,500 cookies, 50 sites (4 with 400 KB), 200 pages | 2.6 MB |
+| Largest allowed | | 6 MB |
+
+On local `workerd`, an account takes its records plus about 1% and 40 KB. Saving a profile again reuses its space. A deleted
+profile's space stayed in the account's database, free for its next saves; whether Cloudflare counts it is not known.
+Deleting the account frees everything.
+
+### How many accounts fit
+
+| Every account holds | Size | Fit in 5 GB | What runs out first |
+|---|---|---|---|
+| 5 light profiles | 0.24 MB | about 20,000 | rows written, at about 1,300 accounts |
+| 10 ordinary | 3.3 MB | about 1,500 | rows written, at about 1,300 |
+| 20 ordinary | 6.5 MB | about 770 | **storage** |
+| 8 ordinary and 2 heavy | 7.8 MB | about 640 | **storage** |
+| the 300 MB maximum | 300 MB | 16 | **storage** |
+
+So **800 accounts fit while the average account stays under about 6 MB** (about 19 ordinary profiles), less what share links
+hold at the moment (up to 6 MB each, for up to 7 days). The rows figure is for the daily use assumed above; people who use
+wisp less make it higher. Watch "stored data" in the dashboard.
+
+### Questions for the owner
+
+1. **A stranger can fill the 5 GB.** Sign-up is open (3 a minute per address), and 17 accounts of 300 MB are enough; then nobody
+   can save and no share link can be made. Do you want a limit on who may sign up (an invite code, or a highest number of
+   accounts), or a smaller limit per account? Nothing like that was added.
+2. **Compress records before they are locked?** On the made-up data it about halves them, so about twice as many accounts fit;
+   real data may differ. All four apps must read it, so it is cheapest before the first release with accounts.
+3. If storage gets close: is the paid plan (5 USD a month) acceptable then?
 
 ## Cloudflare settings
 
@@ -168,4 +245,5 @@ After a second accounts deploy, `npx --yes wrangler@4.177.0 rollback <version-id
 ## Not checked (needs your Cloudflare account)
 
 What is live now, your plan and its use, zone firewall rules, whether rate limit ids 4203 and 4204 are free, the migration
-on real Cloudflare (local `wrangler` does not enforce migration tags), and CPU time for a 6 MB upload on Free (10 ms a request).
+on real Cloudflare (local `wrangler` does not enforce migration tags), CPU time on Cloudflare's machines, and that the rate limit
+bindings work on Free (their page does not say).
