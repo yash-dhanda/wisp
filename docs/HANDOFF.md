@@ -163,7 +163,11 @@ documentation address 192.0.2.x:80 while the proxy saw only the page; the same p
 Cancelling the challenge, `SecTrustSetNetworkFetchAllowed(false)` and WebKit's fast-trust setting did not stop it. `trustd`
 refuses local addresses and ports other than 80 seemed refused too, so use an outside-looking address on port 80 to repeat
 it. **Mac 0.3.1 and 0.3.2 have it** (and every build so far). A real iPhone was not tried. Only a system-wide VPN covers it.
-Windows and Android: not checked.
+Windows and Android: checked 2026-12-31, they do not have it. With a proxied profile the issuer was asked of the proxy
+(Android 14, WebView 133: `GET http://192.0.2.x/int.crt` at the proxy; Windows WebView2: `192.0.2.x:80` at the proxy), and
+no direct connection to the address was seen. Without a proxy both did connect to it directly, so the test can see it.
+wisp's own requests on Windows use the system's TLS, which may fetch directly; through a proxy they go only to wisp's share
+server, so a website cannot choose the certificate.
 
 One iPhone test (`AccountPagesTests...ThroughItsProxy`) times out when the Mac's `.local` name does not resolve to
 127.0.0.1.
