@@ -727,7 +727,7 @@ impl App {
     /// For the account: read all logins of `name`, and send them to `reply`.
     pub fn read_logins(&mut self, name: &str, reply: Sender<Read>) -> Res {
         let id = self.sharing.quiet_id();
-        let porter = self.porter(name, id, self.net.contains_key(name))?;
+        let porter = self.porter(name, id, network::locked(&self.root.join(name)))?;
         // All of them: a profile with too many is named (`sync`), never cut short and called saved.
         let cookies = all_cookies(&porter.view)?;
         let todo = self.share_sites(name, &cookies);
@@ -857,7 +857,7 @@ impl App {
         }
         let count = self.share_count(name);
         self.share_busy("shareout", &if count.is_empty() { format!("Collecting {name}'s logins…") } else { format!("{count}collecting its logins…") });
-        let porter = self.porter(name, id, self.net.contains_key(name))?;
+        let porter = self.porter(name, id, network::locked(&self.root.join(name)))?;
         let list = cookies(&porter.view)?;
         let todo = self.share_sites(name, &list);
         self.begin(id, name, porter, todo, false, Then::Send { choice, cookies: list })
@@ -1145,7 +1145,7 @@ impl App {
                     return Err("wisp is still busy with another profile. Try again in a moment.".into());
                 }
                 let id = self.share_turn();
-                let porter = self.porter(name, id, self.net.contains_key(name))?;
+                let porter = self.porter(name, id, network::locked(&self.root.join(name)))?;
                 let kept = put_cookies(&porter.view, &list)?;
                 self.leave(name, porter);
                 kept
