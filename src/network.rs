@@ -200,6 +200,12 @@ pub fn new_store_id(dir: &Path) -> io::Result<()> {
         crate::stores::made(&id);
         old
     };
+    // Windows: the folders in `win::DATA_FILE` are the old id's, and `second_lock` and `settle` go by the
+    // first one there. The caller has had them removed (`win::forget`), which keeps its own list.
+    match fs::remove_file(dir.join("webview2_data")) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
     write_atomic(&dir.join("store_id"), &id, false)?;
     #[cfg(target_os = "macos")]
     secret::remove(secret::service(dir), &old);
@@ -1140,6 +1146,16 @@ mod tests {
         assert!(changes(&dir.0, &Proxy { port: 1081, ..proxy.clone() }));
         assert!(changes(&dir.0, &Proxy::default()), "taking it off");
         forget(&dir.0);
+    }
+
+    /// Windows: the folders named there are of the store that is gone. Left in the file, the second
+    /// WebRTC lock went into the first of them and not into the profile's new one.
+    #[test]
+    fn a_profile_whose_site_data_starts_anew_forgets_where_the_old_one_was() {
+        let dir = Scratch::new();
+        fs::write(dir.0.join("webview2_data"), "C:\\old\\EBWebView\\WV2Profile_00").unwrap();
+        new_store_id(&dir.0).unwrap();
+        assert!(!dir.0.join("webview2_data").exists());
     }
 
     #[test]

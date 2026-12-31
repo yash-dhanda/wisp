@@ -294,6 +294,21 @@ fn data_root() -> PathBuf {
     base.join("wisp").join("profiles")
 }
 
+/// Linux: WebKitGTK keeps a profile's site data in the profile's folder, as the `cookies` file and
+/// folders; all that wisp keeps there are other files. So that logins which replace it do not mix with it.
+#[cfg(any(target_os = "linux", test))]
+fn drop_site_data(dir: &Path) -> std::io::Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            fs::remove_dir_all(entry.path())?;
+        } else if entry.file_name() == "cookies" {
+            fs::remove_file(entry.path())?;
+        }
+    }
+    Ok(())
+}
+
 /// Whether `path` lies at least `depth` levels inside `dir`, with no `..` that could climb back
 /// out. Guards removals of folders whose path came from a file (Windows site data, see
 /// `win::forget`).
@@ -2506,6 +2521,20 @@ mod tests {
         for bad in ["/p/.webview2", "/p/.webview2/", "/p", "/p/.webview2x/a/b", "/p/.webview2/a/../b/c", "/p/.webview2/../a/b", "", "a"] {
             assert!(!inside(dir, Path::new(bad), 2), "{bad}");
         }
+    }
+
+    #[test]
+    fn old_site_data_goes_and_what_wisp_keeps_of_a_profile_stays() {
+        let dir = std::env::temp_dir().join(format!("wisp-sitedata-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("localstorage")).unwrap();
+        for file in ["cookies", "localstorage/a", "network", "proxy_lock", "account_record", "last_url"] {
+            std::fs::write(dir.join(file), "x").unwrap();
+        }
+        super::drop_site_data(&dir).unwrap();
+        let mut left: Vec<String> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        left.sort();
+        assert_eq!(left, ["account_record", "last_url", "network", "proxy_lock"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

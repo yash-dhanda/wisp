@@ -716,6 +716,11 @@ impl App {
             self.sharing.session.remove(name);
             network::new_store_id(&dir)?;
         }
+        #[cfg(target_os = "linux")]
+        if held.used {
+            super::drop_site_data(&dir)?;
+            self.sharing.session.remove(name);
+        }
         self.account.files.placing(name)?;
         let id = self.sharing.quiet_id();
         let porter = self.porter(name, id, network::locked(&dir))?;
