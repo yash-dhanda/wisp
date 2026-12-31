@@ -12,7 +12,7 @@ Nothing here has been run against Cloudflare. It was tried with `wrangler` 4.177
 - **Plan.** It works on Workers Free (the config uses SQLite storage, the only kind Free has). Free has daily limits, and
   past them Durable Object requests fail, **share links too**
   ([pricing](https://developers.cloudflare.com/durable-objects/platform/pricing/)):
-  - 5 GB stored in all. An account may hold 300 MB, so about 16 full accounts fill it.
+  - 5 GB stored in all. wisp sets no size limit on an account (see "Decided by the owner").
   - 100,000 requests and 100,000 rows written a day. Nothing runs on a timer: see "What the apps ask for" below.
 - **Who may sign up.** Anyone who can reach the address can make an account (3 a minute per address).
 - **iPhone file.** If `dist/wisp-ios.ipa` exists, `site/build.py` puts it on the public website.
@@ -99,7 +99,7 @@ Deleting the account frees everything.
 | 10 ordinary | 1.4 MB | about 3,400 | rows written, at about 1,300 |
 | 20 ordinary | 2.8 MB | about 1,750 | rows written, at about 1,300 |
 | 8 ordinary and 2 heavy | 3.9 MB | about 1,250 | **storage**, just |
-| the 300 MB maximum | 300 MB | 16 | **storage** |
+| one account that keeps adding | up to Cloudflare's cap for one account, below | 5, if that cap is 1 GB | **storage** |
 
 So **800 accounts fit while the average account stays under about 6 MB** (about 44 ordinary profiles), less what share links
 hold at the moment (up to 6 MB each, for up to 7 days). The rows figure is for the daily use assumed above; people who use
@@ -109,10 +109,19 @@ wisp less make it higher. Watch "stored data" in the dashboard.
 
 - **No paid plan.** wisp has to stay inside Free.
 - **Sign-ups are unlimited:** no daily limit and no invite code. The limit of 3 a minute per address stays.
-- **An account may hold 300 MB,** as now.
+- **Storage per account is unlimited:** the 300 MB total was removed. What stays: 6 MB a profile as sent and 32 MB unpacked
+  (the server's memory and row sizes need it), and 2,000 profiles an account.
 
-Accepted with this: a stranger can fill the 5 GB with 17 accounts of 300 MB, and then nobody can save and no share link can
-be made until room is made.
+The owner accepted: one account, or a few, can fill the free 5 GB and stop everyone's backups and share links.
+
+Cloudflare has a cap of its own on one account's storage object. Its limits page says both 10 GB (the table) and 1 GB on
+Free (the FAQ), read 2026-12-31; not tried. If it is 1 GB, five full accounts fill the 5 GB.
+
+**When it is full,** writes fail with `SQLITE_FULL`; reads and deletes still work. The Worker answers 507 "wisp's server is
+full, so it cannot save anything new. Nothing on this device is lost. Try again later." (503 with a like sentence for any
+other failure of the store, a used-up daily limit too). The apps show those words, keep every profile, ask before a logout
+would lose one, and upload it once there is room. Logging in on another device writes a little, so it can fail too until
+there is room. Make room by deleting accounts or their profiles, or wait for share links to run out.
 
 ## Cloudflare settings
 

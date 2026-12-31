@@ -13,6 +13,7 @@ registerHooks({
 const { subtle } = globalThis.crypto;
 subtle.timingSafeEqual = crypto.timingSafeEqual;
 const { Account } = await import("./account.js");
+const { default: worker } = await import("./index.js");
 
 /** An object with a database of its own. `plans` collects how SQLite reads for every statement run while it is an array. */
 function object() {
@@ -20,6 +21,8 @@ function object() {
   const o = { plans: null };
   const sql = {
     exec(text, ...values) {
+      // Full storage, as Cloudflare reports it: writes fail, reads and deletes work.
+      if (o.full && /^(INSERT|UPDATE)/.test(text)) throw new Error("database or disk is full: SQLITE_FULL");
       if (o.plans) o.plans.push(...db.prepare("EXPLAIN QUERY PLAN " + text).all(...values).map((r) => ({ text, detail: r.detail })));
       const rows = db.prepare(text).all(...values);
       return { toArray: () => rows, one: () => (assert.equal(rows.length, 1, text), rows[0]), [Symbol.iterator]: () => rows[Symbol.iterator]() };
@@ -103,8 +106,8 @@ const checks = {
   async "the running total is what the records add up to, after every kind of change"() {
     const o = await made(), a = id(), b = id(), c = id();
     const check = (what) => {
-      const sum = o.sql.exec("SELECT COUNT(*) AS n, COALESCE(SUM(size), 0) AS size FROM record WHERE gone = 0").one();
-      assert.deepEqual({ ...o.sql.exec("SELECT n, size FROM total").one() }, { ...sum }, what);
+      const sum = o.sql.exec("SELECT COUNT(*) AS n FROM record WHERE gone = 0").one();
+      assert.deepEqual({ ...o.sql.exec("SELECT n FROM total").one() }, { ...sum }, what);
     };
     await put(o, a, 1, 100); check("a first record");
     await put(o, b, 1, 3 * MB); check("a second, of several rows");
@@ -128,9 +131,8 @@ const checks = {
     const o = await made(), rows = Array.from({ length: 49 }, id), dead = id();
     for (const rid of rows) o.sql.exec("INSERT INTO record VALUES (?, 1, ?, 0, 0)", rid, 6 * MB);
     o.sql.exec("INSERT INTO record VALUES (?, 2, 0, 0, 1)", dead);
-    assert.equal((await put(o, id(), 1, 6 * MB)).status, 200, "exactly 300 MB fits");
-    const full = await put(o, id(), 1, 40);
-    assert.deepEqual([full.status, full.body.code], [413, "full"]);
+    assert.equal((await put(o, id(), 1, 6 * MB)).status, 200);
+    assert.equal((await put(o, id(), 1, 40)).status, 200, "an account has no size limit of its own: this is past 300 MB");
     assert.equal((await put(o, rows[0], 2, 6 * MB)).status, 200, "a new version of one takes its place");
     assert.equal((await del(o, rows[1], 2)).status, 200);
     assert.equal((await put(o, dead, 3, 6 * MB)).status, 200);
@@ -139,7 +141,30 @@ const checks = {
     const o = await made(), a = id(), b = id();
     for (const rid of [a, b]) o.sql.exec("INSERT INTO record VALUES (?, 1, 10, 0, 0)", rid);
     assert.equal((await del(o, a, 2)).status, 200);
-    assert.deepEqual({ ...o.sql.exec("SELECT n, size FROM total").one() }, { n: 1, size: 10 });
+    assert.equal(o.sql.exec("SELECT n FROM total").one().n, 1);
+  },
+  async "a full server says so, keeps what it has, and saves again when there is room"() {
+    const o = await made(), a = id(), b = id();
+    const env = { ACCOUNTS: { idFromName: (n) => n, get: () => o.account } };
+    const ask = async (method, path, more = {}, body) => {
+      const r = await worker.fetch(new Request("https://x/api/account" + path, { method, body, headers: { "x-wisp-user": "yash", authorization: "Bearer " + o.token, ...more } }), env);
+      return { status: r.status, body: r.headers.get("content-type").startsWith("application/json") ? await r.json() : new Uint8Array(await r.arrayBuffer()) };
+    };
+    const record = Buffer.concat([Buffer.from("WSA1"), Buffer.alloc(40)]);
+    const save = (rid, version) => ask("PUT", "/records/" + rid, { "x-wisp-version": String(version) }, record);
+    assert.equal((await save(a, 1)).status, 200);
+    o.full = true;
+    for (const [rid, version] of [[b, 1], [a, 2]]) {
+      const no = await save(rid, version);
+      assert.deepEqual([no.status, no.body.code], [507, "server-full"]);
+      assert.match(no.body.error, /server is full.*Nothing on this device is lost/);
+    }
+    assert.deepEqual((await ask("GET", "/records")).body.records.map((r) => [r.id, r.version]), [[a, 1]], "what was saved is as it was");
+    assert.equal((await ask("GET", "/records/" + a)).body.length, record.length);
+    o.full = false;
+    assert.equal((await save(b, 1)).status, 200);
+    assert.equal((await save(a, 2)).status, 200);
+    assert.equal(o.sql.exec("SELECT n FROM total").one().n, 2);
   },
   async "2,000 records at most, and a deleted one makes room"() {
     const o = await made(), rows = Array.from({ length: 1999 }, id);

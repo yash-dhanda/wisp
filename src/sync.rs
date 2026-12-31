@@ -1755,6 +1755,29 @@ mod tests {
         assert!(a.files.unsaved().is_empty());
     }
 
+    #[test]
+    fn a_full_server_is_said_in_its_words_and_loses_nothing() {
+        const WORDS: &str = "wisp's server is full, so it cannot save anything new. Nothing on this device is lost. Try again later.";
+        let (wire, data) = (Fake::default(), account::random());
+        let mut a = Device::new("a", data).with(&wire, "active");
+        a.sign_in("work", "1");
+        synced(a.sync(&wire, Goal::Quiet));
+        a.sign_in("work", "2");
+        a.sign_in("new", "n");
+        wire.lie(|method, _| (method == "PUT").then(|| Ok((507, format!(r#"{{"error":"{WORDS}","code":"server-full"}}"#).into_bytes()))));
+        for goal in [Goal::Quiet, Goal::Full] {
+            assert_eq!(a.sync(&wire, goal).map(|_| ()), Err(Fault::Other(WORDS.to_string())));
+            assert_eq!(a.files.unsaved(), ["new", "work"], "logging out names them");
+            assert_eq!(a.all(), pairs(&[("new", "n"), ("work", "2")]));
+        }
+        wire.honest();
+        synced(a.sync(&wire, Goal::Full));
+        assert!(a.files.unsaved().is_empty());
+        let mut b = Device::new("b", data).with(&wire, "active");
+        synced(b.sync(&wire, Goal::Full));
+        assert_eq!(b.all(), pairs(&[("new", "n"), ("work", "2")]));
+    }
+
     /// A device with one profile and bookmarks of another account, which this server never had.
     fn with_bookmarks(wire: &Fake) -> Device {
         let (old, new) = (account::random(), account::random());

@@ -5,7 +5,6 @@ import { headers, json, readUpTo, sender } from "./common.js";
 
 const MB = 1024 * 1024;
 const MAX_RECORD = 6 * MB;
-const MAX_ACCOUNT = 300 * MB;
 const MAX_RECORDS = 2000;
 const CHUNK = MB; // a SQLite row in a Durable Object holds at most 2 MB
 const MAGIC = "WSA1";
@@ -192,33 +191,33 @@ export class Account extends DurableObject {
   record(id) { return this.sql.exec("SELECT * FROM record WHERE id = ?", id).toArray()[0]; }
 
   /**
-   * How many records are not deleted, and their bytes: kept in a row of its own, for adding them up reads every record.
-   * An account without the row yet is added up once. Whatever changes `record` changes this with it, in one transaction.
+   * How many records are not deleted: kept in a row of its own, for counting them reads every record. An account without
+   * the row yet is counted once. Whatever changes `record` changes this with it, in one transaction. An account has no
+   * size limit of its own: what Cloudflare can hold is the limit, and index.js says so when it is reached.
    */
   total() {
-    this.sql.exec("CREATE TABLE IF NOT EXISTS total (n INTEGER, size INTEGER)");
-    const kept = this.sql.exec("SELECT n, size FROM total").toArray()[0];
+    this.sql.exec("CREATE TABLE IF NOT EXISTS total (n INTEGER)");
+    const kept = this.sql.exec("SELECT n FROM total").toArray()[0];
     if (kept) return kept;
-    this.sql.exec("INSERT INTO total SELECT COUNT(*), COALESCE(SUM(size), 0) FROM record WHERE gone = 0");
-    return this.sql.exec("SELECT n, size FROM total").one();
+    this.sql.exec("INSERT INTO total SELECT COUNT(*) FROM record WHERE gone = 0");
+    return this.sql.exec("SELECT n FROM total").one();
   }
 
-  /** `n` records and `size` bytes more than before, or fewer. */
-  count(n, size) { this.sql.exec("UPDATE total SET n = n + ?, size = size + ?", n, size); }
+  /** `n` records more than before, or fewer. */
+  count(n) { this.sql.exec("UPDATE total SET n = n + ?", n); }
 
   /** A new version of a record: exactly one more than the last. A replaced device may only add what was never here. */
   put(id, version, bytes, works) {
     const old = this.record(id);
     if (!works && old) return no("You logged in on another device.", 403, { state: "replaced" });
     if (version !== (old?.version ?? 0) + 1) return no("Another version was saved first.", 409, { version: old?.version ?? 0 });
-    const sum = this.total(), had = old && !old.gone ? 1 : 0, freed = had ? old.size : 0; // what this one takes the place of
-    if (sum.n - had >= MAX_RECORDS) return no(`An account holds ${MAX_RECORDS} profiles at most.`, 413, { code: "full" });
-    if (sum.size - freed + bytes.byteLength > MAX_ACCOUNT) return no("This account is full (300 MB).", 413, { code: "full" });
+    const had = old && !old.gone ? 1 : 0; // what this one takes the place of
+    if (this.total().n - had >= MAX_RECORDS) return no(`An account holds ${MAX_RECORDS} profiles at most.`, 413, { code: "full" });
     this.ctx.storage.transactionSync(() => {
       this.sql.exec("DELETE FROM part WHERE id = ?", id);
       for (let n = 0; n * CHUNK < bytes.byteLength; n++) this.sql.exec("INSERT INTO part VALUES (?, ?, ?)", id, n, bytes.slice(n * CHUNK, (n + 1) * CHUNK));
       this.sql.exec("INSERT OR REPLACE INTO record VALUES (?, ?, ?, ?, 0)", id, version, bytes.byteLength, Date.now());
-      this.count(1 - had, bytes.byteLength - freed);
+      this.count(1 - had);
     });
     return ok({ version });
   }
@@ -239,7 +238,7 @@ export class Account extends DurableObject {
     if (version !== old.version + 1) return no("Another version was saved first.", 409, { version: old.version });
     this.total(); // first: an account without one yet is added up with this record still in it
     this.ctx.storage.transactionSync(() => {
-      this.count(-1, -old.size);
+      this.count(-1);
       this.sql.exec("DELETE FROM part WHERE id = ?", id);
       this.sql.exec("UPDATE record SET version = ?, size = 0, at = ?, gone = 1 WHERE id = ?", version, Date.now(), id);
     });

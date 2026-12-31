@@ -125,7 +125,7 @@ counts, update checks) are not synced.
 does not send more than that, and names the profile as too big. `site/worker/account-vectors.json` holds records made by
 several compressors, and every platform opens all of them.
 
-Limits: 6 MB a record as sent (packed and sealed), 2,000 records, 300 MB an account.
+Limits: 6 MB a record as sent (packed and sealed), 2,000 records; no size limit on an account. A full server answers 507.
 
 ## Server
 

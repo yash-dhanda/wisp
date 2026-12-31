@@ -170,7 +170,7 @@ One iPhone test (`AccountPagesTests...ThroughItsProxy`) times out when the Mac's
 
 **Found and not changed:** a quit has 10 s, enough for about 250 changed profiles (the rest go at the next backup); if wisp is
 killed during "Log out anyway", the unsaved profiles stay and would join the next account that logs in; a profile refused
-because the account is full is later called "too big"; a share link is spent even if adding the profile then fails; a page can
+because the account has 2,000 profiles is later called "too big"; a share link is spent even if adding the profile then fails; a page can
 navigate to a share link and replace the one waiting for your yes; on Windows a proxy can be changed while another profile's
 logins are still moving. The owner's decisions on the free plan are in `docs/deploy-accounts.md`; recovery code and data key never change.
 
@@ -195,7 +195,8 @@ Open on Android, not from accounts: while a profile has a proxy, a profile whose
 
 Next, in this order:
 
-1. Nothing open on cost: no paid plan, sign-ups unlimited (no daily limit, no invite code), 300 MB an account
+1. Nothing open on cost: no paid plan, sign-ups unlimited (no daily limit, no invite code), no storage limit per
+   account
    (`docs/deploy-accounts.md`; decided 2026-12-31, do not ask again).
 2. Done: Android has the two losses fixed and the new protocol (below). Open: A6 to A13 (`docs/android-accounts-findings.md`).
 3. Ask Yash before deploying the Worker, and again before each release (`docs/release-checklist.md`). Before an iPhone release:
@@ -203,6 +204,11 @@ Next, in this order:
 4. After the Worker is deployed, put the accounts build on Yash's iPhone.
 
 `ios/screens.sh` uses the iPhone 15, 16, 17, 17 Pro and 17 Pro Max simulators and removes wisp from them first; use others meanwhile.
+
+### Android and the storage decision (2026-12-31)
+
+Nothing to change, by reading `Account.kt`: the server's 507 answer becomes `Refused` with the server's words, and the
+profile is kept. Not run; check it on a device against a server that answers 507.
 
 ### Android now matches (2026-12-31, Windows PC)
 

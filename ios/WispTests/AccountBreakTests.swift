@@ -215,7 +215,7 @@ final class AccountBreakTests: XCTestCase {
         await p.signUp("yash-1")
         try p.make("work")
         p.hub.setBookmarks([a]); p.keeper.touchBookmarks()
-        server.play { $0 == "PUT /records/" + RecordFile.common ? .answer(413, #"{"error":"This account is full (300 MB).","code":"full"}"#) : nil }
+        server.play { $0 == "PUT /records/" + RecordFile.common ? .answer(413, #"{"error":"An account holds 2000 profiles at most.","code":"full"}"#) : nil }
         let all = await p.keeper.sync(.full)
         check(!all)
         XCTAssertEqual(live, 1)
@@ -225,6 +225,30 @@ final class AccountBreakTests: XCTestCase {
         XCTAssertEqual(p.keeper.phase, .moved, p.keeper.problem ?? "")
         XCTAssertEqual(p.names, [])
         XCTAssertEqual(p.hub.profiles.bookmarks(), [a])
+    }
+
+    /// Cloudflare's storage is used up: the server's words are shown, everything stays, and it goes when there is room.
+    func testAFullServerIsSaidAndLosesNothing() async throws {
+        let words = "wisp's server is full, so it cannot save anything new. Nothing on this device is lost. Try again later."
+        let p = phone()
+        try p.make("work", url: "https://one.example/")
+        await p.signUp("yash-1")
+        await p.keeper.sync(.full)
+        change(p, "work", "https://two.example/")
+        try p.make("new")
+        server.play { $0.hasPrefix("PUT") ? .answer(507, "{\"error\":\"\(words)\",\"code\":\"server-full\"}") : nil }
+        let all = await p.keeper.sync(.full)
+        check(!all)
+        XCTAssertEqual(p.keeper.problem, words)
+        let end = await p.keeper.logOut()
+        guard case .unsaved(let names, let why) = end else { return XCTFail("\(end)") }
+        XCTAssertEqual(why, words)
+        XCTAssertTrue(names.contains("work") && names.contains("new"), "\(names)")
+        XCTAssertEqual(p.names.sorted(), ["new", "work"])
+        server.play(nil)
+        let later = await p.keeper.sync(.full)
+        check(later, p.keeper.problem ?? "")
+        XCTAssertEqual(p.keeper.unsynced, [])
     }
 
     // MARK: killed
