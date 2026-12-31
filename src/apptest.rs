@@ -22,6 +22,8 @@ use tao::{
 
 #[path = "apptest/stress.rs"]
 pub mod stress;
+#[path = "apptest/screens.rs"]
+mod screens;
 #[path = "apptest/upgrade.rs"]
 mod upgrade;
 #[path = "apptest/library.rs"]
@@ -44,7 +46,7 @@ struct Lab {
 type Check = Result<(), String>;
 
 /// `only`: "second-lock" only counts UDP, with the WebRTC switches left out, so that the second lock
-/// stands alone; "proxy-change" is a proxy set on a used profile; "accounts" does only that part, "upgrade" the profiles of before accounts, "library" the bookmarks, and "iphone" the one with wisp on an iPhone (ios/mactest.sh).
+/// stands alone; "proxy-change" is a proxy set on a used profile; "accounts" does only that part, "upgrade" the profiles of before accounts, "library" the bookmarks, "screens" the account screens when things go wrong, and "iphone" the one with wisp on an iPhone (ios/mactest.sh).
 pub fn run(only: &str) -> Check {
     #[cfg(windows)]
     crate::winproxy::NO_WEBRTC_SWITCH.store(only == "second-lock", std::sync::atomic::Ordering::Relaxed);
@@ -66,9 +68,10 @@ pub fn run(only: &str) -> Check {
         "accounts" | "iphone" => lab.accounts(only == "iphone"),
         "stress" => lab.stress(),
         "upgrade" => lab.upgrade(),
+        "screens" => lab.screens(),
         "library" => lab.bookmarks(),
         "share-route" => lab.share_route(),
-        _ => lab.checks().and_then(|()| lab.bookmarks()).and_then(|()| lab.accounts(false)).and_then(|()| lab.upgrade()),
+        _ => lab.checks().and_then(|()| lab.bookmarks()).and_then(|()| lab.accounts(false)).and_then(|()| lab.upgrade()).and_then(|()| lab.screens()),
     };
     if result.is_err() {
         eprintln!("site: {:#?}", lab.site.seen());

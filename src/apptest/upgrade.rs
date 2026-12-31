@@ -12,7 +12,7 @@ const OLD: [&str; 7] = ["store_id", "network", "last_url", "zoom", "fp_seed", "p
 
 /// What becomes of one request.
 #[derive(Clone, Copy)]
-enum Fate {
+pub(super) enum Fate {
     Pass,
     /// The server answers that it cannot.
     Broken,
@@ -20,18 +20,20 @@ enum Fate {
     Unheard,
     /// The server does it, and the answer gets lost.
     AnswerLost,
+    /// It arrives, and nothing is ever said.
+    Silent,
 }
 
 type Rule = Box<dyn FnMut(&str, &str) -> Fate + Send>;
 
 /// The way to the account server, which fails as told.
-struct Way {
-    api: String,
+pub(super) struct Way {
+    pub(super) api: String,
     rule: Arc<Mutex<Rule>>,
 }
 
 impl Way {
-    fn start(server: &str) -> std::io::Result<Way> {
+    pub(super) fn start(server: &str) -> std::io::Result<Way> {
         let (at, path) = server.trim_start_matches("http://").split_once('/').unwrap_or_default();
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let way = Way { api: format!("http://{}/{path}", listener.local_addr()?), rule: Arc::new(Mutex::new(Box::new(|_, _| Fate::Pass))) };
@@ -45,11 +47,11 @@ impl Way {
         Ok(way)
     }
 
-    fn set(&self, rule: impl FnMut(&str, &str) -> Fate + Send + 'static) {
+    pub(super) fn set(&self, rule: impl FnMut(&str, &str) -> Fate + Send + 'static) {
         *self.rule.lock().unwrap() = Box::new(rule);
     }
 
-    fn mend(&self) {
+    pub(super) fn mend(&self) {
         self.set(|_, _| Fate::Pass);
     }
 }
@@ -75,6 +77,10 @@ fn carry(mut client: TcpStream, at: &str, rule: &Mutex<Rule>) -> Option<()> {
     let fate = (rule.lock().unwrap())(words.next()?, words.next()?);
     match fate {
         Fate::Unheard => None,
+        Fate::Silent => {
+            thread::sleep(Duration::from_secs(120));
+            None
+        }
         Fate::Broken => client.write_all(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").ok(),
         Fate::Pass | Fate::AnswerLost => {
             let mut server = TcpStream::connect(at).ok()?;
@@ -137,7 +143,13 @@ impl Lab {
         if result.is_err() {
             eprintln!("account: {}", self.app.account_state());
         }
-        // Whatever happened, every device gives up its profiles, with the passwords and the site data.
+        self.give_up(&base, made);
+        result
+    }
+
+    /// Whatever happened, every device gives up its profiles, with the passwords and the site data.
+    /// The app this run began with is in front again, and `base` is gone.
+    pub(super) fn give_up(&mut self, base: &Path, mut made: Vec<App>) {
         for _ in 0..made.len() + 1 {
             let _ = self.act(|app| {
                 app.share_quit();
@@ -153,16 +165,15 @@ impl Lab {
         }
         self.idle(500);
         // The first of them is the one this run began with.
-        if let Some(first) = made.iter().position(|app| !app.root.starts_with(&base)) {
+        if let Some(first) = made.iter().position(|app| !app.root.starts_with(base)) {
             self.app = made.swap_remove(first);
         }
         drop(made);
-        let _ = fs::remove_dir_all(&base);
-        result
+        let _ = fs::remove_dir_all(base);
     }
 
     /// The app on `root` is in front from here on, started as the real one starts. The one before is kept.
-    fn start_on(&mut self, root: &Path, api: &str, made: &mut Vec<App>) -> Check {
+    pub(super) fn start_on(&mut self, root: &Path, api: &str, made: &mut Vec<App>) -> Check {
         let app = self.device(root, api)?;
         made.push(std::mem::replace(&mut self.app, app));
         self.shows("typeof acct", "function")?;
@@ -232,7 +243,7 @@ impl Lab {
         Ok(())
     }
 
-    fn make(&mut self, user: &str, password: &str) -> Check {
+    pub(super) fn make(&mut self, user: &str, password: &str) -> Check {
         self.click(&format!("$('a-which-make').click(); $('a-new-user').value='{user}'; $('a-new-pass').value=$('a-new-pass2').value='{password}'; $('a-make-go').click()"))
     }
 

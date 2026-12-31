@@ -137,6 +137,11 @@ impl Syncing {
         }
     }
 
+    #[cfg(debug_assertions)]
+    pub fn gate_is(&self, gate: &str) -> bool {
+        self.gate() == gate
+    }
+
     fn logged_in(&self) -> bool {
         self.about.place == Place::Here
     }
