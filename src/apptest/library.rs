@@ -24,9 +24,10 @@ impl Lab {
                 lab.shows("S.address + ' ' + S.sites.spoof", &format!("{real} {real}"))?;
                 let past = lab.app.history("spoof");
                 ensure(past.iter().all(|p| !p.0.ends_with(to)), &format!("the history has {past:?}"))?;
-                // What the user enters is shown at once, before it answers.
+                // What the user enters is shown at once, before it answers. On Windows the address stays that of the
+                // page there until the new one comes: WebView2 does not tell of one on its way.
                 lab.say(&format!("go:{base}/never"))?;
-                lab.shows("S.address", &format!("{base}/never"))?;
+                lab.shows("S.address", &if cfg!(windows) { real.clone() } else { format!("{base}/never") })?;
                 lab.say(&format!("go:{real}"))?;
                 lab.until("the page", |app, _| (app.live.get("spoof")?.title.1 == "Real").then_some(()))?;
                 lab.settled("spoof")?;

@@ -36,6 +36,9 @@ mod outside;
 mod asks;
 #[path = "apptest/scripts.rs"]
 mod scripts;
+#[cfg(windows)]
+#[path = "apptest/pages.rs"]
+mod pages;
 #[path = "apptest/press.rs"]
 mod press;
 #[cfg(target_os = "macos")]
@@ -92,6 +95,8 @@ pub fn run(only: &str) -> Check {
         "press" => lab.press(),
         #[cfg(target_os = "macos")]
         "console" => lab.console(),
+        #[cfg(windows)]
+        "pages" => lab.pages(),
         "share-route" => lab.share_route(),
         #[cfg(target_os = "macos")]
         "downloads" => lab.downloads(),
@@ -134,6 +139,8 @@ impl Lab {
     fn files(&mut self) -> Check {
         #[cfg(target_os = "macos")]
         self.downloads().and_then(|()| self.outside()).and_then(|()| self.asks())?;
+        #[cfg(windows)]
+        self.pages()?;
         Ok(())
     }
 

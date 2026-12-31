@@ -2702,7 +2702,7 @@ fn main() -> Res {
             return Ok(());
         }
         #[cfg(any(windows, target_os = "macos"))]
-        ["--apptest"] | ["--apptest", "second-lock" | "proxy-change" | "share-route" | "accounts" | "upgrade" | "library" | "scripts" | "downloads" | "outside" | "asks" | "press" | "console" | "screens" | "iphone" | "stress"] => {
+        ["--apptest"] | ["--apptest", "second-lock" | "proxy-change" | "share-route" | "accounts" | "upgrade" | "library" | "scripts" | "downloads" | "outside" | "asks" | "press" | "console" | "pages" | "screens" | "iphone" | "stress"] => {
             if let Err(failed) = apptest::run(args.get(1).map_or("", String::as_str)) {
                 println!("FAIL {failed}");
                 std::process::exit(1);
@@ -2960,21 +2960,46 @@ mod tests {
     }
 
     /// Something else can have a file for a moment, or this app too many open.
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[test]
     fn what_cannot_be_read_now_is_not_replaced() {
         use crate::{sync::Files, userscripts::Library};
-        use std::{fs, os::unix::fs::PermissionsExt};
+        use std::fs;
+        // Until what this gives is dropped, `file` cannot be read, and can still be replaced.
+        #[cfg(unix)]
+        fn hold(file: &std::path::Path) -> impl Drop {
+            use std::os::unix::fs::PermissionsExt;
+            struct Held(std::path::PathBuf);
+            impl Drop for Held {
+                fn drop(&mut self) {
+                    let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o600)); // gone: it was replaced
+                }
+            }
+            fs::set_permissions(file, fs::Permissions::from_mode(0o200)).unwrap();
+            Held(file.to_path_buf())
+        }
+        // Windows: another program has it open and lets others delete or rename it, nothing more.
+        #[cfg(windows)]
+        fn hold(file: &std::path::Path) -> impl Drop {
+            use std::os::windows::fs::OpenOptionsExt;
+            const FILE_SHARE_DELETE: u32 = 4;
+            struct Held(#[allow(dead_code)] fs::File);
+            impl Drop for Held {
+                fn drop(&mut self) {}
+            }
+            let held = Held(fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_DELETE).open(file).unwrap());
+            assert!(fs::read(file).is_err(), "the file can still be read");
+            held
+        }
         let root = std::env::temp_dir().join(format!("wisp-unread-{}", std::process::id()));
         let dir = root.join("work");
         fs::create_dir_all(&dir).unwrap();
-        let readable = |file: &std::path::Path, yes: bool| fs::set_permissions(file, fs::Permissions::from_mode(if yes { 0o600 } else { 0o200 })).unwrap();
         let mut wrong = Vec::new();
         let mut kept = |what: &'static str, file: std::path::PathBuf, change: &mut dyn FnMut() -> bool| {
             let before = fs::read(&file).unwrap();
-            readable(&file, false);
+            let held = hold(&file);
             let done = change();
-            readable(&file, true);
+            drop(held);
             if done || fs::read(&file).unwrap() != before {
                 wrong.push(what);
             }
@@ -3002,20 +3027,20 @@ mod tests {
         let first = library.install(&source("one"), "", "").unwrap();
         kept("the list of scripts", scripts.join("index"), &mut || Library::open(&scripts).install(&source("two"), "", "").is_ok());
         let file = scripts.join(format!("{first}.user.js"));
-        readable(&file, false);
+        let held = hold(&file);
         Library::open(&scripts).install(&source("three"), "", "").unwrap();
-        readable(&file, true);
+        drop(held);
         if Library::open(&scripts).get(&first).is_none() {
             wrong.push("a script");
         }
 
         files.note(Some("work"), "l").unwrap();
         let note = dir.join("account_changed");
-        readable(&note, false);
+        let held = hold(&note);
         if !files.item(Some("work".into())).logins {
             wrong.push("that a login changed");
         }
-        readable(&note, true);
+        drop(held);
         let _ = fs::remove_dir_all(&root);
         assert!(wrong.is_empty(), "lost: {wrong:?}");
     }
