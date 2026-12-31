@@ -28,7 +28,7 @@ class ProxyLeakTests: XCTestCase {
         var direct: [String] {
             let through = Set(upstream.keys.compactMap { Int($0) })
             let control = Set(connections.filter(\.control).map(\.port))
-            let onDevice = Set(requests.filter { $0.path == "/loopback" || $0.path == "/ownaddr" }.map(\.port))
+            let onDevice = Set(requests.filter { ["/loopback", "/ownaddr", "/sw.html", "/sw.js"].contains($0.path) }.map(\.port))
             let heard = Set(connections.map(\.port) + requests.map(\.port)).subtracting(control).subtracting(through).subtracting(onDevice)
             return heard.sorted().map { port in
                 let paths = requests.filter { $0.port == port }.map(\.path)
@@ -63,6 +63,7 @@ class ProxyLeakTests: XCTestCase {
         box = UIView(frame: CGRect(x: 0, y: 0, width: 390, height: 700))
         let window = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first
         try XCTUnwrap(window).addSubview(box)
+        _ = try await fetch("/_proxy_start")
         _ = try await fetch("/_reset")
     }
 
@@ -319,6 +320,61 @@ class ProxyLeakTests: XCTestCase {
         let seen = try await fetch("/_log")
         XCTAssertEqual(seen.direct, [])
         XCTAssertTrue(seen.paths.contains("/tick"), "\(seen.paths)")
+    }
+
+    func testMidPageProxyFailureDoesNotReachTheSite() async throws {
+        try open("p", socks, at: url("/tick.html"))
+        try await wait(3)
+        let before = try await fetch("/_log")
+        XCTAssertTrue(before.paths.contains("/tick"))
+        XCTAssertEqual(before.direct, [])
+        _ = try await fetch("/_proxy_stop")
+        try await wait(1)
+        _ = try await fetch("/_reset")
+        try await wait(2)
+        hub.reload()
+        try await wait(2)
+        let after = try await fetch("/_log")
+        XCTAssertEqual(after.direct, [])
+        XCTAssertTrue(after.paths.isEmpty)
+    }
+
+    func testServiceWorkerUsesTheSavedProxyWhenAvailable() async throws {
+        try open("p", socks, at: "http://127.0.0.1:8931/sw.html")
+        try await wait(2)
+        let view = try XCTUnwrap(box.subviews.first as? WKWebView)
+        let available = try await view.evaluateJavaScript("'serviceWorker' in navigator") as? Bool
+        try XCTSkipUnless(available == true, "this WebKit configuration does not expose service workers")
+        let code = """
+            await navigator.serviceWorker.register('/sw.js');
+            const active = await Promise.race([navigator.serviceWorker.ready, new Promise(r => setTimeout(() => r(null), 3000))]);
+            if (!active) return false;
+            active.active.postMessage(1);
+            return true;
+            """
+        let started = try await view.callAsyncJavaScript(code, arguments: [:], in: nil, contentWorld: .page) as? Bool
+        XCTAssertEqual(started, true)
+        try await wait(3)
+        let seen = try await fetch("/_log")
+        XCTAssertTrue(seen.paths.contains("/sw-fetch"))
+        XCTAssertEqual(seen.direct, [])
+    }
+
+    func testRestoreStartsWithTheSavedProxy() async throws {
+        try open("p", socks, at: url("/tick.html"))
+        try await wait(3)
+        hub.closeAll()
+        hub.profiles.saveAwake(["p"])
+        try await wait(2)
+        _ = try await fetch("/_reset")
+        hub = Hub(profiles: Profiles(root: root), hostsText: "")
+        hub.setCounting(counting)
+        hub.restore()
+        hub.mount(into: box)
+        try await wait(4)
+        let seen = try await fetch("/_log")
+        XCTAssertEqual(seen.direct, [])
+        XCTAssertTrue(seen.paths.contains("/tick"))
     }
 
     func testADownloadGoesThroughTheProxy() async throws {

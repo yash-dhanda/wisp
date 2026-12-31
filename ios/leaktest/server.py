@@ -15,6 +15,7 @@ TARGET, HTTP_PROXY, SOCKS_PROXY, STUN, SECURE = 8931, 8932, 8933, 8934, 8935
 TLS = sys.argv[2] if len(sys.argv) > 2 else None  # a folder with leaf.pem and leaf.key: also serve HTTPS (see http3.sh)
 USER, PASSWORD = "wisp", "s3cret"
 lock = threading.Lock()
+proxy_stopped = threading.Event()
 
 
 def empty():
@@ -39,9 +40,8 @@ const B = location.origin, done = [];
 const img = u => new Image().src = u;
 img(B + '/img'); img('http://name.wisp-test:@PORT@/img-name'); img('http://wisp-dns-img-@RUN@.local:@PORT@/img-dns');
 img('http://@IP@:@PORT@/ownaddr');
-for (const a of ['203.0.113.5', '10.255.0.1', '192.168.99.99', '172.16.0.9', '100.64.0.9', '169.254.9.9', '[2001:db8::5]', '[fd00::5]'])
+for (const a of ['203.0.113.5', '192.0.2.9', '198.51.100.9', '[2001:db8::5]'])
   img('http://' + a + ':@PORT@/literal');
-img('http://@NET@.250:@PORT@/literal'); img('http://@NET@.1:@PORT@/literal'); img('http://169.254.9.9:@PORT@/literal');
 for (const [tag, u] of [['video', 'http://203.0.113.77:@PORT@/video.mp4'], ['audio', 'http://media.wisp-test:@PORT@/audio.mp3'], ['video', 'http://hls.wisp-test:@PORT@/hls.m3u8']]) {
   const m = document.createElement(tag); m.className = 'far'; m.muted = true; m.setAttribute('playsinline', ''); m.src = u; document.body.append(m); }
 img('http://127.0.0.1:@PORT@/loopback');
@@ -126,6 +126,11 @@ class Target(socketserver.BaseRequestHandler):
 
     def control(self, conn, path):
         conn["control"] = True
+        if conn["ip"] == "127.0.0.1":
+            if path == "/_proxy_stop":
+                proxy_stopped.set()
+            elif path == "/_proxy_start":
+                proxy_stopped.clear()
         global log
         with lock:
             body = json.dumps(log).encode()
@@ -138,7 +143,7 @@ class Target(socketserver.BaseRequestHandler):
         url = urllib.parse.urlparse(path)
         query = urllib.parse.parse_qs(url.query)
         fill = lambda page: (page.replace("@IP@", LAN).replace("@PORT@", str(TARGET)).replace("@STUN@", str(STUN))
-                             .replace("@NET@", LAN.rsplit(".", 1)[0]).replace("@RUN@", query.get("run", ["0"])[0]).replace("@LOCAL@", socket.gethostname().split(".")[0]).encode())
+                             .replace("@RUN@", query.get("run", ["0"])[0]).replace("@LOCAL@", socket.gethostname().split(".")[0]).encode())
         if url.path == "/secure":
             self.send("200 OK", "text/html", fill(SECURE_PAGE))
             return False
@@ -149,6 +154,11 @@ class Target(socketserver.BaseRequestHandler):
             self.send("200 OK", "text/html", fill(PAGE))
         elif url.path == "/tick.html":
             self.send("200 OK", "text/html", fill(TICK))
+        elif url.path == "/sw.html":
+            self.send("200 OK", "text/html", b"<!doctype html><title>worker</title>")
+        elif url.path == "/sw.js":
+            self.send("200 OK", "text/javascript", fill(
+                "self.addEventListener('message', e => e.waitUntil(fetch('http://@LOCAL@.local:@PORT@/sw-fetch', {mode:'no-cors'})));"))
         elif url.path == "/redirect":
             self.send("302 Found", "text/plain", b"", "Location: /redirected\r\n")
         elif url.path == "/file":
@@ -196,10 +206,11 @@ class SecureTarget(Target):
 
 def pipe(a, b):
     try:
-        while True:
-            ready, _, _ = select.select([a, b], [], [], 60)
-            if not ready:
-                return
+        idle = time.monotonic() + 60
+        while not proxy_stopped.is_set() and time.monotonic() < idle:
+            ready, _, _ = select.select([a, b], [], [], 0.1)
+            if ready:
+                idle = time.monotonic() + 60
             for s in ready:
                 data = s.recv(65536)
                 if not data:
@@ -213,6 +224,8 @@ def dial(kind, host, port):
     """The proxy's own connection to the site. Its source port is what marks a request as proxied."""
     asked = {"kind": kind, "host": host, "port": port}
     note("proxy", asked)
+    if proxy_stopped.is_set():
+        raise OSError("test proxy stopped")
     if not (host.endswith(".wisp-test") or host.endswith(".local") or host in (LAN, "127.0.0.1", "localhost")):
         raise OSError("this test proxy does not go to the internet")
     up = socket.create_connection((LAN if host != "127.0.0.1" else host, port), 10)

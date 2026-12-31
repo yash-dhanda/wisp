@@ -26,7 +26,7 @@ final class HubDataTests: XCTestCase {
             let path = head.split(separator: " ").dropFirst().first.map(String.init) ?? ""
             paths.change { $0.append(path) }
             if path == "/ws" { return try await Self.socket(w, head) }
-            var body = Data("<!doctype html><title>Page \(path.dropFirst())</title><p>\(path)".utf8), kind = "text/html", extra = ""
+            var body = Data("<!doctype html><link rel=icon href='data:,'><title>Page \(path.dropFirst())</title><p>\(path)".utf8), kind = "text/html", extra = ""
             if path == "/big" { body = Data(count: big); kind = "image/png" }
             if path == "/file" { body = Data(count: big); kind = "application/octet-stream"; extra = "Content-Disposition: attachment; filename=\"counted.bin\"\r\n" }
             try await w.write(Data("HTTP/1.1 200 OK\r\nContent-Type: \(kind)\r\nCache-Control: no-store\r\n\(extra)Connection: close\r\nContent-Length: \(body.count)\r\n\r\n".utf8) + body, end: true)
@@ -176,7 +176,7 @@ final class HubDataTests: XCTestCase {
         let before = reached()
         hub.go(url("lost"))
         try await Task.sleep(for: .seconds(1))
-        XCTAssertEqual(reached(), before)
+        XCTAssertEqual(reached(), before, "requests: \(paths.value)")
     }
 
     // MARK: what the user is told
