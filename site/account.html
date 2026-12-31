@@ -27,7 +27,7 @@
     <h2 id="h-what">What an account is</h2>
     <p>All your profiles belong to it. Log in on another computer or phone and they are there, signed in to your sites. A profile that has a proxy keeps it: on the new device it loads nothing until the proxy is in place. If you already use wisp, your profiles go into the account you make.</p>
     <p>A profile takes with it its name, its cookies and sign-ins, what sites keep in localStorage, the page it is on, its proxy with the proxy's password, its device look and its settings. Your bookmarks go too.</p>
-    <p>Some things stay behind: downloads, userscripts, and settings of the device itself, such as memory limits and DNS. Sites that keep their login in IndexedDB, like WhatsApp Web, ask you to sign in again, and others may when they see another kind of device. A profile over 6 MB is not sent, and wisp names it. One account holds 300 MB and about 2,000 profiles at most.</p>
+    <p>Some things stay behind: downloads, userscripts, and settings of the device itself, such as memory limits and DNS. Sites that keep their login in IndexedDB, like WhatsApp Web, ask you to sign in again, and others may when they see another kind of device. A profile over 6 MB is not sent, and wisp names it. An account holds 2,000 profiles at most.</p>
     <p>You need a connection to make an account or to log in. After that wisp also works offline. A backup needs a connection, and one that fails is not tried again by itself.</p>
   </section>
 
@@ -45,6 +45,22 @@
     <h3>If someone may know your password</h3>
     <p>Log in yourself, which logs them out, and wait for your profiles to arrive. Changing the password then logs out every other device and stops them logging in again, but the key to your profiles and your recovery code stay the same. The clean way is to delete the account and make a new one. What they have already copied stays copied, so also use "sign out of all devices" on the sites themselves.</p>
     <p>A device that has been logged out can read nothing more from the account. It can still add new profiles to it, until you change the password. If a profile you do not know turns up, do not type anything into it.</p>
+  </section>
+
+  <section aria-labelledby="h-stored">
+    <h2 id="h-stored">What the server stores</h2>
+    <p>This is all that wisp's server code writes down for an account:</p>
+    <ul>
+      <li>your password and your recovery code, each only in a scrambled form (a SHA-256 hash of a key made from it);</li>
+      <li>two locked copies of the key to your profiles, one for the password and one for the recovery code;</li>
+      <li>your profiles and bookmarks, locked;</li>
+      <li>for each of them a random number that stands for it, its size, how many times it was saved, when it last changed, and whether you deleted it (a deleted one stays on the list, without its contents);</li>
+      <li>the name of the device that is logged in and when it logged in, and the names of up to 10 earlier ones that another login or a new password logged out, with when that happened;</li>
+      <li>for each of those devices, a hash of the token that shows it is logged in;</li>
+      <li>counts of wrong passwords, and until when logging in is locked.</li>
+    </ul>
+    <p>It is filed under your username. wisp never asks for an email address or a phone number, and the code does not write down your internet address.</p>
+    <p>A profile you share by link is stored apart from any account: the locked copy, its size, when it runs out and a hash of the token that cancels it, until it is opened, cancelled or runs out.</p>
   </section>
 
   <section aria-labelledby="h-server">
@@ -66,7 +82,7 @@
         <h3>It does see</h3>
         <ul>
           <li>your username, and anyone can find out whether a name is taken;</li>
-          <li>the names of your devices, which often have your own name in them, and when each logged in and was last heard from;</li>
+          <li>the names of your devices, which often have your own name in them, and when each logged in;</li>
           <li>how many profiles you have, how big each one is, when it last changed, how often it was saved, and which you deleted;</li>
           <li>your internet address, each time wisp talks to it;</li>
           <li>when you open wisp or come back to it, and when it backs up.</li>

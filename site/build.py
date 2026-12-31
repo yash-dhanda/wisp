@@ -100,19 +100,42 @@ STEPS = {
             <li>Open the downloaded file. Android asks once to let your browser or Files app install apps; allow it.</li>
             <li>If Play Protect asks to scan the app, choose Scan, or More details, then Install anyway.</li>
             <li>To update, install over the old version. Your profiles stay.</li></ol>""",
+    "ios": """<ol>
+            <li>wisp is not in the App Store. The file is unsigned: you sign and install it from your computer with your own Apple ID, using <a href="https://github.com/nab138/iloader">iloader</a> or <a href="https://sidestore.io">SideStore</a>. Others make those tools, and they ask for your Apple ID.</li>
+            <li>On the iPhone, turn on Developer Mode (Settings, Privacy &amp; Security) and, if asked, trust your Apple ID under VPN &amp; Device Management.</li>
+            <li>With a free Apple ID the app stops opening after 7 days until it is signed again, and only 3 such apps fit on a phone.</li>
+            <li>To update, install the new file over the old one with the same Apple ID. Do not delete the app first: that deletes the profiles.</li></ol>""",
 }
 
+# What the iPhone card says before anybody downloads: the two places a proxy does not reach, and what is not there.
+IPHONE_LIMITS = """<p class="small">A proxy does not cover everything on the iPhone. A site can make iOS itself fetch a certificate's missing issuer outside the proxy, and so learn your network address; only a system-wide VPN covers that. "Open in" another app uses the normal connection. In a profile with a proxy, video calls do not work. The list of functions further down is for Windows and Android, and the iPhone app does not do all of it yet.</p>"""
 
-def card(pid, title, req, entry):
+
+def card(pid, title, req, entry, note=""):
     """HTML for one download. `entry` has file, version, size, sha256 and date."""
     return f"""        <article class="dl" data-for="{pid}" id="get-{pid}">
           <h3>{title}</h3>
           <p class="req">{req}</p>
           <a class="btn dark" href="/downloads/{entry["file"]}" download>Download for {title}</a>
-          <p class="meta">Version {entry["version"]}, {entry["size"]}, {nice(entry["date"])}</p>
+          <p class="meta">Version {entry["version"]}, {entry["size"]}, {nice(entry["date"])}</p>{note}
           <details><summary>How to install</summary>{STEPS[pid]}</details>
           <details><summary>Checksum (SHA-256)</summary><p class="hash">{entry["sha256"]}</p></details>
         </article>"""
+
+
+def about_iphone(entry):
+    """The words that depend on whether there is an iPhone build to download."""
+    if entry:
+        return {
+            "DOWNLOAD_INTRO": "Three apps with the same idea of a profile. Each uses the web engine your system already has and keeps up to date, which is why they are so small.",
+            "FUNCTIONS_INTRO": "The complete list for Windows and Android, and which of the two does it.",
+            "IPHONE_ANSWER": 'Yes, for iOS 17 or newer. It is not in the App Store, so you install it yourself with your own Apple ID; <a href="#get-ios">the download says how</a>. It does not yet do everything the Windows and Android apps do.',
+        }
+    return {
+        "DOWNLOAD_INTRO": "Two apps with the same idea of a profile. Both use the web engine your system already has and keeps up to date, which is why they are so small.",
+        "FUNCTIONS_INTRO": "The complete list, and which app does it.",
+        "IPHONE_ANSWER": "Not to download yet. An iPhone app is being made, and none is published.",
+    }
 
 
 def nice(date):
@@ -227,8 +250,11 @@ def main():
         entry["sha256"] = digest(path)
 
     win, droid, mac = releases["windows"], releases["android"], releases["macos"]
-    fill = {
-        "CARDS": card("windows", "Windows", "Windows 10 or 11, 64-bit", win) + "\n" + card("android", "Android", "Android 8 or newer", droid),
+    cards = [card("windows", "Windows", "Windows 10 or 11, 64-bit", win), card("android", "Android", "Android 8 or newer", droid)]
+    if "ios" in releases:
+        cards.append(card("ios", "iPhone", "iOS 17 or newer, installed by hand", releases["ios"], "\n          " + IPHONE_LIMITS))
+    fill = about_iphone(releases.get("ios")) | {
+        "CARDS": "\n".join(cards),
         "OLDER": f'      <p class="older">Still on a Mac? <a href="/downloads/{mac["file"]}" download>Version {mac["version"]} for Apple Silicon</a> has the proxy fix above.</p>',
         "WINDOWS_META": f'Version {win["version"]}, {win["size"]}',
         "ANDROID_META": f'Version {droid["version"]}, {droid["size"]}',
