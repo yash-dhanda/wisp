@@ -2511,6 +2511,105 @@ mod tests {
         });
     }
 
+    /// Three devices take turns with one account, in an order nobody thought of: sign in, rename, delete, back up, be
+    /// killed at any step, take over with or without the one before hearing of it. Whatever was signed in last on
+    /// some device, and not deleted there, is there in the end.
+    #[test]
+    fn whatever_the_order_the_last_sign_ins_are_kept() {
+        let first: u64 = std::env::var("WISP_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(1);
+        let many: u64 = std::env::var("WISP_SEEDS").ok().and_then(|s| s.parse().ok()).unwrap_or(40);
+        for seed in first..first + many {
+            let mut state = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+            let mut dice = |sides: u64| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                (state >> 20) % sides
+            };
+            let wire = Fake::default();
+            let mut all: Vec<Device> = ["a", "b", "c"].iter().map(|n| Device::new(&format!("{n}0"), [9; 32])).collect();
+            wire.login(&all[0].token, "active");
+            let (mut now, mut turn, mut value) = (0, 0, 0);
+            let mut kept = std::collections::BTreeSet::new();
+            let mut log: Vec<String> = Vec::new();
+            for _ in 0..30 {
+                let names = all[now].files.names();
+                let some = (!names.is_empty()).then(|| names[dice(names.len().max(1) as u64) as usize].clone());
+                match (dice(12), some) {
+                    (0..=2, _) | (_, None) => {
+                        let name = format!("p{}", dice(6));
+                        if names.contains(&name) {
+                            all[now].open(&name);
+                            kept.remove(&all[now].login(&name));
+                        }
+                        value += 1;
+                        log.push(format!("{now} signs {name} in: v{value}"));
+                        all[now].sign_in(&name, &format!("v{value}"));
+                        kept.insert(format!("v{value}"));
+                    }
+                    (3, Some(name)) => {
+                        let new = format!("p{}", dice(9));
+                        if !names.contains(&new) {
+                            log.push(format!("{now} renames {name} to {new}"));
+                            all[now].files.rename(&name, &new).unwrap();
+                            all[now].files.note(Some(&new), "s").unwrap();
+                        }
+                    }
+                    (4, Some(name)) => {
+                        kept.remove(&all[now].login(&name));
+                        log.push(format!("{now} deletes {name}"));
+                        all[now].files.deleting(&name).unwrap();
+                        all[now].remove(name).unwrap();
+                    }
+                    (5..=7, _) => {
+                        // Killed after so many steps, or not at all.
+                        let cut = if dice(2) == 0 { dice(40) as i64 } else { i64::MAX };
+                        let fuse = Arc::new(AtomicI64::new(cut));
+                        all[now].files.fuse = fuse.clone();
+                        *wire.fuse.lock().unwrap() = Some(fuse.clone());
+                        let goal = if dice(2) == 0 { Goal::Quiet } else { Goal::Full };
+                        let end = all[now].sync(&wire, goal).is_ok();
+                        fuse.store(i64::MAX, SeqCst);
+                        all[now].files.empty_trash();
+                        all[now].files.wake();
+                        log.push(format!("{now} syncs, cut {cut}, whole {end}"));
+                    }
+                    _ => {
+                        let next = (now + 1 + dice(2) as usize) % 3;
+                        wire.set(&all[now].token, "replaced");
+                        turn += 1;
+                        all[next].token = format!("{:_<43}", format!("t{turn}"));
+                        wire.login(&all[next].token, "active");
+                        // It gets what the account has, before or after the other one gives up what it has.
+                        let before = dice(2) == 0;
+                        if before {
+                            synced(all[next].sync(&wire, Goal::Full));
+                        }
+                        let hears = dice(3) > 0;
+                        if hears && matches!(all[now].sync(&wire, Goal::Look), Ok(End::Replaced(..))) {
+                            all[now].leave().unwrap();
+                        }
+                        synced(all[next].sync(&wire, Goal::Full));
+                        log.push(format!("{next} takes over from {now}, first {before}, told {hears}"));
+                        now = next;
+                    }
+                }
+            }
+            // Each logs in once more and backs up, so that all there is comes to one.
+            for d in (0..3).chain([0]) {
+                wire.set(&all[now].token, "replaced");
+                turn += 1;
+                all[d].token = format!("{:_<43}", format!("t{turn}"));
+                wire.login(&all[d].token, "active");
+                synced(all[d].sync(&wire, Goal::Full));
+                now = d;
+            }
+            let there: Vec<String> = all[now].all().into_iter().map(|(_, v)| v).collect();
+            let lost: Vec<&String> = kept.iter().filter(|v| !there.contains(v)).collect();
+            assert!(lost.is_empty(), "seed {seed}: {lost:?} is nowhere, there is {:?}\n{}", all[now].all(), log.join("\n"));
+        }
+    }
+
     #[test]
     fn a_lost_answer_does_not_undo_what_the_user_did_since() {
         let (wire, data) = (Fake::default(), account::random());
