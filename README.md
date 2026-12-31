@@ -77,6 +77,14 @@ Paste several links together and wisp offers them one at a time; none is opened 
 A profile is one page: a link or script that asks for a new window opens in that same page.
 Sign-in popups that report back to the page that opened them may not finish.
 
+## Downloads (macOS)
+
+A file goes to your Downloads folder, through the profile's proxy if it has one. The sidebar says when it is saved, with a button
+to show it in Finder, or to stop one that is on its way. Until it is whole it is called `<name>.part`. A second file of the same name gets a
+number. A profile is not put to sleep to save memory while it downloads; if you put it to sleep, delete it or quit wisp, the download
+stops and what there was of it is removed. macOS checks a downloaded app before its first start, as with other browsers. At most 20 at
+once for each profile.
+
 ## Bookmarks and history (Windows, macOS, Linux)
 
 The star by the page's controls adds the page you are on, or takes it off (Cmd+D on macOS). "Bookmarks and history…" (Cmd+Y)

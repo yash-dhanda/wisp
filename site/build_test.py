@@ -93,6 +93,7 @@ for ipa in (True, False):
     check(f"{when}: a button for the Mac at the top", 'data-for="macos" href="#download"' in page)
     check(f"{when}: Mac no longer called left behind", "Still on a Mac" not in text)
     check(f"{when}: the camera is not promised on the Mac", "camera and microphone do not work" in text)
+    check(f"{when}: says that Mac 0.4.0 cannot download", "0.4.0 cannot save files" in text)
     if ipa:
         check("card: links the file", 'href="/downloads/wisp-ios.ipa"' in page)
         check("card: proxy exception on the iPhone", "iOS itself" in text)

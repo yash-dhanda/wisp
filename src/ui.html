@@ -471,6 +471,14 @@
   <button class="icon" id="upd-x" aria-label="Dismiss the update notice" title="Dismiss">✕</button>
 </div>
 
+<!-- macOS: the last download. The other engines show their own. -->
+<div id="dl" class="upd" role="status" hidden>
+  <span id="dl-text"></span>
+  <button class="btn" id="dl-show" title="Shows the file in Finder">Show</button>
+  <button class="btn" id="dl-stop" title="Stops this profile's downloads">Stop</button>
+  <button class="icon" id="dl-x" aria-label="Hide this" title="Hide">✕</button>
+</div>
+
 <div id="list" role="region" aria-label="Profiles"></div>
 <div id="say" class="sr" aria-live="polite"></div>
 <div id="err" role="alert"></div>
@@ -933,6 +941,17 @@
     $('err').textContent = mine ? '' : msg;
     if (mine) refuse(msg);
   };
+  // Rust calls this when a download of profile `name` starts or ends. `what`: the button that fits, "stop" or "show".
+  function download(name, text, what) {
+    $('dl').hidden = false;
+    $('dl').title = name;
+    $('dl-text').textContent = text;
+    $('dl-stop').hidden = what !== 'stop';
+    $('dl-show').hidden = what !== 'show';
+    $('dl-stop').onclick = () => { $('dl').hidden = true; post('dl_stop:' + name); };
+    $('dl-show').onclick = () => post('dl_show');
+    $('dl-x').onclick = () => { $('dl').hidden = true; };
+  }
   const MAC = () => document.documentElement.dataset.os === 'mac';
 
   const ICONS = {

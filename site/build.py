@@ -131,7 +131,7 @@ STEPS = {
 IPHONE_LIMITS = """<p class="small">A proxy does not cover everything on the iPhone. A site can make iOS itself fetch a certificate's missing issuer outside the proxy, and so learn your network address; only a system-wide VPN covers that. "Open in" another app uses the normal connection. In a profile with a proxy, video calls do not work. The list of functions further down is for Windows and Android, and the iPhone app does not do all of it yet.</p>"""
 
 
-MAC_LIMITS = """<p class="req">Not for Intel Macs. This app does not look for updates, so come back here for them. The camera and microphone do not work in it yet. With a proxy, read the note above first.</p>"""
+MAC_LIMITS = """<p class="req">Not for Intel Macs. This app does not look for updates, so come back here for them. Version 0.4.0 cannot save files a site offers to download, and the camera and microphone do not work in it. With a proxy, read the note above first.</p>"""
 
 
 def card(pid, title, req, entry, note=""):

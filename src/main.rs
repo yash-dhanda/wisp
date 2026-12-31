@@ -257,6 +257,9 @@ enum Msg {
     Loaded(String),
     /// A profile's page got another title: (profile, title).
     Titled(String, String),
+    /// A profile's download, on macOS: (profile, how it stands).
+    #[cfg(target_os = "macos")]
+    Download(String, mac::downloads::News),
     /// A profile's web process ended on its own: (profile, engine's reason).
     Died(String, String),
     /// A proxy test finished in the background: (the sidebar's id for it, milliseconds or why not).
@@ -309,6 +312,17 @@ fn woke_elsewhere(url: &str, first: &str, next: &str) -> bool {
 /// Profile names double as folder names, so this is the path-traversal guard.
 fn valid_name(s: &str) -> bool {
     (1..=64).contains(&s.len()) && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// Whether `profile` is in the middle of a download, which sleep would cut off. Known on macOS only.
+fn downloading(profile: &str) -> bool {
+    #[cfg(target_os = "macos")]
+    return mac::downloads::busy(profile);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = profile;
+        false
+    }
 }
 
 fn data_root() -> PathBuf {
@@ -499,6 +513,11 @@ struct App {
     wisp_kb: u64,
     avg_kb: u64,
     measured_at: Instant,
+    /// macOS: where downloads go, and the last one that was saved, for "Show".
+    #[cfg(target_os = "macos")]
+    downloads: PathBuf,
+    #[cfg(target_os = "macos")]
+    saved: Option<PathBuf>,
     /// macOS keeps a profile's site data in a WebKit data store outside its folder, and WebKit
     /// will not remove a store that a just-closed webview still holds. Deleted profiles' store
     /// ids wait here, and in `<root>/.forget` in case wisp quits first, until the store is
@@ -559,6 +578,9 @@ impl App {
             (chosen.clone(), if there { chosen } else { "?".to_string() }, false)
         };
         adblock::init(&root.join(".filters"));
+        // Tests and benches have a folder of their own, and what they download stays in it.
+        #[cfg(target_os = "macos")]
+        let downloads = if root == data_root() { PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("Downloads") } else { root.join(".downloads") };
         let max_live = Self::setting(&root, ".max_live").unwrap_or(DEFAULT_MAX_LIVE);
         let floor_mb = Self::setting(&root, ".floor_mb").unwrap_or(Self::DEFAULT_FLOOR_MB);
         let ipc = proxy.clone();
@@ -605,6 +627,10 @@ impl App {
             active: None,
             max_live,
             floor_mb,
+            #[cfg(target_os = "macos")]
+            downloads,
+            #[cfg(target_os = "macos")]
+            saved: None,
             #[cfg(target_os = "macos")]
             by_dock: false,
             #[cfg(target_os = "macos")]
@@ -963,6 +989,9 @@ impl App {
             };
             if self.bench { builder.with_initialization_script(mac::MUTE_MEDIA) } else { builder }
         };
+        // Only makes wry say yes to a download; `mac::downloads` does the rest.
+        #[cfg(target_os = "macos")]
+        let builder = builder.with_download_started_handler(|_, _| false);
         #[cfg(not(target_os = "macos"))]
         let builder = builder.with_initialization_script(PAGE_KEYS).with_initialization_script(PAGE_PULL);
         // Linux: this profile's own WebKit network settings. wry has no login field there, so a
@@ -1045,6 +1074,10 @@ impl App {
             view.zoom(zoom)?;
         }
         #[cfg(target_os = "macos")]
+        if let Err(e) = mac::downloads::allow(&view, name, self.downloads.clone(), self.proxy.clone()) {
+            eprintln!("downloads are off: {e}");
+        }
+        #[cfg(target_os = "macos")]
         if net.is_on() {
             mac::proxy::close_side_doors(&view).map_err(|e| format!("Proxy: {e}"))?;
             mac::handoff::close(&view).map_err(|e| format!("Proxy: {e}"))?;
@@ -1104,6 +1137,10 @@ impl App {
     fn shut(&mut self, name: &str) {
         self.queue.retain(|n| n != name);
         self.keep_title(name);
+        #[cfg(target_os = "macos")]
+        if mac::downloads::closed(name) {
+            let _ = self.ui.evaluate_script("$('dl').hidden = true");
+        }
         if let Some(p) = self.live.remove(name) {
             // Only web addresses: a page that has not got far enough to have one keeps the last.
             if let Some(url) = p.view.url().ok().filter(|u| u.starts_with("http")) {
@@ -1141,7 +1178,7 @@ impl App {
         let awake: Vec<pool::Awake> = self
             .live
             .iter()
-            .map(|(name, p)| pool::Awake { name, used: p.used, pinned: self.pinned.contains(name) })
+            .map(|(name, p)| pool::Awake { name, used: p.used, pinned: self.pinned.contains(name) || downloading(name) })
             .collect();
         let limits = self.limits();
         let asleep = pool::to_sleep(&awake, self.active.as_deref(), &limits);
@@ -1154,13 +1191,13 @@ impl App {
         asleep.len()
     }
 
-    /// Put every awake profile to sleep except the visible one and pinned ones; queued
+    /// Put every awake profile to sleep except the visible one, pinned ones and those that download; queued
     /// profiles that are not pinned stay asleep too.
     fn sleep_all(&mut self) {
         let asleep: Vec<String> = self
             .live
             .keys()
-            .filter(|n| self.active.as_ref() != Some(*n) && !self.pinned.contains(*n))
+            .filter(|n| self.active.as_ref() != Some(*n) && !self.pinned.contains(*n) && !downloading(n))
             .cloned()
             .collect();
         for name in &asleep {
@@ -1888,6 +1925,14 @@ impl App {
             "back" => drop(self.active_view().map(|v| v.evaluate_script("history.back()")).transpose()?),
             "fwd" => drop(self.active_view().map(|v| v.evaluate_script("history.forward()")).transpose()?),
             "reload" => drop(self.active_view().map(|v| v.reload()).transpose()?),
+            #[cfg(target_os = "macos")]
+            "dl_stop" => drop(mac::downloads::stop(arg)),
+            #[cfg(target_os = "macos")]
+            "dl_show" => {
+                if let Some(file) = &self.saved {
+                    std::process::Command::new("/usr/bin/open").arg("-R").arg(file).spawn()?;
+                }
+            }
             // The sidebar's top strip on macOS, under the traffic lights, moves the window.
             "drag" => self.host.window.drag_window()?,
             _ => {
@@ -1898,6 +1943,22 @@ impl App {
             }
         }
         Ok(())
+    }
+
+    /// Say in the sidebar how a download of `name` stands.
+    #[cfg(target_os = "macos")]
+    fn download_news(&mut self, name: &str, news: mac::downloads::News) -> Res {
+        use mac::downloads::News;
+        let (text, what) = match news {
+            News::Started(file) => (format!("Downloading {file}"), "stop"),
+            News::Saved(path) => {
+                let text = format!("Saved {}", path.file_name().unwrap_or_default().to_string_lossy());
+                self.saved = Some(path);
+                (text, "show")
+            }
+            News::Failed(file, why) => (format!("{file} was not saved: {why}"), ""),
+        };
+        Ok(self.ui.evaluate_script(&format!("download({},{},{})", userscripts::js_string(name), userscripts::js_string(&text), userscripts::js_string(what)))?)
     }
 
     /// Push current state to the sidebar. Rust's `{:?}` string escaping is valid JS string
@@ -1976,6 +2037,13 @@ impl App {
                     return;
                 }
                 Ok(())
+            }
+            #[cfg(target_os = "macos")]
+            Msg::Download(name, news) => {
+                if let Some(p) = self.live.get_mut(&name) {
+                    p.loading = None; // it is no page
+                }
+                self.download_news(&name, news)
             }
             Msg::Died(name, reason) => {
                 let reason = why_ended(reason); // before its webview goes
@@ -2460,7 +2528,7 @@ fn main() -> Res {
             return Ok(());
         }
         #[cfg(any(windows, target_os = "macos"))]
-        ["--apptest"] | ["--apptest", "second-lock" | "proxy-change" | "share-route" | "accounts" | "upgrade" | "library" | "screens" | "iphone" | "stress"] => {
+        ["--apptest"] | ["--apptest", "second-lock" | "proxy-change" | "share-route" | "accounts" | "upgrade" | "library" | "downloads" | "screens" | "iphone" | "stress"] => {
             if let Err(failed) = apptest::run(args.get(1).map_or("", String::as_str)) {
                 println!("FAIL {failed}");
                 std::process::exit(1);

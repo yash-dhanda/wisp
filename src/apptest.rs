@@ -28,8 +28,13 @@ mod screens;
 mod upgrade;
 #[path = "apptest/library.rs"]
 mod library;
+#[cfg(target_os = "macos")]
+#[path = "apptest/downloads.rs"]
+mod downloads;
 
 const LIMIT: Duration = Duration::from_secs(12);
+/// Pieces the site has sent of its files that never end.
+static DRIPPED: AtomicUsize = AtomicUsize::new(0);
 /// A host that exists nowhere: only a proxy that maps it to the local site can load it.
 const FAR: &str = "wisp-app-test.invalid";
 
@@ -71,7 +76,9 @@ pub fn run(only: &str) -> Check {
         "screens" => lab.screens(),
         "library" => lab.bookmarks(),
         "share-route" => lab.share_route(),
-        _ => lab.checks().and_then(|()| lab.bookmarks()).and_then(|()| lab.accounts(false)).and_then(|()| lab.upgrade()).and_then(|()| lab.screens()),
+        #[cfg(target_os = "macos")]
+        "downloads" => lab.downloads(),
+        _ => lab.checks().and_then(|()| lab.bookmarks()).and_then(|()| lab.files()).and_then(|()| lab.accounts(false)).and_then(|()| lab.upgrade()).and_then(|()| lab.screens()),
     };
     if result.is_err() {
         eprintln!("site: {:#?}", lab.site.seen());
@@ -102,6 +109,13 @@ pub fn run(only: &str) -> Check {
 impl Lab {
     /// Run the app until `done` gives something. Everything that opens a web view or waits for one
     /// happens in here, as in the real app: outside its event loop tao has nobody to give events to.
+    /// Downloads, where wisp takes care of them itself.
+    fn files(&mut self) -> Check {
+        #[cfg(target_os = "macos")]
+        self.downloads()?;
+        Ok(())
+    }
+
     fn until<T>(&mut self, what: &str, done: impl FnMut(&mut App, &Site) -> Option<T>) -> Result<T, String> {
         self.within(LIMIT, what, done)
     }
@@ -1440,6 +1454,11 @@ impl Default for Limit {
 }
 
 impl Site {
+    #[cfg(target_os = "macos")]
+    fn dripped(&self) -> usize {
+        DRIPPED.load(SeqCst)
+    }
+
     fn start() -> std::io::Result<Site> {
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let site = Site { port: listener.local_addr()?.port(), seen: Arc::default(), shares: Arc::default(), limit: Arc::default() };
@@ -1541,6 +1560,21 @@ fn answer(mut s: TcpStream, seen: &Mutex<Vec<(String, String)>>, shares: &Mutex<
         if path.starts_with("/udp?") {
             more = "Content-Type: text/html\r\n".to_string();
             body = UDP_PAGE.as_bytes().to_vec();
+        }
+        // Files: a whole one, one that never ends, and one that breaks off.
+        if let Some((kind, name)) = path.trim_start_matches('/').split_once('/').filter(|p| ["dl", "drip", "cut"].contains(&p.0)) {
+            let mime = if name.ends_with(".txt") { "text/plain" } else { "application/octet-stream" };
+            more = format!("Content-Type: {mime}\r\nContent-Disposition: attachment; filename=\"{name}\"\r\n");
+            body = b"a file".to_vec();
+            if kind != "dl" {
+                s.write_all(format!("HTTP/1.1 200 OK\r\n{more}Content-Length: 90000000\r\nConnection: close\r\n\r\n").as_bytes()).ok()?;
+                for _ in 0..if kind == "cut" { 4 } else { 2000 } {
+                    s.write_all(&[b'y'; 16384]).ok()?;
+                    DRIPPED.fetch_add(1, SeqCst);
+                    thread::sleep(Duration::from_millis(50));
+                }
+                return None;
+            }
         }
         // A cookie with no end date: a browser holds one in memory, so it is the login that is easiest to lose.
         if let Some(who) = path.strip_prefix("/stay?") {

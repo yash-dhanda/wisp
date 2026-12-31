@@ -25,9 +25,9 @@ webkit2gtk-sys = { version = "=2.0.2", features = ["v2_30"] }
 libc = "0.2"
 block2 = "0.6"
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSString", "NSArray", "NSError", "NSURL", "NSObject", "NSThread", "NSDate", "NSSet", "NSUUID"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSString", "NSArray", "NSError", "NSData", "NSURL", "NSURLResponse", "NSURLRequest", "NSObject", "NSThread", "NSDate", "NSSet", "NSUUID"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-core-foundation", "NSApplication", "NSAppearance", "NSMenu", "NSMenuItem", "NSResponder", "NSWindow", "NSView", "NSVisualEffectView", "NSColor", "NSColorList", "NSEvent"] }
-objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "WKContentRuleList", "WKContentRuleListStore", "WKUserContentController", "WKWebsiteDataStore", "WKWebsiteDataRecord", "WKWebView", "WKWebViewConfiguration"] }
+objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "WKContentRuleList", "WKContentRuleListStore", "WKUserContentController", "WKWebsiteDataStore", "WKWebsiteDataRecord", "WKWebView", "WKWebViewConfiguration", "WKDownload", "WKDownloadDelegate"] }
 
 # Also already in Cargo.lock through wry: the WebView2 request hook for ad blocking, and the
 # process and memory calls for RAM numbers.

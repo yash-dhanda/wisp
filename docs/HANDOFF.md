@@ -281,6 +281,9 @@ e0b46e92-4a7b-4106-9481-09ed562963a7 (before it 2b4574cb, which can be rolled ba
 `/api/account/state` answers 401, and there is no iPhone file. Nobody has tried 0.4.0 by hand as the normal app. After a deploy the old
 zip can be served for up to 5 minutes (cache), while the page already shows the new checksum.
 
+**Known fault in the published Mac 0.4.0 (and every Mac version before it): it cannot download files.** A download link does nothing.
+Fixed on `next` (`src/mac/downloads.rs`); the next Mac release needs it, and then the line about it in `MAC_LIMITS` (`site/build.py`) goes.
+
 Open on Android, not from accounts: while a profile has a proxy, a profile whose first page is on 127.0.0.1 or localhost gets
 "wisp: login needed", because the helper password is never given to loopback pages. Left as it is, on purpose.
 
