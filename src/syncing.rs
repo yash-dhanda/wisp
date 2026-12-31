@@ -224,6 +224,15 @@ impl Syncing {
         }
     }
 
+    /// What was asked before counts no more.
+    fn next_turn(&mut self) {
+        self.turn += 1;
+        (self.running, self.next, self.look_at, self.wish) = (None, None, None, None);
+        (self.fails, self.logged_out, self.skip) = (0, false, false);
+        (self.busy, self.step) = ("", ("", 0, 0)); // its answer is not listened to any more
+        self.touched.clear();
+    }
+
     /// Before another key can take the place of the one on this device.
     fn key_ready(&mut self) -> Res {
         if self.unread {
@@ -786,14 +795,9 @@ impl App {
         self.account_turn();
     }
 
-    /// What was asked before counts no more.
+    /// As `Syncing::next_turn`, and the porter leaves what it read for the turn before.
     fn account_turn(&mut self) {
-        let a = &mut self.account;
-        a.turn += 1;
-        (a.running, a.next, a.look_at, a.wish) = (None, None, None, None);
-        (a.fails, a.logged_out, a.skip) = (0, false, false);
-        a.step = ("", 0, 0);
-        a.touched.clear();
+        self.account.next_turn();
         self.yield_read();
     }
 
@@ -841,7 +845,7 @@ impl App {
         a.about = About { user: e.user, device: e.device, place: Place::Here, other: None, synced: if again { a.about.synced } else { 0 }, first: !made && !again };
         a.keep();
         a.draft = None;
-        (a.busy, a.leave) = ("", Leave::No);
+        a.leave = Leave::No;
         (a.error, a.note) = (String::new(), String::new());
         a.troubles.clear();
         self.account_sync(Goal::Full);
@@ -1248,6 +1252,18 @@ mod tests {
         s.files.deleting("one").unwrap();
         s.files.discard(Some("one")).unwrap();
         assert_eq!(s.left_behind(), ["Deleted profiles"], "it would come back at the next login");
+    }
+
+    #[test]
+    fn nothing_stays_busy_with_what_was_asked_in_the_turn_before() {
+        let (_dir, mut s) = device();
+        // The password is being changed when the server says that another device took over. The
+        // answer is of the turn before, so nobody listens to it.
+        s.busy = "Changing the password…";
+        let turn = s.turn;
+        s.next_turn();
+        assert_ne!(s.turn, turn);
+        assert_eq!(s.busy, "", "while it says busy, no button of the account does anything");
     }
 
     #[test]
