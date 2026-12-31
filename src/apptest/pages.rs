@@ -71,6 +71,36 @@ impl Lab {
             ensure(wrong.is_empty(), &wrong.join("; "))?;
             lab.say("del:windows")
         })?;
+        self.check("a profile named as Windows names a device has a folder, a page and its proxy", |lab| {
+            for name in ["aux", "com1", "con", "lpt1", "nul", "prn"] {
+                let made = lab.say(&format!("newprofile:{name}\thttp\t127.0.0.1\t9\t\t"));
+                let dir = lab.app.root.join(name);
+                // Which of them are devices depends on the Windows: none is made, and the user is told.
+                if crate::device_path(&dir) {
+                    ensure(made.is_err_and(|e| e.contains("Windows keeps")) && lab.app.names().is_empty(), &format!("{name}: {:?}", lab.app.names()))?;
+                    continue;
+                }
+                made?;
+                ensure(dir.join("network").is_file() && lab.app.names() == [name], &format!("{name}: no folder, or no proxy kept in it: {:?}", lab.app.names()))?;
+                lab.say(&format!("netset:{name}\tnone\t\t\t\t"))?;
+                lab.arrive(name, name)?;
+                lab.say(&format!("del:{name}"))?;
+                ensure(lab.app.names().is_empty() && !dir.exists(), &format!("{name}: it cannot be deleted"))?;
+            }
+            Ok(())
+        })?;
+        self.check("a name in other letters is the same profile, so its proxy takes all of it", |lab| {
+            let mock = relay::upstream(Kind::Http, lab.site.port, "alice", "s3cret");
+            lab.say("newprofile:cases\tnone\t\t\t\t")?;
+            lab.say("open:CASES")?;
+            let awake: Vec<String> = lab.app.live.keys().cloned().collect();
+            ensure(awake == ["cases"] && lab.app.active.as_deref() == Some("cases"), &format!("awake are {awake:?}"))?;
+            lab.say(&format!("netset:cases\thttp\t127.0.0.1\t{}\talice\ts3cret", mock.port))?;
+            lab.say("open:Cases")?;
+            let awake: Vec<String> = lab.app.live.keys().cloned().collect();
+            ensure(awake == ["cases"], &format!("awake are {awake:?}"))?;
+            lab.say("del:cases")
+        })?;
         self.check("workers and a canvas off the page are the profile's own too", |lab| {
             let mut pictures = Vec::new();
             for name in ["worker", "worker-2"] {

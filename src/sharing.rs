@@ -1267,7 +1267,7 @@ impl App {
         self.sweep_ghosts();
         let name = (1..1000)
             .map(|n| if n == 1 { got.name.clone() } else { format!("{}-{n}", got.name.chars().take(60).collect::<String>()) })
-            .find(|n| !self.root.join(n).exists())
+            .find(|n| !self.root.join(n).exists() && !super::device_path(&self.root.join(n)))
             .ok_or("There are too many profiles with that name.")?;
         let dir = self.root.join(&name);
         fs::create_dir_all(&dir)?;

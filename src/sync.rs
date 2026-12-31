@@ -529,7 +529,7 @@ impl Files {
     pub fn free(&self, name: &str) -> io::Result<String> {
         (1..5000)
             .map(|n| if n == 1 { name.to_string() } else { format!("{}-{n}", name.chars().take(59).collect::<String>()) })
-            .find(|n| !self.root.join(n).exists())
+            .find(|n| !self.root.join(n).exists() && !crate::device_path(&self.root.join(n)))
             .ok_or_else(|| io::Error::other("There are too many profiles with that name."))
     }
 
@@ -552,7 +552,13 @@ impl Files {
         let mut name = got.name.clone();
         // On a disk that takes "Work" for "work", this profile's own folder is no other one's.
         let own = mine.as_ref().is_some_and(|m| m.eq_ignore_ascii_case(&name)) && !self.names().contains(&name);
-        if mine.as_ref() != Some(&name) && !own && self.root.join(&name).exists() {
+        if crate::device_path(&self.root.join(&name)) {
+            // No folder can have that name here: the one it was given before, or a free one.
+            name = match &mine {
+                Some(mine) => mine.clone(),
+                None => self.free(&name)?,
+            };
+        } else if mine.as_ref() != Some(&name) && !own && self.root.join(&name).exists() {
             let free = self.free(&name)?;
             // The one that is on the server keeps its name; one that only this device knows gives way.
             if self.item(Some(name.clone())).version == 0 {
@@ -1635,6 +1641,26 @@ mod tests {
         assert_eq!(wire.alive().len(), 3);
         synced(a.sync(&wire, Goal::Full));
         assert_eq!(a.all(), b.all());
+    }
+
+    /// Windows keeps these names for devices; a profile can have one, also one made on another computer.
+    #[test]
+    fn a_profile_named_as_windows_names_a_device_arrives_like_any_other() {
+        let (wire, data) = (Fake::default(), account::random());
+        let mut a = Device::new("a", data).with(&wire, "active");
+        // One made on a computer where the name is like any other: its folder here has another, its record that one.
+        a.sign_in("old", "x");
+        synced(a.sync(&wire, Goal::Quiet));
+        let item = a.files.item(Some("old".into()));
+        let held = a.files.held(Some("old")).unwrap();
+        let text = Shared::from_json(&account::open_record(&data, &item.id, held.version, &held.sealed).unwrap()).unwrap();
+        let text = Shared { name: "nul".into(), ..text }.to_json();
+        let b = Device::new("b", data);
+        let name = b.files.receive(&item.id, &held, &text, &mut |_, _| panic!("nothing to rename")).unwrap();
+        assert_eq!(name, if cfg!(windows) { "nul-2" } else { "nul" });
+        assert!(b.files.root.join(&name).join(CHANGED).exists() == cfg!(windows), "the account is not told its name here");
+        // The newer version of it stays the same profile.
+        assert_eq!(b.files.receive(&item.id, &held, &text, &mut |_, _| panic!("renamed again")).unwrap(), name);
     }
 
     #[test]

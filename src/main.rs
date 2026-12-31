@@ -334,6 +334,14 @@ fn downloading(profile: &str) -> bool {
     }
 }
 
+/// Windows keeps some names for devices ("nul"; before Windows 11 also "con", "aux" and others): no folder has one.
+/// Elsewhere nothing is.
+fn device_path(path: &Path) -> bool {
+    cfg!(windows) && std::path::absolute(path).is_ok_and(|p| p.as_os_str().as_encoded_bytes().starts_with(br"\\.\"))
+}
+
+const DEVICE_NAME: &str = "Windows keeps that name for itself. Pick another name.";
+
 fn data_root() -> PathBuf {
     let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
     #[cfg(target_os = "macos")]
@@ -955,6 +963,9 @@ impl App {
         }
         self.ghosts.retain(|(ghost, _)| ghost != name); // the name is a real profile again
         let dir = self.root.join(name);
+        if device_path(&dir) {
+            return Err(DEVICE_NAME.into());
+        }
         fs::create_dir_all(&dir)?;
         let last = fs::read_to_string(dir.join("last_url")).unwrap_or_default();
         let url = url.unwrap_or(if last.starts_with("http") { last.trim() } else { HOME });
@@ -1862,6 +1873,9 @@ impl App {
                 }
                 // On a disk that takes "Work" for "work", that is this profile's own folder.
                 let own = new != old && new.eq_ignore_ascii_case(old) && !self.names().iter().any(|n| n == new);
+                if device_path(&self.root.join(new)) {
+                    return Err(DEVICE_NAME.into());
+                }
                 if !own && self.root.join(new).exists() {
                     return Err(format!("A profile named {new} already exists. Pick another name.").into());
                 }
@@ -1875,6 +1889,9 @@ impl App {
                 // WebKitGTK may have written a folder back under a name just deleted: not a profile.
                 self.sweep_ghosts();
                 let dir = self.root.join(&name);
+                if device_path(&dir) {
+                    return Err(DEVICE_NAME.into());
+                }
                 if dir.exists() {
                     return Err(format!("A profile named {name} already exists. Pick another name.").into());
                 }
