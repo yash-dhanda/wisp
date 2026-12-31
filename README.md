@@ -154,6 +154,10 @@ That makes `target/release/wisp.app`, signed ad hoc for this Mac (not notarized)
 `open target/release/wisp.app`, or drag it to Applications. Both ways use the same profiles, in
 `~/Library/Application Support/wisp/profiles`.
 
+In a profile with a proxy, WebRTC and WebTransport are off, because both send UDP around a proxy, so video calls
+do not work there. Link previews and Safe Browsing warnings are off too. wisp uses WebKit's own switches for the
+first two, which are not public API.
+
 It behaves like a Mac app:
 
 - The Edit menu makes Cmd+C, Cmd+V, Cmd+X, Cmd+A, Cmd+Z work in pages and in the sidebar.

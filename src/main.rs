@@ -801,7 +801,9 @@ impl App {
         // for, so then the page comes last, below.
         let kept = self.sharing.session.contains_key(name);
         let builder = WebViewBuilder::new_with_web_context(&mut ctx);
-        let builder = if kept { builder } else { builder.with_url(url) }
+        // macOS: nor before a proxied profile's page has had its ways around the proxy closed.
+        let later = kept || cfg!(target_os = "macos") && net.is_on();
+        let builder = if later { builder } else { builder.with_url(url) }
             .with_visible(false)
             .with_autoplay(self.bench)
             .with_bounds(self.host.rects(false).1)
@@ -857,6 +859,8 @@ impl App {
                 .with_on_web_content_process_terminate_handler(move || {
                     drop(proxy.send_event(Msg::Died(owner.clone(), "crashed".to_string())))
                 });
+            // A link preview is a page of its own, without the settings above.
+            let builder = builder.with_allow_link_preview(!net.is_on());
             if self.bench { builder.with_initialization_script(mac::MUTE_MEDIA) } else { builder }
         };
         #[cfg(not(target_os = "macos"))]
@@ -934,8 +938,14 @@ impl App {
         if (zoom - 1.0).abs() > 0.01 {
             view.zoom(zoom)?;
         }
-        if kept {
-            let _ = self.bring_back(name, &view); // one it refuses is no reason not to open
+        #[cfg(target_os = "macos")]
+        if net.is_on() {
+            mac::proxy::close_side_doors(&view).map_err(|e| format!("Proxy: {e}"))?;
+        }
+        if later {
+            if kept {
+                let _ = self.bring_back(name, &view); // one it refuses is no reason not to open
+            }
             view.load_url(url)?;
             self.sharing.session.remove(name);
         }
@@ -1635,6 +1645,8 @@ impl App {
                         self.shut(&name);
                         self.sharing.keep(&name, list, true);
                     }
+                    // From here on it does not open without a proxy, also when the move fails or wisp ends in it.
+                    network::write_atomic(&dir.join(network::LOCK), b"", false)?;
                     return self.share_move(&name, false, wake, seen, Some(net));
                 }
                 network::save(&dir, &net)?; // a password of `network::KEEP` leaves the stored one
