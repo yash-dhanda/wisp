@@ -427,6 +427,46 @@ class AccountTest {
         }
     }
 
+    @Test fun aProfileTheServerLeftOutIsSentAgainUnderANewId() {
+        ready()
+        Clash().use { clash ->
+            main { hub.account.api = clash.api }
+            val user = someone("o")
+            neverOpened(user)
+            val before = text("work", "id")
+            val shared = File(hub.profiles.root, ".account_version").readText()
+            clash.list = """{"records":[{"id":"${AccountRecord.SHARED_ID}","version":$shared}]}"""
+            sync()
+            clash.list = null
+            val after = text("work", "id")
+            assertTrue("an old copy of the first id could be served over it", after != before)
+            val check = Device(user)
+            check.logIn()
+            assertEquals(listOf("sid=kept"), cookies(check.read(after!!)))
+            check.call("POST", "/release")
+            main { hub.account.place("work") {} }
+            waitFor("its logins") { !hub.account.pending("work") }
+            assertEquals("sid=kept", main { cookieManager("work").getCookie("$site/") })
+            loggedIn { hub.account.logIn(user, password) }
+            cleanUp()
+        }
+    }
+
+    @Test fun aPasswordChangeWhoseAnswerWasLostCanBeTriedAgain() {
+        ready()
+        Clash().use { clash ->
+            main { hub.account.required = false; hub.account.api = clash.api }
+            val user = someone("p")
+            val second = "second password 22"
+            makeAccount(user)
+            clash.lost = "/password"
+            assertTrue(asked("no answer") { done -> hub.account.changePassword(password, second, done) } != null)
+            clash.lost = null
+            assertNull(asked("the second try") { done -> hub.account.changePassword(password, second, done) })
+            assertNull(asked("the account to go") { done -> hub.account.deleteAccount(second, done) })
+        }
+    }
+
     private fun text(name: String, f: String) = hub.profiles.fileOf(name, "account_$f").takeIf { it.isFile }?.readText()
 
     @Test fun aRecoveryCodeNotYetSavedIsShownAgainAfterARestart() {

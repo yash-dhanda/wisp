@@ -161,10 +161,19 @@ class Account(private val app: Application, private val context: Context, privat
         background {
             val why = runCatching {
                 val root = AccountCrypto.root(user, new)
-                post(
-                    "/password", "old_auth" to b64(AccountCrypto.auth(AccountCrypto.root(user, old))), "auth" to b64(AccountCrypto.auth(root)),
-                    "wrapped" to b64(AccountCrypto.wrapData(AccountCrypto.wrap(root), data!!)),
-                )
+                val auth = b64(AccountCrypto.auth(root))
+                val wrapped = b64(AccountCrypto.wrapData(AccountCrypto.wrap(root), data!!))
+                fun send(before: String) { post("/password", "old_auth" to before, "auth" to auth, "wrapped" to wrapped) }
+                // Written down first: an answer that never comes, or wisp stopped while waiting, leaves it unknown which is in force.
+                val unsure = prefs.getBoolean("password_unsure", false)
+                prefs.edit().putBoolean("password_unsure", true).commit()
+                try { send(b64(AccountCrypto.auth(AccountCrypto.root(user, old)))) }
+                catch (e: Refused) {
+                    if (e.status != 403 || !unsure) { if (e.status in 400..499 && !unsure) prefs.edit().remove("password_unsure").commit(); throw e }
+                    // The change that got no answer may have been made: then this new password is the one it has now.
+                    try { send(auth) } catch (again: Refused) { throw if (again.status == 403) e else again }
+                }
+                prefs.edit().remove("password_unsure").commit()
             }.exceptionOrNull()?.let(::words)
             main.post { done(why) }
         }
@@ -280,9 +289,9 @@ class Account(private val app: Application, private val context: Context, privat
     /** Its logins have arrived but are not in its browser yet. */
     fun pending(name: String) = profiles.exists(name) && file(name, "pending").exists()
 
-    private fun record(name: String): String? = runCatching {
-        String(AccountCrypto.openRecord(data!!, text(name, "id")!!, text(name, "sealed")!!.toLong(), file(name, "record").readBytes()))
-    }.getOrNull()
+    private fun record(name: String): String? = listOf("id", "record_id").firstNotNullOfOrNull { at ->
+        runCatching { String(AccountCrypto.openRecord(data!!, text(name, at)!!, text(name, "sealed")!!.toLong(), file(name, "record").readBytes())) }.getOrNull()
+    }
 
     internal fun keyForTest() = data
 
@@ -364,13 +373,22 @@ class Account(private val app: Application, private val context: Context, privat
         }
     }
 
-    /** The server has no such record: it is sent again as a new one. */
-    private fun forgetSaved(name: String) { for (f in listOf("version", "hash", "sent", "clean", "sending")) file(name, f).delete() }
+    /**
+     * The server has no such record: it is sent again as a new one, under a new id, so that no older copy of the first can be
+     * served over it. A record that waits here was sealed under the old id, which is kept to open it.
+     */
+    private fun forgetSaved(name: String) {
+        text(name, "id")?.let { old -> if (file(name, "record").isFile && !file(name, "record_id").exists()) file(name, "record_id").writeText(old) }
+        file(name, "id").writeText(freshId())
+        for (f in listOf("version", "hash", "sent", "clean", "sending")) file(name, f).delete()
+    }
+
+    private fun freshId() = AccountCrypto.random(16).joinToString("") { "%02x".format(it) }
 
     /** The profile is no longer any account's: the next one it joins takes it as new. */
     private fun unlink(name: String) {
         if (pending(name)) return // its logins exist only in the record
-        for (f in listOf("id", "version", "hash", "sent", "name", "local", "record", "sealed", "clean", "sending", "unsent", "without")) file(name, f).delete()
+        for (f in listOf("id", "version", "hash", "sent", "name", "local", "record", "sealed", "record_id", "clean", "sending", "unsent", "without")) file(name, f).delete()
     }
 
     private fun clearState() {
@@ -628,7 +646,7 @@ class Account(private val app: Application, private val context: Context, privat
 
     /** `lastWords`: this device was replaced, and sends what the server never had. */
     private fun send(name: String, lastWords: Boolean = false): Boolean {
-        val id = text(name, "id") ?: AccountCrypto.random(16).joinToString("") { "%02x".format(it) }.also { fresh -> onMain { file(name, "id").writeText(fresh) } }
+        val id = text(name, "id") ?: freshId().also { fresh -> onMain { file(name, "id").writeText(fresh) } }
         val before = text(name, "version")?.toLong() ?: 0
         // Marked before it is read: a change made while it is being sent takes the mark off again. An open one never has it.
         // It counts only once the server has the profile: wisp may be stopped before that.
