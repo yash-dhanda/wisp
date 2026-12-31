@@ -136,8 +136,8 @@ struct SharedProfile: Equatable, CustomStringConvertible, CustomDebugStringConve
 
     /// The error is for the user to read.
     static func open(_ sealed: Data, key: Data) throws -> SharedProfile {
+        guard (32...maxBytes).contains(sealed.count), sealed.prefix(4) == magic else { throw ShareProblem("That is not a shared wisp profile.") }
         let data = Data(sealed) // indices from 0
-        guard data.count >= 32, data.prefix(4) == magic else { throw ShareProblem("That is not a shared wisp profile.") }
         let plain: Data
         do {
             let box = try AES.GCM.SealedBox(nonce: AES.GCM.Nonce(data: data[4..<16]), ciphertext: data[16..<(data.count - 16)], tag: data.suffix(16))
@@ -145,7 +145,15 @@ struct SharedProfile: Equatable, CustomStringConvertible, CustomDebugStringConve
         } catch {
             throw ShareProblem("The link is incomplete or was changed, so the profile cannot be opened. Ask for a new link.")
         }
-        do { return try SharedProfile(json: plain) } catch {
+        do {
+            var profile = try SharedProfile(json: plain)
+            if profile.storage.count > 500 {
+                profile.storage = profile.storage.filter { !$0.value.isEmpty }
+                let sites = profile.storage.keys.sorted().prefix(500)
+                profile.storage = Dictionary(uniqueKeysWithValues: sites.map { ($0, profile.storage[$0]!) })
+            }
+            return profile
+        } catch {
             throw ShareProblem("This profile was made by a wisp this version cannot read. Update wisp.")
         }
     }

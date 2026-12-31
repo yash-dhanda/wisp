@@ -106,6 +106,16 @@ final class SyncTests: XCTestCase {
         for no in ["", "{", "[]", "null", "<!doctype html>", #"{"wisp":"2","name":"a"}"#, #"{"name":"a"}"#] { XCTAssertThrowsError(try record(no), no) }
     }
 
+    func testMalformedKnownRecordFieldsAreRefused() {
+        for fields in [
+            #""cookies":"empty""#, #""cookies":[["sid",42,"x.example","/","0",""]]"#,
+            #""storage":[["https://x.example",[["token",true]]]]"#, #""history":{}"#, #""flags":[]"#
+        ] {
+            XCTAssertThrowsError(try record(#"{"wisp":"1","name":"a",\#(fields)}"#))
+        }
+        XCTAssertThrowsError(try CommonRecord(json: Data(#"{"wisp":"1","bookmarks":[[42,"bad"]]}"#.utf8)))
+    }
+
     func testBookmarksKeepTheRest() throws {
         let base = try CommonRecord(json: Data(#"{"wisp":"1","home":"https://h.example","search":"google","later":[1],"bookmarks":[["https://a.example/","A"],["ftp://x","X"]]}"#.utf8))
         XCTAssertEqual(base.bookmarks, [Page(url: "https://a.example/", title: "A")])

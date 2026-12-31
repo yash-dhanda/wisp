@@ -76,6 +76,14 @@ final class ShareTests: XCTestCase {
         XCTAssertFalse("\(p)".contains("sid"))
     }
 
+    func testAnOverLimitShareIsRefusedEvenWithAValidSeal() throws {
+        var profile = SharedProfile(name: "work")
+        profile.storage["https://example.test"] = ["big": String(repeating: "x", count: SharedProfile.maxBytes)]
+        let key = newShareKey()
+        let sealed = try profile.seal(key: key)
+        XCTAssertThrowsError(try SharedProfile.open(sealed, key: key))
+    }
+
     func testLinks() throws {
         let key = Data((0..<32).map { UInt8($0 * 7) })
         let url = shareLink(id: id, key: key)

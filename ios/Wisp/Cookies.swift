@@ -47,7 +47,10 @@ private func sameSiteWord(_ s: String?) -> String {
 /// state), a Netscape cookies.txt, or a plain `a=1; b=2` line, which belongs to `site` ("https://www.example.com").
 /// Such a line does not say more, so its cookies go to the whole site, with and without www, and to an http://
 /// site as they are. Expired and broken ones are left out. Same rules as desktop and Android.
+let cookieTextMaxBytes = 16 * 1024 * 1024
+
 func parseCookieText(_ text: String, site: String?, now: Int64) -> [WebCookie] {
+    guard text.utf8.count <= cookieTextMaxBytes else { return [] }
     var t = text.trimmingCharacters(in: .whitespacesAndNewlines)
     if t.hasPrefix("\u{feff}") { t.removeFirst() }
     let got: [WebCookie]
@@ -90,9 +93,10 @@ private func fromExtension(_ text: String) -> [WebCookie] {
     guard let root = try? JSONSerialization.jsonObject(with: Data(text.utf8)) else { return [] }
     let list = (root as? [Any]) ?? ((root as? [String: Any])?["cookies"] as? [Any]) ?? []
     return list.compactMap { item in
-        guard let m = item as? [String: Any], let raw = (m["domain"] as? String)?.lowercased(), let name = m["name"] as? String else { return nil }
+        guard let m = item as? [String: Any], let raw = (m["domain"] as? String)?.lowercased(), let name = m["name"] as? String,
+              let value = m["value"] as? String else { return nil }
         let until = ((m["expirationDate"] ?? m["expires"]) as? NSNumber)?.doubleValue ?? 0
-        return WebCookie(name: name, value: m["value"] as? String ?? "", domain: String(raw.drop { $0 == "." }),
+        return WebCookie(name: name, value: value, domain: String(raw.drop { $0 == "." }),
                          hostOnly: m["hostOnly"] as? Bool ?? !raw.hasPrefix("."), path: m["path"] as? String ?? "/",
                          expires: m["session"] as? Bool == true ? 0 : seconds(until), secure: m["secure"] as? Bool == true,
                          httpOnly: m["httpOnly"] as? Bool == true, sameSite: sameSiteWord(m["sameSite"] as? String))

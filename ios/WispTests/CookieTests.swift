@@ -10,6 +10,11 @@ final class CookieTests: XCTestCase {
         WebCookie(name: name, value: value, domain: domain, hostOnly: hostOnly, path: path, expires: expires, secure: secure, httpOnly: httpOnly, sameSite: sameSite)
     }
 
+    func testAnOversizedPasteIsRefused() {
+        let text = "sid=1;" + String(repeating: " ", count: 16 * 1024 * 1024)
+        XCTAssertTrue(parseCookieText(text, site: "https://example.com/", now: 0).isEmpty)
+    }
+
     func testAnExtensionsJSON() {
         let text = """
         [{"domain":".example.com","expirationDate":1900000000.5,"hostOnly":false,"httpOnly":true,"name":"sid","path":"/","sameSite":"no_restriction","secure":true,"session":false,"storeId":"0","value":"v"},

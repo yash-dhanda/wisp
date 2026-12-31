@@ -43,12 +43,28 @@ struct ProfileNow: @unchecked Sendable {
 
 /// A profile as its record holds it: the JSON of a shared profile, whole, with everything that another wisp put there and
 /// this one does not know.
+private func rowsFit(_ value: Any?, _ count: Int) -> Bool {
+    guard let value else { return true }
+    guard let rows = value as? [[String]] else { return false }
+    return rows.allSatisfy { $0.count == count }
+}
+
+private func storageFits(_ value: Any?) -> Bool {
+    guard let value else { return true }
+    guard let sites = value as? [[Any]] else { return false }
+    return sites.allSatisfy { $0.count == 2 && $0[0] is String && rowsFit($0[1], 2) }
+}
+
 struct ProfileRecord: @unchecked Sendable {
     private(set) var fields: [String: Any]
     let profile: SharedProfile
 
     init(json: Data) throws {
-        guard let m = try JSONSerialization.jsonObject(with: json) as? [String: Any] else { throw AccountTrouble("That is not a profile.") }
+        guard json.count <= RecordFile.unpackedMaxBytes, let m = try JSONSerialization.jsonObject(with: json) as? [String: Any],
+              m["name"] is String, (m["flags"] == nil || m["flags"] is String),
+              rowsFit(m["cookies"], 6), rowsFit(m["history"], 2), storageFits(m["storage"]) else {
+            throw AccountTrouble("That is not a profile.")
+        }
         try self.init(m)
     }
 
@@ -117,7 +133,8 @@ struct CommonRecord: @unchecked Sendable {
 
     init() {}
     init(json: Data) throws {
-        guard let m = try JSONSerialization.jsonObject(with: json) as? [String: Any], m["wisp"] as? String == "1" else { throw AccountTrouble("That is not wisp's.") }
+        guard json.count <= RecordFile.unpackedMaxBytes, let m = try JSONSerialization.jsonObject(with: json) as? [String: Any],
+              m["wisp"] as? String == "1", rowsFit(m["bookmarks"], 2) else { throw AccountTrouble("That is not wisp's.") }
         fields = m
     }
 

@@ -43,6 +43,7 @@ class ProxyLeakTests: XCTestCase {
     }
 
     private var site = ""
+    private var run = 0
     private var root: URL!
     fileprivate var hub: Hub!
     private var box: UIView!
@@ -93,7 +94,8 @@ class ProxyLeakTests: XCTestCase {
     }
 
     fileprivate func probe(_ proxy: ProxySpec) async throws -> Seen {
-        try open("p", proxy, at: url("/probe?run=\(Int.random(in: 1...999_999))"))
+        run = Int.random(in: 1...999_999)
+        try open("p", proxy, at: url("/probe?run=\(run)"))
         try await wait(4)
         // A script run by the app counts as the user's tap, so media may start.
         let view = try XCTUnwrap(box.subviews.first as? WKWebView)
@@ -104,6 +106,11 @@ class ProxyLeakTests: XCTestCase {
         return seen
     }
 
+    /// mDNS can retry lookups from another window or app. Count this page's names.
+    fileprivate func probeDNS(_ seen: Seen) -> [String] {
+        Set(seen.dns.filter { $0.hasSuffix("-\(run)") }).sorted()
+    }
+
     // MARK: tests
 
     /// The detectors work: without a proxy the same page is seen going direct, by TCP and by UDP.
@@ -111,7 +118,7 @@ class ProxyLeakTests: XCTestCase {
         let seen = try await probe(ProxySpec())
         XCTAssertFalse(seen.direct.isEmpty)
         XCTAssertGreaterThan(seen.udp, 0, "WebRTC asked the STUN server: \(seen.report)")
-        XCTAssertFalse(seen.dns.isEmpty, "a name the page asked for is heard on multicast DNS")
+        XCTAssertFalse(probeDNS(seen).isEmpty, "a name the page asked for is heard on multicast DNS")
         print("LEAKTEST control dns=\(Set(seen.dns).sorted()) direct=\(seen.direct.count) udp=\(seen.udp) report=\(seen.report)")
         XCTAssertTrue(seen.paths.contains("/video.mp4"), "\(seen.paths)")
     }
@@ -124,7 +131,7 @@ class ProxyLeakTests: XCTestCase {
         let seen = try await probe(proxy)
         XCTAssertEqual(seen.direct, [], "reached the site around the proxy; the proxy was asked for \(seen.asked)")
         XCTAssertEqual(seen.udp, 0, "UDP left around the proxy: \(seen.report)")
-        XCTAssertEqual(Set(seen.dns).sorted(), [], "looked up outside the proxy")
+        XCTAssertEqual(probeDNS(seen), [], "looked up outside the proxy")
         XCTAssertEqual(expected.subtracting(seen.paths), [], "the page did not run through the proxy")
         print("LEAKTEST \(proxy.kind.rawValue) paths=\(seen.paths.sorted()) report=\(seen.report)")
         print("LEAKTEST \(proxy.kind.rawValue) asked=\(seen.asked) direct=\(seen.direct.count)")

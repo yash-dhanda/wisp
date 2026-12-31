@@ -481,6 +481,24 @@ final class AccountBreakTests: XCTestCase {
         XCTAssertEqual(live, 4)
     }
 
+    func testServerClockChangesDoNotDecideWhichProfileVersionWins() async throws {
+        let p = phone(), q = phone("Two")
+        try p.make("work", url: "https://one.example/")
+        await p.signUp("yash-1")
+        await p.keeper.sync(.full)
+        server.pass(10 * 86400)
+        await q.logIn("yash-1")
+        await q.keeper.sync(.full)
+        q.hub.profiles.setLastUrl("work", "https://two.example/")
+        q.keeper.touch("work")
+        await q.keeper.sync(.full)
+        await p.keeper.sync(.look)
+        await p.logIn("yash-1")
+        await p.keeper.sync(.full)
+        XCTAssertEqual(p.names, ["work"])
+        XCTAssertEqual(p.hub.profiles.lastUrl("work"), "https://two.example/")
+    }
+
     func testRemovingAllBookmarksOfflineSurvivesTakeoverAndRestart() async throws {
         let p = phone(), q = phone("Two")
         let a = Page(url: "https://a.example/", title: "A")
