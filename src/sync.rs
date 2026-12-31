@@ -772,14 +772,18 @@ impl<D: Desk> Sync<'_, D> {
                 Pull::Nothing => {}
                 Pull::Fetch => fetch.push(*r),
                 // Deleted elsewhere. What was never backed up goes up again instead, as a profile of its own.
-                Pull::Remove => match mine(id).and_then(|i| i.name.clone()) {
-                    Some(name) => {
-                        if !self.set_apart(mine(id), None)? {
-                            self.desk.remove(name)?;
-                        }
+                Pull::Remove if *id == COMMON => self.desk.files(|f| f.discard(None))?,
+                Pull::Remove => {
+                    // As it is now: the ones before it took time, and the user goes on.
+                    let there = id.to_string();
+                    let now = self.desk.files(move |f| Ok(f.find(&there).map(|name| f.item(Some(name)))))?;
+                    if let Some(item) = now
+                        && !self.set_apart(Some(&item), None)?
+                        && let Some(name) = item.name
+                    {
+                        self.desk.remove(name)?;
                     }
-                    None => self.desk.files(|f| f.discard(None))?,
-                },
+                }
                 Pull::Older => trouble(mine(id), "The server has an older copy than this device, so nothing was taken from it."),
             }
         }
@@ -843,7 +847,8 @@ impl<D: Desk> Sync<'_, D> {
     fn now(&mut self, item: &Item, awake_too: bool) -> Result<Result<(String, String), &'static str>, Fault> {
         const UNREAD: &str = "Its logins could not be read.";
         let data = self.data;
-        let open = |held: Option<&Held>| held.map(|h| account::open_record(&data, &item.id, h.version, &h.sealed));
+        // One whose first answer got lost may have nothing sealed yet (`last_send`): that is no record.
+        let open = |held: Option<&Held>| held.filter(|h| !h.sealed.is_empty()).map(|h| account::open_record(&data, &item.id, h.version, &h.sealed));
         let mut waits = item.waits;
         let text = match &item.name {
             None => open(self.desk.files(|f| Ok(f.held(None)))?.as_ref()).flatten(),
@@ -923,13 +928,25 @@ impl<D: Desk> Sync<'_, D> {
         // As it is now, not as the list was before the download: the user may have signed in meanwhile.
         let there = id.clone();
         let now = match mine {
+            Some(_) if id == COMMON => self.desk.files(|f| Ok(Some(f.item(None))))?,
             Some(_) => self.desk.files(move |f| Ok(f.find(&there).map(|name| f.item(Some(name)))))?,
             None => None,
         };
-        let mine = now.as_ref().or(mine);
+        // None also when it was deleted meanwhile.
+        let mine = now.as_ref();
         let held = Held { version: r.version, mark, waits: mine.is_some_and(|i| i.waits), used: mine.is_some_and(|i| i.used), sealed };
         if id == COMMON {
-            self.desk.files(move |f| f.took(&id, &held))?;
+            let (mut held, data) = (held, self.data);
+            // Bookmarks that this account never had (`renew`: they came from another) join its own.
+            let never = mine.is_some_and(|i| i.version == 0);
+            self.desk.files(move |f| {
+                let ours = f.held(None).filter(|_| never).and_then(|h| account::open_record(&data, COMMON, h.version, &h.sealed));
+                if let Some(both) = ours.and_then(|ours| record::join(&text, &ours)) {
+                    f.note(None, "s")?; // to be sent: the mark stays the server's
+                    held.sealed = account::seal_record(&data, COMMON, held.version, &both);
+                }
+                f.took(&id, &held)
+            })?;
             return Ok(None);
         }
         if Shared::from_json(&text).is_none() {
@@ -970,9 +987,14 @@ impl<D: Desk> Sync<'_, D> {
     /// `theirs`: what comes, and what is signed in like that already is nothing to keep. A change of
     /// settings alone does not set it apart: a proxy given here stays on the profile (`Files::receive`).
     fn set_apart(&mut self, item: Option<&Item>, theirs: Option<&str>) -> Result<bool, Fault> {
-        let Some(item) = item.filter(|i| i.name.is_some() && i.version > 0 && (i.logins || i.awake)) else { return Ok(false) };
+        // One with version 0 was never backed up, but maybe for an answer that got lost.
+        let Some(item) = item.filter(|i| i.name.is_some() && (i.version == 0 || i.logins || i.awake)) else { return Ok(false) };
         let signed_in = |text: &str| Shared::from_json(text).map(|s| (s.cookies, s.storage));
-        if let Ok((text, _)) = self.now(item, true)? {
+        if let Ok((text, mark)) = self.now(item, true)? {
+            // It did arrive, and nothing was done here since.
+            if item.version == 0 && item.sending.as_ref().is_some_and(|(_, tried)| tried[..] == [mark]) {
+                return Ok(false);
+            }
             let (name, data, id) = (item.name.clone(), self.data, item.id.clone());
             let base = self.desk.files(move |f| Ok(f.held(name.as_deref()).and_then(|h| account::open_record(&data, &id, h.version, &h.sealed))))?;
             let mine = signed_in(&text);
@@ -1035,11 +1057,15 @@ impl<D: Desk> Sync<'_, D> {
             // The server has one with this id. Only when all that was ever sent is what is here now, that
             // is this one, and just the answer was lost.
             Err(Fault::NotActive) if item.sending.is_some() => {
-                let name = item.name.clone();
+                let (name, data) = (item.name.clone(), self.data);
                 self.desk.files(move |f| {
                     let now = f.item(name.clone());
                     let Some((1, tried)) = now.sending.filter(|(_, tried)| tried.len() == 1) else { return Ok(Some(REFUSED.to_string())) };
-                    let held = f.held(name.as_deref()).unwrap_or(Held { version: 0, mark: String::new(), waits: false, used: false, sealed: Vec::new() });
+                    let mut held = f.held(name.as_deref()).unwrap_or(Held { version: 0, mark: String::new(), waits: false, used: false, sealed: Vec::new() });
+                    // What waits, or is not known here, is in it: locked anew for the version it is now.
+                    if let Some(text) = account::open_record(&data, &now.id, held.version, &held.sealed) {
+                        held.sealed = account::seal_record(&data, &now.id, 1, &text);
+                    }
                     f.took(&now.id, &Held { version: 1, mark: tried[0].clone(), ..held }).map(|()| None)
                 })
             }
@@ -2400,6 +2426,175 @@ mod tests {
 
     /// A device that was replaced keeps what it never backed up. Logged in here again, that must not be
     /// overwritten by what the account has meanwhile, and must not overwrite it: both stay.
+    /// The server takes what is sent, and the answer never arrives.
+    struct Unheard<'a>(&'a Fake);
+
+    impl Wire for Unheard<'_> {
+        fn send(&self, method: &str, path: &str, headers: &[(&str, &str)], body: &[u8], most: usize) -> Say {
+            let said = self.0.send(method, path, headers, body, most);
+            if method == "PUT" { Err("The server did not answer in time.".into()) } else { said }
+        }
+    }
+
+    /// "work" was sent as "w1" and nobody heard the answer. `since`: signed in again after that. Then
+    /// another device had the account and did `there`, and this one is logged in again.
+    fn unheard_then_elsewhere(since: Option<&str>, there: impl Fn(&mut Device, &Fake)) -> Vec<(String, String)> {
+        let (wire, data) = (Fake::default(), account::random());
+        let mut a = Device::new("a", data).with(&wire, "active");
+        a.sign_in("work", "w1");
+        assert!(a.sync(&Unheard(&wire), Goal::Quiet).is_err());
+        if let Some(value) = since {
+            a.sign_in("work", value);
+        }
+        wire.set(&a.token, "replaced");
+        let mut b = Device::new("b", data).with(&wire, "active");
+        synced(b.sync(&wire, Goal::Full));
+        there(&mut b, &wire);
+        wire.set(&b.token, "replaced");
+        wire.set(&a.token, "active");
+        synced(a.sync(&wire, Goal::Full));
+        a.all()
+    }
+
+    fn deletes(b: &mut Device, wire: &Fake) {
+        b.files.deleting("work").unwrap();
+        b.remove("work".into()).unwrap();
+        synced(b.sync(wire, Goal::Full));
+    }
+
+    fn signs_in(b: &mut Device, wire: &Fake) {
+        b.sign_in("work", "b1");
+        synced(b.sync(wire, Goal::Full));
+    }
+
+    #[test]
+    fn a_sign_in_after_a_lost_first_answer_outlives_what_happens_elsewhere() {
+        assert_eq!(unheard_then_elsewhere(Some("w2"), deletes), pairs(&[("work", "w2")]), "deleted elsewhere");
+        assert_eq!(unheard_then_elsewhere(Some("w2"), signs_in), pairs(&[("work", "b1"), ("work-2", "w2")]), "newer elsewhere");
+        // Nothing since what was sent: that did arrive, and what was done with it elsewhere counts.
+        assert_eq!(unheard_then_elsewhere(None, deletes), pairs(&[]));
+        assert_eq!(unheard_then_elsewhere(None, signs_in), pairs(&[("work", "b1")]));
+    }
+
+    #[test]
+    fn a_sign_in_made_while_others_deleted_elsewhere_are_dealt_with_stays() {
+        let (wire, data) = (Fake::default(), account::random());
+        let mut a = Device::new("a", data).with(&wire, "active");
+        // "aaa" is looked at first.
+        for (name, id) in [("aaa", "a"), ("zzz", "b")] {
+            a.sign_in(name, name);
+            fs::write(a.files.root.join(name).join(ID), id.repeat(32)).unwrap();
+        }
+        synced(a.sync(&wire, Goal::Quiet));
+        let mut b = Device::new("b", data).with(&wire, "active");
+        synced(b.sync(&wire, Goal::Full));
+        for name in ["aaa", "zzz"] {
+            b.files.deleting(name).unwrap();
+            b.remove(name.into()).unwrap();
+        }
+        synced(b.sync(&wire, Goal::Full));
+        a.sign_in("aaa", "again");
+        a.meanwhile = Some(("aaa".into(), Box::new(|a: &Device| a.sign_in("zzz", "just now"))));
+        synced(a.sync(&wire, Goal::Full));
+        assert_eq!(a.all(), pairs(&[("aaa", "again"), ("zzz", "just now")]));
+    }
+
+    #[test]
+    fn a_profile_that_stays_after_a_replaced_device_learns_its_answer_was_lost_can_still_be_backed_up() {
+        let (wire, data) = (Arc::new(Fake::default()), account::random());
+        let mut a = Device::new("a", data).with(&wire, "active");
+        a.sign_in("work", "w1");
+        assert!(a.sync(&Unheard(&wire), Goal::Quiet).is_err());
+        wire.set(&a.token, "replaced");
+        // The user signs in while the last words are on their way.
+        let (touched, web) = (a.touched.clone(), a.files.root.join("work"));
+        let files = a.files.clone();
+        wire.lie(move |method, _| {
+            if method == "PUT" {
+                fs::write(web.join(WEB), "w2").unwrap();
+                files.note(Some("work"), "l").unwrap();
+                touched.lock().unwrap().insert("work".into());
+            }
+            None
+        });
+        assert!(matches!(a.sync(&*wire, Goal::Look), Ok(End::Replaced(..))));
+        a.leave().unwrap();
+        assert_eq!(a.all(), pairs(&[("work", "w2")]));
+        wire.honest();
+        wire.set(&a.token, "active");
+        synced(a.sync(&*wire, Goal::Full));
+        let id = a.files.item(Some("work".into())).id;
+        assert_eq!(a.signed_in(&id, &a.files.held(Some("work")).unwrap()), "w2");
+    }
+
+    #[test]
+    fn one_deleted_while_its_newer_copy_is_on_the_way_does_not_stop_the_sync() {
+        let (wire, data) = (Fake::default(), account::random());
+        let mut a = Device::new("a", data).with(&wire, "active");
+        a.sign_in("work", "w1");
+        synced(a.sync(&wire, Goal::Quiet));
+        wire.set(&a.token, "replaced");
+        let mut b = Device::new("b", data).with(&wire, "active");
+        synced(b.sync(&wire, Goal::Full));
+        signs_in(&mut b, &wire);
+        wire.set(&b.token, "replaced");
+        wire.set(&a.token, "active");
+        a.sign_in("work", "w2");
+        let files = a.files.clone();
+        wire.lie(move |method, path| {
+            if method == "GET" && path.starts_with("/records/") && files.root.join("work").exists() {
+                files.deleting("work").unwrap();
+                files.discard(Some("work")).unwrap();
+            }
+            None
+        });
+        synced(a.sync(&wire, Goal::Full));
+        // Changed elsewhere since the version that was deleted: that one is here again.
+        assert_eq!(a.all(), pairs(&[("work", "b1")]));
+    }
+
+    #[test]
+    fn a_waiting_profile_that_stays_after_its_answer_was_lost_can_still_be_opened() {
+        let (first, data, wire) = (Fake::default(), account::random(), Arc::new(Fake::default()));
+        let mut b = waiting_pair(&first);
+        // Another account: it is new there, and still waits. The first answer to it gets lost.
+        b.files.move_over(&b.data, &data).unwrap();
+        b.data = data;
+        wire.login(&b.token, "active");
+        assert!(b.sync(&Unheard(&wire), Goal::Quiet).is_err());
+        wire.set(&b.token, "replaced");
+        // The user takes the pin off while the last words are on their way.
+        let (files, touched) = (b.files.clone(), b.touched.clone());
+        wire.lie(move |method, _| {
+            if method == "PUT" {
+                files.note(Some("aaa"), "s").unwrap();
+                touched.lock().unwrap().insert("aaa".into());
+            }
+            None
+        });
+        assert!(matches!(b.sync(&*wire, Goal::Look), Ok(End::Replaced(..))));
+        b.leave().unwrap();
+        wire.honest();
+        let id = b.files.item(Some("aaa".into())).id;
+        let held = b.files.held(Some("aaa")).unwrap();
+        assert!(held.waits && account::open_record(&data, &id, held.version, &held.sealed).is_some());
+    }
+
+    #[test]
+    fn bookmarks_of_another_account_join_the_ones_this_account_has() {
+        let wire = Fake::default();
+        let mut a = with_bookmarks(&wire);
+        let data = a.data;
+        let theirs = r#"{"wisp":"1","bookmarks":[["https://b.example","B"],["https://a.example","Theirs"]],"search":"google"}"#;
+        wire.kept.lock().unwrap().records.insert(COMMON.into(), (4, account::seal_record(&data, COMMON, 4, theirs), false));
+        synced(a.sync(&wire, Goal::Full));
+        let there = wire.kept.lock().unwrap().records[COMMON].clone();
+        let text = account::open_record(&data, COMMON, there.0, &there.1).unwrap();
+        let want = r#"{"wisp":"1","bookmarks":[["https://b.example","B"],["https://a.example","Theirs"]],"home":"https://h.example","search":"google"}"#;
+        assert_eq!(record::mark(&text), record::mark(want), "{text}");
+        assert_eq!((there.0, bookmarks(&a).is_some()), (5, true));
+    }
+
     #[test]
     fn what_was_never_backed_up_stays_beside_the_accounts_newer_copy() {
         let (wire, data) = (Fake::default(), account::random());

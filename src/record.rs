@@ -124,6 +124,28 @@ pub fn merge(base: Option<&str>, local: &Local, logins: Option<&Logins>) -> Opti
     Some(format!("{{{}}}", out.join(",")))
 }
 
+/// The shared record `theirs` with what only `ours` has: bookmarks of other addresses, and keys that
+/// `theirs` lacks. None when one of them cannot be read.
+pub fn join(theirs: &str, ours: &str) -> Option<String> {
+    let mut out: Vec<(String, String)> = json::members(theirs)?.into_iter().map(|(k, v)| (k, v.to_string())).collect();
+    for (key, value) in json::members(ours)? {
+        let Some(at) = out.iter().position(|(k, _)| *k == key) else {
+            out.push((key, value.to_string()));
+            continue;
+        };
+        if key != "bookmarks" {
+            continue;
+        }
+        let (Json::Arr(mut rows), Json::Arr(more)) = (json::parse(&out[at].1)?, json::parse(value)?) else { continue };
+        let url = |row: &Json| row.arr().and_then(|r| r.first()).and_then(Json::str).map(str::to_string);
+        let have: BTreeSet<Option<String>> = rows.iter().map(url).collect();
+        rows.extend(more.into_iter().filter(|row| !have.contains(&url(row))));
+        out[at].1 = json::write(&Json::Arr(rows));
+    }
+    let out: Vec<String> = out.iter().map(|(k, v)| format!("{}:{v}", js_string(k))).collect();
+    Some(format!("{{{}}}", out.join(",")))
+}
+
 /// Whether `base` has the proxy of `set`, whose password cannot be read here: then the account keeps
 /// that one.
 pub fn keeps_proxy(base: Option<&str>, set: &Proxy) -> bool {
