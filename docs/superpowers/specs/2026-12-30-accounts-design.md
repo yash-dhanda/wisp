@@ -120,7 +120,12 @@ The record with id `00000000000000000000000000000001` holds what is not of one p
 "home":"...","search":"..."}`, with the same rule for unknown keys. `search` is "google" or "duckduckgo"; `home` is there only when set. Things about the device itself (memory limits, DNS, data
 counts, update checks) are not synced.
 
-Limits: 6 MB a record, 2,000 records, 300 MB an account.
+**Packed.** What is sealed in a record is its JSON compressed with raw DEFLATE (RFC 1951, no zlib or gzip header; Apple's
+`zlib` algorithm is this), every record, the common one too. A reader stops at **32 MB** unpacked and takes nothing; a writer
+does not send more than that, and names the profile as too big. `site/worker/account-vectors.json` holds records made by
+several compressors, and every platform opens all of them.
+
+Limits: 6 MB a record as sent (packed and sealed), 2,000 records, 300 MB an account.
 
 ## Server
 

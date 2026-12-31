@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import fs from "node:fs";
+import zlib from "node:zlib";
 import * as k from "./account-crypto.mjs";
 import { sender } from "./common.js";
 
@@ -277,7 +278,10 @@ const checks = {
     const v = JSON.parse(fs.readFileSync(new URL("account-vectors.json", import.meta.url)));
     assert.equal(k.root(v.user, v.password_decomposed).toString("hex"), v.root);
     assert.equal(k.recoveryBytes(v.recovery_typed).toString("hex"), v.recovery);
-    assert.equal(k.open(Buffer.from(v.record.key, "hex"), Buffer.from(v.record.sealed, "hex"), k.recordExtra(v.record.id, 7)).toString(), v.record.text);
+    for (const r of [v.record, ...v.made]) {
+      const packed = k.open(Buffer.from(v.record.key, "hex"), Buffer.from(r.sealed, "hex"), k.recordExtra(v.record.id, r.version));
+      assert.equal(zlib.inflateRawSync(packed).toString(), r.text, r.by);
+    }
     assert.equal(k.open(Buffer.from(v.wrap, "hex"), Buffer.from(v.wrapped, "hex"), "wisp data key").toString("hex"), v.data);
     assert.equal(k.recoveryBytes("U".repeat(32)), null);
   },

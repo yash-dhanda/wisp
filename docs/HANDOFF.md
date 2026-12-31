@@ -189,6 +189,8 @@ Next, in this order:
 The Android app on `next` still speaks the old protocol and does not work with the server as it is now. The rules are in the
 design spec; `ios/Wisp/AccountKeeper.swift` and `src/sync.rs` show them done.
 
+- A record's JSON is compressed with raw DEFLATE (`Deflater(level, true)`, `Inflater(true)`) before it is sealed; stop at
+  32 MB when unpacking, and do not send more. The vectors file has `record.packed` and `made` to check against.
 - Session states are only `active` and `replaced`. Remove `waiting`, `handover`, `POST /now`, the 40-second wait and "Don't wait".
   A login is `active` at once. An answer with another state is unreadable: change nothing.
 - Remove the 30-second check, the 3-minute sync and the sync when a profile sleeps. Back up only if something changed: at the

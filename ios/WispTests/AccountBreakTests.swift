@@ -133,7 +133,8 @@ final class AccountBreakTests: XCTestCase {
         let p = phone()
         await p.signUp("yash-1")
         let data = try XCTUnwrap(try p.vault.load()?.data), id = RecordFile.newID()
-        let value = String(repeating: "v", count: RecordFile.maxBytes - 4_000)
+        // Letters that packing takes only a quarter off, so that this goes up as about 6 MB.
+        let value = AccountKeys.random(6_000_000).base64EncodedString()
         let storage = ["https://example.com": ["token": value]]
         let sealed = try RecordFile(id: id, version: 1, plain: SharedProfile(name: "big", storage: storage).json(), data: data).sealed
         XCTAssertLessThanOrEqual(sealed.count, RecordFile.maxBytes)
@@ -147,8 +148,8 @@ final class AccountBreakTests: XCTestCase {
         let near = await q.keeper.sync(.full)
         check(near, "\(q.keeper.unsynced) \(q.keeper.problem ?? "")")
         XCTAssertEqual(records[id]?.version, 2)
-        // 200 pages with long titles push it over.
-        q.hub.profiles.saveHistory("big", (0..<200).map { Page(url: "https://example.com/\($0)", title: String(repeating: "t", count: 200)) })
+        // 200 pages with long titles, which do not pack either, push it over.
+        q.hub.profiles.saveHistory("big", (0..<200).map { Page(url: "https://example.com/\($0)", title: AccountKeys.random(3_000).base64EncodedString()) })
         q.keeper.touch("big")
         try q.make("small")
         let over = await q.keeper.sync(.full)

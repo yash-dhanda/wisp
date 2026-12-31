@@ -74,15 +74,18 @@ look at CPU time in the dashboard, and for `exceededCpu` (error 1102) after savi
 
 ### How big a backup is (estimates)
 
-No real profile was looked at. These are made-up records in the shape of `src/share.rs`, with assumed numbers. A record is not
-compressed. History stops at 200 pages (phones; a desktop keeps none).
+No real profile was looked at. These are made-up records in the shape of `src/share.rs`, with assumed numbers, and with random
+cookie values and tokens so that they do not pack unfairly well. A record is packed (raw DEFLATE) on the device before it is
+locked. History stops at 200 pages (phones; a desktop keeps none).
 
-| A profile | Assumed | Saved size |
-|---|---|---|
-| Light | 60 cookies, 5 sites with 5 KB of storage, 50 pages of history | 41 KB |
-| Ordinary | 300 cookies, 20 sites with 12 KB, 200 pages | 320 KB |
-| Heavy | 1,500 cookies, 50 sites (4 with 400 KB), 200 pages | 2.6 MB |
-| Largest allowed | | 6 MB |
+| A profile | Assumed | Before packing | Saved size |
+|---|---|---|---|
+| Light | 60 cookies, 5 sites with 5 KB of storage, 50 pages of history | 41 KB | 19 KB |
+| Ordinary | 300 cookies, 20 sites with 12 KB, 200 pages | 320 KB | 140 KB |
+| Heavy | 1,500 cookies, 50 sites (4 with 400 KB), 200 pages | 3.2 MB | 1.4 MB |
+| Largest allowed | 6 MB saved, and 32 MB unpacked | | 6 MB |
+
+Sites that keep pictures or other packed data as text pack less.
 
 On local `workerd`, an account takes its records plus about 1% and 40 KB. Saving a profile again reuses its space. A deleted
 profile's space stayed in the account's database, free for its next saves; whether Cloudflare counts it is not known.
@@ -92,24 +95,23 @@ Deleting the account frees everything.
 
 | Every account holds | Size | Fit in 5 GB | What runs out first |
 |---|---|---|---|
-| 5 light profiles | 0.24 MB | about 20,000 | rows written, at about 1,300 accounts |
-| 10 ordinary | 3.3 MB | about 1,500 | rows written, at about 1,300 |
-| 20 ordinary | 6.5 MB | about 770 | **storage** |
-| 8 ordinary and 2 heavy | 7.8 MB | about 640 | **storage** |
+| 5 light profiles | 0.1 MB | about 36,000 | rows written, at about 1,300 accounts |
+| 10 ordinary | 1.4 MB | about 3,400 | rows written, at about 1,300 |
+| 20 ordinary | 2.8 MB | about 1,750 | rows written, at about 1,300 |
+| 8 ordinary and 2 heavy | 3.9 MB | about 1,250 | **storage**, just |
 | the 300 MB maximum | 300 MB | 16 | **storage** |
 
-So **800 accounts fit while the average account stays under about 6 MB** (about 19 ordinary profiles), less what share links
+So **800 accounts fit while the average account stays under about 6 MB** (about 44 ordinary profiles), less what share links
 hold at the moment (up to 6 MB each, for up to 7 days). The rows figure is for the daily use assumed above; people who use
 wisp less make it higher. Watch "stored data" in the dashboard.
 
 ### Questions for the owner
 
+The owner has decided: **no paid plan**. wisp has to stay inside Free.
+
 1. **A stranger can fill the 5 GB.** Sign-up is open (3 a minute per address), and 17 accounts of 300 MB are enough; then nobody
    can save and no share link can be made. Do you want a limit on who may sign up (an invite code, or a highest number of
    accounts), or a smaller limit per account? Nothing like that was added.
-2. **Compress records before they are locked?** On the made-up data it about halves them, so about twice as many accounts fit;
-   real data may differ. All four apps must read it, so it is cheapest before the first release with accounts.
-3. If storage gets close: is the paid plan (5 USD a month) acceptable then?
 
 ## Cloudflare settings
 

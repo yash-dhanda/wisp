@@ -27,6 +27,9 @@ const DATA_KEY: &str = "wisp data key";
 pub const COMMON: &str = "00000000000000000000000000000001";
 /// The largest sealed record the server takes.
 pub const RECORD_MAX: usize = 6 * 1024 * 1024;
+/// The most a record may hold once unpacked. Sent packed (and then held to `RECORD_MAX`), so without
+/// this a few kilobytes could be made to fill a device's memory.
+pub const UNPACKED_MAX: usize = 32 * 1024 * 1024;
 
 pub fn random<const N: usize>() -> [u8; N] {
     let mut bytes = [0; N];
@@ -116,13 +119,16 @@ pub fn unwrap_data(wrap: &Key, sealed: &[u8]) -> Option<Key> {
     open(wrap, sealed, DATA_KEY)?.try_into().ok()
 }
 
-/// A record as the server holds it. The version is part of the lock, so an old one cannot pass as new.
+/// A record as the server holds it: packed (raw DEFLATE), then locked. The version is part of the lock,
+/// so an old one cannot pass as new.
 pub fn seal_record(data: &Key, id: &str, version: u64, text: &str) -> Vec<u8> {
-    seal(&record_key(data, id), text.as_bytes(), &format!("record {id} {version}"))
+    let packed = miniz_oxide::deflate::compress_to_vec(text.as_bytes(), 6);
+    seal(&record_key(data, id), &packed, &format!("record {id} {version}"))
 }
 
 pub fn open_record(data: &Key, id: &str, version: u64, sealed: &[u8]) -> Option<String> {
-    String::from_utf8(open(&record_key(data, id), sealed, &format!("record {id} {version}"))?).ok()
+    let packed = open(&record_key(data, id), sealed, &format!("record {id} {version}"))?;
+    String::from_utf8(miniz_oxide::inflate::decompress_to_vec_with_limit(&packed, UNPACKED_MAX).ok()?).ok()
 }
 
 fn record_key(data: &Key, id: &str) -> Key {
@@ -529,6 +535,22 @@ mod tests {
     }
 
     #[test]
+    fn a_record_is_packed_before_it_is_locked() {
+        let (data, text) = (random(), r#"["https://example.com/a","A page"],"#.repeat(20_000));
+        let sealed = seal_record(&data, COMMON, 1, &text);
+        assert!(sealed.len() < text.len() / 20, "{} bytes of {}", sealed.len(), text.len());
+        assert_eq!(open_record(&data, COMMON, 1, &sealed), Some(text));
+    }
+
+    #[test]
+    fn a_record_that_unpacks_past_the_limit_is_not_opened() {
+        let data = random();
+        let lock = |plain: &[u8]| seal(&record_key(&data, COMMON), &miniz_oxide::deflate::compress_to_vec(plain, 6), &format!("record {COMMON} 1"));
+        assert_eq!(open_record(&data, COMMON, 1, &lock(&vec![b'a'; UNPACKED_MAX])).map(|t| t.len()), Some(UNPACKED_MAX));
+        assert_eq!(open_record(&data, COMMON, 1, &lock(&vec![b'a'; UNPACKED_MAX + 1])), None);
+    }
+
+    #[test]
     fn a_record_opens_only_as_the_version_it_is() {
         let v = vectors();
         let r = v.get("record").unwrap();
@@ -539,6 +561,13 @@ mod tests {
         assert_eq!(open_record(&random(), &id, 7, &sealed), None);
         for cut in [0, 3, 16, 31, sealed.len() - 1] {
             assert_eq!(open_record(&data, &id, 7, &sealed[..cut]), None);
+        }
+        // Packed by each app's own compressor.
+        let made = v.get("made").and_then(Json::arr).unwrap_or_default();
+        assert_eq!(made.len(), 2);
+        for m in made {
+            let version = if word(m, "by") == "iphone" { 9 } else { 8 };
+            assert_eq!(open_record(&data, &id, version, &hex(m, "sealed")), Some(word(m, "text")), "{}", word(m, "by"));
         }
         let again = seal_record(&data, &id, 1, "hé");
         assert_eq!(open_record(&data, &id, 1, &again), Some("hé".to_string()));

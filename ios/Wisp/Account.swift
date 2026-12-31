@@ -1,5 +1,6 @@
 import CommonCrypto
 import CryptoKit
+import Compression
 import Foundation
 import Security
 
@@ -135,6 +136,8 @@ struct RecordFile: Equatable, Sendable {
     /// The record of what belongs to no profile.
     static let common = "00000000000000000000000000000001"
     static let maxBytes = 6 * 1024 * 1024
+    /// The most a record may hold once unpacked: without this a few kilobytes could be made to fill the phone's memory.
+    static let unpackedMaxBytes = 32 * 1024 * 1024
 
     let id: String
     /// 0: never sent.
@@ -151,12 +154,30 @@ struct RecordFile: Equatable, Sendable {
         self.sealed = sealed
     }
 
+    /// Packed (raw DEFLATE), then locked.
     init(id: String, version: Int, plain: Data, data: Data, nonce: Data? = nil) throws {
-        self.init(id: id, version: version, sealed: try AccountKeys.seal(AccountKeys.recordKey(data, id), plain, Self.extra(id, version), nonce: nonce))
+        guard plain.count <= Self.unpackedMaxBytes else { throw AccountFault.big("") }
+        let packed = try (plain as NSData).compressed(using: .zlib) as Data
+        self.init(id: id, version: version, sealed: try AccountKeys.seal(AccountKeys.recordKey(data, id), packed, Self.extra(id, version), nonce: nonce))
     }
 
     /// Throws for another key, another record, and another version.
-    func open(_ data: Data) throws -> Data { try AccountKeys.open(AccountKeys.recordKey(data, id), sealed, Self.extra(id, version)) }
+    func open(_ data: Data) throws -> Data {
+        try Self.unpack(try AccountKeys.open(AccountKeys.recordKey(data, id), sealed, Self.extra(id, version)))
+    }
+
+    /// Stops at the limit, a piece at a time: what a few kilobytes claim to hold is never all made.
+    private static func unpack(_ packed: Data) throws -> Data {
+        var out = Data()
+        let filter = try OutputFilter(.decompress, using: .zlib) { piece in
+            guard let piece else { return }
+            guard out.count + piece.count <= unpackedMaxBytes else { throw AccountTrouble("That record is too big to open.") }
+            out.append(piece)
+        }
+        try filter.write(packed)
+        try filter.finalize()
+        return out
+    }
 
     /// On disk: a line with the id and the version, then the sealed bytes.
     var bytes: Data { Data("WSR1 \(id) \(version)\n".utf8) + sealed }

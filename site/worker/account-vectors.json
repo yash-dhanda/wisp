@@ -19,6 +19,21 @@
   "version": 7,
   "text": "{\"wisp\":\"1\",\"name\":\"work\"}",
   "key": "0cbc4eaad33c85a1fdc1218bdc23d0e1bed1f5957fb7a677fba12287637729f8",
-  "sealed": "57534131292a2b2c2d2e2f3031323334864c9b41f8528124a482755ca0a82a64a1a07e78c7ba1a09b9e864b1fcb03a85a26a9b63353a1738024d"
- }
+  "packed": "ab562acf2c2e50b2523254d251ca4bcc4d0532cbf38bb2956a01",
+  "sealed": "57534131292a2b2c2d2e2f30313233345638c6e7a70cf3acd48103a2d30c00c589877691435edaf7f194ec854bd786eb0472e5753b2001d0e277"
+ },
+ "made": [
+  {
+   "by": "iphone",
+   "version": 9,
+   "text": "{\"wisp\":\"1\",\"name\":\"iphone\",\"history\":[[\"https://example.com/a\",\"A page\"],[\"https://example.com/a\",\"A page\"],[\"https://example.com/a\",\"A page\"],[\"https://example.com/a\",\"A page\"],[\"https://example.com/a\",\"A page\"],[\"https://example.com/a\",\"A page\"],[\"https://example.com/a\",\"A page\"],[\"https://example.com/a\",\"A page\"],[\"https://example.com/a\",\"A page\"],[\"https://example.com/a\",\"A page\"],[\"https://example.com/a\",\"A page\"],[\"https://example.com/a\",\"A page\"],[\"https://example.com/a\",\"A page\"],[\"https://example.com/a\",\"A page\"],[\"https://example.com/a\",\"A page\"],[\"https://example.com/a\",\"A page\"],[\"https://example.com/a\",\"A page\"],[\"https://example.com/a\",\"A page\"],[\"https://example.com/a\",\"A page\"],[\"https://example.com/a\",\"A page\"],[\"https://example.com/a\",\"A page\"],[\"https://example.com/a\",\"A page\"],[\"https://example.com/a\",\"A page\"],[\"https://example.com/a\",\"A page\"],[\"https://example.com/a\",\"A page\"],[\"https://example.com/a\",\"A page\"],[\"https://example.com/a\",\"A page\"],[\"https://example.com/a\",\"A page\"],[\"https://example.com/a\",\"A page\"],[\"https://example.com/a\",\"A page\"],[\"https://example.com/a\",\"A page\"],[\"https://example.com/a\",\"A page\"],[\"https://example.com/a\",\"A page\"],[\"https://example.com/a\",\"A page\"],[\"https://example.com/a\",\"A page\"],[\"https://example.com/a\",\"A page\"],[\"https://example.com/a\",\"A page\"],[\"https://example.com/a\",\"A page\"],[\"https://example.com/a\",\"A page\"],[\"https://example.com/a\",\"A page\"],[\"https://example.com/\",\"end\"]]}",
+   "sealed": "575341317aaf208c6ae22b5dfeee19cd816cb88a05075bd58019a24ef54b55c63017ed98b2811383870079826f239403968a2dcb74f25a55683bbd7344468d433816a7311ef3eed5c447a19e65f77b09aa6b99cf19bcec1612394f4574d7c2d6fc06ae9b9bb816bb738f9008d0acefcce85b79eebbe92f4233948f0a"
+  },
+  {
+   "by": "desktop",
+   "version": 8,
+   "text": "{\"wisp\":\"1\",\"name\":\"desktop\",\"history\":[[\"https://example.com/a\",\"A page\"],[\"https://example.com/a\",\"A page\"],[\"https://example.com/a\",\"A page\"],[\"https://example.com/a\",\"A page\"],[\"https://example.com/a\",\"A page\"],[\"https://example.com/a\",\"A page\"],[\"https://example.com/a\",\"A page\"],[\"https://example.com/a\",\"A page\"],[\"https://example.com/a\",\"A page\"],[\"https://example.com/a\",\"A page\"],[\"https://example.com/a\",\"A page\"],[\"https://example.com/a\",\"A page\"],[\"https://example.com/a\",\"A page\"],[\"https://example.com/a\",\"A page\"],[\"https://example.com/a\",\"A page\"],[\"https://example.com/a\",\"A page\"],[\"https://example.com/a\",\"A page\"],[\"https://example.com/a\",\"A page\"],[\"https://example.com/a\",\"A page\"],[\"https://example.com/a\",\"A page\"],[\"https://example.com/a\",\"A page\"],[\"https://example.com/a\",\"A page\"],[\"https://example.com/a\",\"A page\"],[\"https://example.com/a\",\"A page\"],[\"https://example.com/a\",\"A page\"],[\"https://example.com/a\",\"A page\"],[\"https://example.com/a\",\"A page\"],[\"https://example.com/a\",\"A page\"],[\"https://example.com/a\",\"A page\"],[\"https://example.com/a\",\"A page\"],[\"https://example.com/a\",\"A page\"],[\"https://example.com/a\",\"A page\"],[\"https://example.com/a\",\"A page\"],[\"https://example.com/a\",\"A page\"],[\"https://example.com/a\",\"A page\"],[\"https://example.com/a\",\"A page\"],[\"https://example.com/a\",\"A page\"],[\"https://example.com/a\",\"A page\"],[\"https://example.com/a\",\"A page\"],[\"https://example.com/a\",\"A page\"],[\"https://example.com/\",\"end\"]]}",
+   "sealed": "57534131d49b5ffe08ff631690043d072161c2416ed1a69f1dc5f590be17259da53b14892cce283c01bc4d0aae033d4708b76c10ca92c48357543641a3930e3857bbb3f0ffbf8aac764d6ac0fc19b03437f75aee50fee721614f94cdbf8b602a7b0d2a38a54ea5b7be74872bde01e12705c4293070230add463bc88510"
+  }
+ ]
 }

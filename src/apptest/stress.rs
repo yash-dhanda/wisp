@@ -184,7 +184,7 @@ impl Lab {
                 let through = if proxied(name) { proxy.clone() } else { network::Proxy::default() };
                 let url = if through.is_on() { format!("http://{FAR}/stay?{name}") } else { format!("{stay}/stay?{name}") };
                 let storage = if name == "big" {
-                    (0..3).map(|k| (site_of(&format!("big{k}")), vec![("k".to_string(), "x".repeat(BIG))])).collect()
+                    (0..3).map(|k| (site_of(&format!("big{k}")), vec![("k".to_string(), noise(BIG))])).collect()
                 } else {
                     vec![(site_of(name), vec![("k".to_string(), value.clone())])]
                 };
@@ -319,12 +319,13 @@ impl Lab {
         println!("ok  killed four times in the middle of a backup: every last sign-in is there, once");
 
         // One grows over the limit.
+        const NOISE: &str = "localStorage.setItem('k',Array.from({length:3500000},()=>String.fromCharCode(0x21+Math.random()*222|0)).join(''))";
         let who = name(9);
         self.open_up(&who)?;
         self.visit(&who, &format!("{local}/stay?big"))?;
-        self.page(&who, "localStorage.setItem('k','y'.repeat(3500000))")?;
+        self.page(&who, NOISE)?;
         self.visit(&who, &format!("{stay}/stay?big2"))?;
-        self.page(&who, "localStorage.setItem('k','z'.repeat(3500000))")?;
+        self.page(&who, NOISE)?;
         self.shut_all()?;
         let start = Instant::now();
         self.click("$('o-acct').click(); $('a-sync').click()")?;
@@ -382,4 +383,17 @@ pub fn child(root: &Path, round: usize) -> Check {
     println!("backing {changed}");
     lab.idle(60_000);
     Err("nobody ended it".to_string())
+}
+
+/// `n` letters that packing takes only a quarter off.
+fn noise(n: usize) -> String {
+    let mut x = u64::from_le_bytes(account::random());
+    (0..n)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            char::from(b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+-"[(x >> 32) as usize & 63])
+        })
+        .collect()
 }

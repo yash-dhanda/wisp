@@ -50,13 +50,36 @@ final class AccountKeysTests: XCTestCase {
         for _ in 0..<50 { let new = AccountKeys.random(20); XCTAssertEqual(RecoveryCode.read(RecoveryCode.text(new)), new) }
     }
 
+    func testARecordIsPackedBeforeItIsLocked() throws {
+        let data = bytes("data"), plain = Data(String(repeating: "[\"https://example.com/a\",\"A page\"],", count: 20_000).utf8)
+        let file = try RecordFile(id: RecordFile.common, version: 1, plain: plain, data: data)
+        XCTAssertLessThan(file.sealed.count, plain.count / 20)
+        XCTAssertEqual(try file.open(data), plain)
+    }
+
+    func testARecordThatUnpacksPastTheLimitIsNeitherMadeNorOpened() throws {
+        let data = bytes("data"), id = RecordFile.common
+        let most = Data(count: RecordFile.unpackedMaxBytes), more = Data(count: RecordFile.unpackedMaxBytes + 1)
+        XCTAssertEqual(try RecordFile(id: id, version: 1, plain: most, data: data).open(data).count, most.count)
+        XCTAssertThrowsError(try RecordFile(id: id, version: 1, plain: more, data: data))
+        let made = try AccountKeys.seal(AccountKeys.recordKey(data, id), try (more as NSData).compressed(using: .zlib) as Data, "record \(id) 1")
+        XCTAssertThrowsError(try RecordFile(id: id, version: 1, sealed: made).open(data), "a few kilobytes must not fill the phone")
+    }
+
     func testARecord() throws {
         let r = v["record"] as! [String: Any]
         let id = r["id"] as! String, version = r["version"] as! Int, sealed = hex(r["sealed"] as! String), plain = Data((r["text"] as! String).utf8)
         let data = bytes("data")
         XCTAssertEqual(AccountKeys.recordKey(data, id), hex(r["key"] as! String))
         XCTAssertEqual(try RecordFile(id: id, version: version, sealed: sealed).open(data), plain)
-        XCTAssertEqual(try RecordFile(id: id, version: version, plain: plain, data: data, nonce: sealed[4..<16]).sealed, sealed)
+        // The lock gives the same bytes everywhere. What is inside is packed, and each compressor packs a little differently.
+        XCTAssertEqual(try AccountKeys.seal(AccountKeys.recordKey(data, id), hex(r["packed"] as! String), "record \(id) \(version)", nonce: sealed[4..<16]), sealed)
+        let made = v["made"] as! [[String: Any]]
+        XCTAssertEqual(made.count, 2)
+        for m in made {
+            let file = RecordFile(id: id, version: m["version"] as! Int, sealed: hex(m["sealed"] as! String))
+            XCTAssertEqual(try file.open(data), Data((m["text"] as! String).utf8), m["by"] as! String)
+        }
         XCTAssertThrowsError(try RecordFile(id: id, version: version + 1, sealed: sealed).open(data), "an old version passed off as a new one")
         XCTAssertThrowsError(try RecordFile(id: String(id.reversed()), version: version, sealed: sealed).open(data), "another record")
         XCTAssertThrowsError(try RecordFile(id: id, version: version, sealed: sealed.dropLast()).open(data))

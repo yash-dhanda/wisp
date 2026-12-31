@@ -899,7 +899,7 @@ impl<D: Desk> Sync<'_, D> {
         let name = item.name.clone();
         let sealed = account::seal_record(&self.data, &item.id, version, &text);
         let too_big = |why: String| move |f: &Files| f.note(name.as_deref(), "b").map(|()| Some(why));
-        if sealed.len() > account::RECORD_MAX {
+        if sealed.len() > account::RECORD_MAX || text.len() > account::UNPACKED_MAX {
             return self.desk.files(too_big("It is over 6 MB, the most the server takes. Clear some sites in it.".to_string()));
         }
         let (id, told) = (item.id.clone(), mark.clone());
@@ -1935,13 +1935,37 @@ mod tests {
         assert_eq!(first.alive().len(), 1);
     }
 
+    /// `n` letters that packing takes little off (to about three quarters), the same each time for a seed.
+    fn noise(n: usize, seed: u64) -> String {
+        let mut x = seed | 1;
+        (0..n)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                char::from(b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+-"[(x >> 32) as usize & 63])
+            })
+            .collect()
+    }
+
+    /// Too big as it goes (over 6 MB packed), and too big unpacked though packed it is tiny.
+    #[test]
+    fn a_profile_that_unpacks_past_the_limit_is_named_and_stays() {
+        let (wire, data) = (Fake::default(), account::random());
+        let mut a = Device::new("a", data).with(&wire, "active");
+        a.sign_in("work", &"x".repeat(account::UNPACKED_MAX));
+        let Ok(End::Synced(left)) = a.sync(&wire, Goal::Quiet) else { panic!() };
+        assert_eq!(left.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["work"]);
+        assert_eq!(a.files.unsaved(), ["work"]);
+    }
+
     #[test]
     fn a_profile_over_the_limit_is_named_and_stays() {
         let (wire, data) = (Fake::default(), account::random());
         let mut a = Device::new("a", data).with(&wire, "active");
         a.sign_in("work", "w");
         synced(a.sync(&wire, Goal::Quiet));
-        a.sign_in("work", &"x".repeat(account::RECORD_MAX));
+        a.sign_in("work", &noise(9 * 1024 * 1024, 1));
         a.sign_in("small", "s");
         let Ok(End::Synced(left)) = a.sync(&wire, Goal::Quiet) else { panic!() };
         assert_eq!(left.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["work"]);
@@ -2502,23 +2526,21 @@ mod tests {
     }
 
     #[test]
-    fn a_profile_of_exactly_the_limit_goes_there_and_back_and_one_byte_more_stays() {
+    fn a_profile_near_the_limit_goes_there_and_back_and_one_over_it_stays() {
         let Some((real, mut a)) = Real::new() else { return };
-        a.sign_in("big", &"x".repeat(5000));
+        let (fits, over) = (noise(7 * 1024 * 1024, 2), noise(9 * 1024 * 1024, 3));
+        a.sign_in("big", &fits);
         synced(real.sync(&mut a, Goal::Quiet));
-        let size = |a: &Device| a.files.held(Some("big")).unwrap().sealed.len();
-        let fits = 5000 + account::RECORD_MAX - size(&a);
-        a.sign_in("big", &"x".repeat(fits));
-        synced(real.sync(&mut a, Goal::Quiet));
-        assert_eq!(size(&a), account::RECORD_MAX);
-        a.sign_in("big", &"y".repeat(fits + 1));
+        let size = a.files.held(Some("big")).unwrap().sealed.len();
+        assert!(size > 5 * 1024 * 1024 && size <= account::RECORD_MAX, "{size}");
+        a.sign_in("big", &over);
         let Ok(End::Synced(left)) = real.sync(&mut a, Goal::Quiet) else { panic!() };
         assert_eq!(names(&left), ["big"]);
         let mut b = real.login("PC");
         assert_eq!(real.hand_over(&mut a), ["big"]);
         synced(real.sync(&mut b, Goal::Full));
-        assert_eq!(b.login("big"), "x".repeat(fits));
-        assert_eq!(a.login("big"), "y".repeat(fits + 1), "what is too big stays where it is");
+        assert!(b.login("big") == fits);
+        assert!(a.login("big") == over, "what is too big stays where it is");
     }
 
     /// The way to the server, which breaks after so many bytes, both ways counted, and stays broken.
@@ -2617,7 +2639,7 @@ mod tests {
         let Some((real, mut a)) = Real::new() else { return };
         a.sign_in("big", "1");
         synced(real.sync(&mut a, Goal::Quiet));
-        let value = "x".repeat(5_000_000);
+        let value = noise(5_000_000, 4); // about 3.8 MB packed
         a.sign_in("big", &value);
         let cut = Cut::new(&real);
         cut.left.store(3_000_000, SeqCst);

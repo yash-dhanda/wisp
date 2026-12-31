@@ -8,6 +8,7 @@ aes-gcm = "0.10"
 # The keys of an account (src/account.rs). sha2 and icu_normalizer are in Cargo.lock through wry anyway.
 hkdf = "0.12"
 icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
+miniz_oxide = "0.8"
 native-tls = "0.2"
 pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
 sha2 = "0.10"
