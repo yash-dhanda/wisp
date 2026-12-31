@@ -87,7 +87,7 @@
 
     <section class="shot last" id="scene-6"><div class="hold"><div class="cap mid" data-at=".16 1">
       <h2>That's wisp. Take it with you.</h2>
-      <p>About 1 MB on Windows and Android. One username and password, no email.</p>
+      <p>About 1 MB on Windows and Android. {{CLOSING}}</p>
       <div class="cta"><a class="btn dark" href="#download">Download</a></div>
     </div></div></section>
   </main>
@@ -106,7 +106,7 @@
         </ul>
         <p>0.3.2 closes both. In it, profiles with a proxy cannot make WebRTC or WebTransport calls, and after you add or change a proxy on a used profile you are asked to quit wisp and open it again. Profiles and sign-ins stay.</p>
         <p>One way around a proxy stays open on Mac, in 0.3.2 too: a site can make macOS itself fetch a certificate's missing issuer outside the proxy, and so learn your network address. wisp cannot stop it; a system-wide VPN covers it.</p>
-        <p>Until you update: quit wisp and open it again after adding or changing a proxy, and do not rely on a proxy profile to hide your address from a page that uses calls. Profiles without a proxy are not affected. <a href="/downloads/wisp-macos-arm64.zip" download>Download wisp 0.3.2 for Apple Silicon</a>.</p>
+        <p>Until you update: quit wisp and open it again after adding or changing a proxy, and do not rely on a proxy profile to hide your address from a page that uses calls. Profiles without a proxy are not affected. <a href="/downloads/wisp-macos-arm64.zip" download>Download wisp {{MAC_VERSION}} for Apple Silicon</a>.</p>
       </div>
       <div class="get" data-first>
 {{CARDS}}
@@ -143,7 +143,7 @@
         <li><b>No browser extensions.</b> Userscripts cover part of what they do.</li>
         <li><b>The DNS setting does not cover everything on Android.</b> Video calls and downloads there still use the phone's own DNS.</li>
         <li><b>One page per profile.</b> There are no tabs inside a profile: a link that wants a new window opens in the same one.</li>
-        <li><b>An account is not a backup.</b> It holds only the newest copy of each profile, for one device at a time, as of the last backup. Lose the password and the recovery code and nobody can open it.</li>
+        <li>{{LOSS}}</li>
         <li><b>The apps are not signed by a store.</b> Windows and Android ask you to confirm the first time. Each download shows its checksum.</li>
       </ul>
     </section>
@@ -157,15 +157,15 @@
       <h2 id="h-q">Questions</h2>
       <div class="faq">
         <details><summary>What is a profile?</summary><p>A browser of its own inside wisp: its own cookies, logins, site data, history and, if you want, its own proxy. Two profiles can be signed in to the same site as different people.</p></details>
-        <details><summary>Why do I need an account?</summary><p>It holds your profiles, sealed before they leave your device, so they can move between your computer and your phone, one device at a time. It is a username and a password, with no email. Do not share it: whoever has both gets every profile with its logins. <a href="/account/">What the server can see, and what the recovery code is for</a>.</p></details>
+{{WHY_ACCOUNT}}
         <details><summary>How many can I have?</summary><p>As many as you like. What counts is how many are awake at once, and wisp keeps that within the memory you have.</p></details>
         <details><summary>Can the server read a profile I share?</summary><p>No. It is encrypted on your device, and the key is the part of the link after the #, which browsers never send to a server. Anyone who has the whole link can open it, so treat it like a password.</p></details>
         <details><summary>My proxy says it is down, but it works elsewhere. Why?</summary><p>Open the profile's proxy settings and press Test: the answer says what went wrong. The usual reasons are the wrong type (HTTP instead of SOCKS5), an expired login, or a proxy that only accepts addresses you have registered with its seller.</p></details>
         <details><summary>Why does Windows or Android warn me?</summary><p>The apps come from this page and not from a store, and the Windows file has no paid signature. The install steps under each download say what to click.</p></details>
-        <details><summary>Does an update keep my profiles?</summary><p>Yes. On Windows, replace the old folder. On Android, install over the old app; do not uninstall first, since that deletes the profiles. The first version with accounts asks you to make one, and your profiles go into it.</p></details>
+        <details><summary>Does an update keep my profiles?</summary><p>Yes. On Windows, replace the old folder. On Android, install over the old app; do not uninstall first, since that deletes the profiles.{{UPDATE_ACCOUNT}}</p></details>
         <details><summary>The Update button on Android does nothing. Why?</summary><p>In version 0.2.0 and older it downloads the update but does not open the installer. Download the file from this page once and open it: your profiles stay. After that the button works.</p></details>
         <details><summary>Is there an iPhone app?</summary><p>{{IPHONE_ANSWER}}</p></details>
-        <details><summary>What about Mac?</summary><p>Version 0.3.2 for Apple Silicon is <a href="#download">here to download</a>. It has no accounts. With a proxy, read the note above the downloads first.</p></details>
+        <details><summary>What about Mac?</summary><p>Version {{MAC_VERSION}} for Apple Silicon is <a href="#download">here to download</a>.{{MAC_ACCOUNT}} With a proxy, read the note above the downloads first.</p></details>
       </div>
     </section>
   </div>

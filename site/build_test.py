@@ -21,14 +21,22 @@ def stand_in(tag, asset, name):
     (build.DOWN / name).write_bytes(b"stand-in")
 
 
-build.latest_release = lambda prefix: (prefix + "0.4.0", "2026-12-31")
+OLD = {"v": "0.4.0", "android-": "0.3.1"}  # the released apps without accounts
+NEW = {"v": "0.5.0", "android-": "0.4.0"}
+MAC = dict(build.MAC)
+versions = dict(NEW)
+build.latest_release = lambda prefix: (prefix + versions[prefix], "2026-12-31")
 build.fetch_asset = stand_in
 build.changelog = lambda: ""
 
 
-def site(ipa):
+def text_of(page):
+    return " ".join(re.sub(r"<[^>]+>", " ", page).split())
+
+
+def site(ipa, name=None):
     """The page's text, without tags, and its HTML."""
-    out = KEEP / ("with-iphone" if ipa else "without-iphone")
+    out = KEEP / (name or ("with-iphone" if ipa else "without-iphone"))
     out.parent.mkdir(parents=True, exist_ok=True)
     build.OUT, build.DOWN, build.IPA = out, out / "downloads", KEEP / "wisp-ios.ipa"
     build.IPA.unlink(missing_ok=True)
@@ -37,7 +45,7 @@ def site(ipa):
             z.writestr("Payload/Wisp.app/Info.plist", plistlib.dumps({"CFBundleShortVersionString": "0.1.0"}))
     build.main()
     page = (out / "index.html").read_text()
-    return " ".join(re.sub(r"<[^>]+>", " ", page).split()), page
+    return text_of(page), page
 
 
 def check(what, yes):
@@ -70,6 +78,40 @@ check("account page: the server writes no last-heard-from time", "last heard fro
 check("account page: says what is stored", "What the server stores" in account)
 for words in ("scrambled form", "name of the device that is logged in", "its size, how many times it was saved", "does not write down your internet address"):
     check(f"account page: stored: {words}", words in account)
+
+# The page claims accounts only for the apps whose released version has them.
+CLAIMS = ("One username and password, no email", "Log in and they are there", "Why do I need an account")
+for name, windows, android, mac in (("no-accounts", False, False, False), ("all-accounts", True, True, True),
+                                    ("windows-accounts", True, False, False), ("android-accounts", False, True, False)):
+    versions = {"v": (NEW if windows else OLD)["v"], "android-": (NEW if android else OLD)["android-"]}
+    build.MAC = MAC | ({"version": "0.4.0"} if mac else {})
+    text, page = site(False, name)
+    note = text_of((build.OUT / "account" / "index.html").read_text())
+    chips = dict(re.findall(r'<li data-on="([wa]+)"><b>([^<]+)</b>', page)[i][::-1] for i in range(len(re.findall(r'<li data-on="', page))))
+    mine = ("w" if windows else "") + ("a" if android else "")
+    check(f"{name}: account functions are marked for the apps that have them", chips.get("Your profiles on another device") == (mine or None))
+    check(f"{name}: 'no account' is marked for the apps without one", chips.get("No account") == ("".join(c for c in "wa" if c not in mine) or None))
+    check(f"{name}: certificate exception stays", "macOS itself" in text and "On Mac and iPhone, a proxy does not cover everything" in text)
+    check(f"{name}: Mac answer", ("It has no accounts" in text) != mac)
+    check(f"{name}: Mac version in the answer", f"Version {build.MAC['version']} for Apple Silicon" in text)
+    if not mine:
+        for words in CLAIMS:
+            check(f"{name}: claims '{words}'", words not in text)
+        check(f"{name}: says there is no account", "No account, nothing to set up" in text and "No sync and no backup" in text)
+        check(f"{name}: account page says not out", "Accounts are not out yet" in note)
+    else:
+        check(f"{name}: account page no longer says not out", "Accounts are not out yet" not in note)
+        check(f"{name}: an account is not a backup", "An account is not a backup" in text)
+    if mine == "wa":
+        for words in CLAIMS:
+            check(f"{name}: says '{words}'", words in text)
+        check(f"{name}: nothing says an app has none", "has no account yet" not in text + note and "No account, nothing" not in text)
+    if len(mine) == 1:
+        have, lack = ("Windows", "Android") if windows else ("Android", "Windows")
+        check(f"{name}: names the app without an account", f"The {lack} app has no account yet" in text)
+        check(f"{name}: account page names both", f"The {have} app has accounts" in note and f"The {lack} app has none yet" in note)
+        check(f"{name}: does not claim it for both", "One username and password, no email" not in text)
+build.MAC = MAC
 
 for css in [build.SITE / "static" / "site.css", build.SITE / "page.html", build.SITE / "account.html"]:
     for h in re.findall(r"#([0-9a-fA-F]{6})\b", css.read_text()):

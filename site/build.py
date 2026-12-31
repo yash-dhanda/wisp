@@ -68,7 +68,9 @@ def size_label(n):
 
 
 # The last Mac build. Kept here (site/mac) and served as it is.
-MAC = {"file": "wisp-macos-arm64.zip", "version": "0.3.2", "date": "2026-12-31"}
+# "notes" is this version's entry under "What changed": change it with the version.
+MAC = {"file": "wisp-macos-arm64.zip", "version": "0.3.2", "date": "2026-12-31",
+       "notes": "<p>Two proxy leaks in 0.3.1 are closed. A profile with a proxy can no longer make WebRTC or WebTransport calls, which went around the proxy. After you add or change a proxy on a profile you have used, wisp asks you to quit and open it again.</p>"}
 
 
 # Written by ios/build-ipa.sh. Until it exists there is no iPhone entry, and the iPhone app says so.
@@ -138,6 +140,41 @@ def about_iphone(entry):
     }
 
 
+# The last release of each app that has no account. A newer one has accounts, and only then does the site say so.
+NO_ACCOUNTS_UP_TO = {"windows": "0.4.0", "android": "0.3.1", "macos": "0.3.2"}
+APPS = {"w": "Windows", "a": "Android"}
+
+
+def newer(version, than):
+    return tuple(map(int, version.split("."))) > tuple(map(int, than.split(".")))
+
+
+def about_accounts(releases):
+    """The words that depend on which of the released apps have accounts. Returns (those of "wa" that do, the words)."""
+    have = "".join(c for c, app in APPS.items() if newer(releases[app.lower()]["version"], NO_ACCOUNTS_UP_TO[app.lower()]))
+    mac = releases["macos"]["version"]
+    words = {
+        "CLOSING": "No account, nothing to set up.",
+        "LOSS": "<b>No sync and no backup.</b> Lose the device and its profiles are gone.",
+        "WHY_ACCOUNT": "",
+        "UPDATE_ACCOUNT": "",
+        "MAC_VERSION": mac,
+        "MAC_ACCOUNT": "" if newer(mac, NO_ACCOUNTS_UP_TO["macos"]) else " It has no accounts.",
+        "ACCOUNT_NOTE": "<b>Accounts are not out yet.</b> The wisp you can download today works without an account and has no sync. This page is about the next version, which asks you to make an account or log in before it opens a profile.",
+    }
+    if not have:
+        return have, words
+    one = len(have) == 1
+    if one:
+        app, other = APPS[have], APPS["wa".replace(have, "")]
+    words["CLOSING"] = f"The {app} app takes a username and a password, no email. The {other} app has no account yet." if one else "One username and password, no email."
+    words["LOSS"] = "<b>An account is not a backup.</b> It holds only the newest copy of each profile, for one device at a time, as of the last backup. Lose the password and the recovery code and nobody can open it." + (f" The {other} app has no account yet: lose that device and its profiles are gone." if one else "")
+    words["WHY_ACCOUNT"] = f"""        <details><summary>Why {f"does the {app} app ask for" if one else "do I need"} an account?</summary><p>It holds your profiles, sealed before they leave your device, so they can move to another {"device" if one else "device, between your computer and your phone"}, one device at a time. It is a username and a password, with no email. Do not share it: whoever has both gets every profile with its logins. <a href="/account/">What the server can see, and what the recovery code is for</a>.</p></details>"""
+    words["UPDATE_ACCOUNT"] = " The first version with accounts asks you to make one, and your profiles go into it."
+    words["ACCOUNT_NOTE"] = f"<b>The {app} app has accounts. The {other} app has none yet:</b> the one you can download today works without an account and has no sync." if one else f"<b>Windows from version {releases['windows']['version']} and Android from version {releases['android']['version']} have accounts.</b> An older version works without one until you update."
+    return have, words
+
+
 def nice(date):
     d = datetime.date.fromisoformat(date)
     return f"{d.day} {d:%B %Y}"
@@ -153,16 +190,24 @@ def windows_note(released):
     return f'      <p class="soon"><b>For Windows, this list describes version {WINDOWS_LISTED}, which is not out yet.</b> Version {released}, the one to download today, has no proxies, no profile sharing and no cookie import.</p>\n'
 
 
-def functions():
-    """The list in functions.txt as HTML."""
-    out = []
-    names = {"w": "Windows", "a": "Android"}
+def functions(accounts):
+    """The list in functions.txt as HTML. `accounts` are those of "wa" whose released app has accounts: a line that
+    starts with @ holds only for those, one that starts with ! only for the others."""
+    out, group = [], None
     for line in (SITE / "functions.txt").read_text().splitlines():
         if line.startswith("# ") and " | " not in line and not line.endswith("."):
-            out.append(f'{"      </ul></div>" if out else ""}\n      <div class="group"><h3>{html.escape(line[2:])}</h3><ul class="fns">')
+            group = line[2:]
         elif line.count(" | ") == 2 and not line.startswith("#"):
             name, on, text = line.split(" | ")
-            chips = "".join(f"<span>{names[c]}</span>" for c in on)
+            if name[0] in "@!":
+                on = "".join(c for c in on if (c in accounts) == (name[0] == "@"))
+                name = name[1:]
+            if not on:
+                continue
+            if group:
+                out.append(f'{"      </ul></div>" if out else ""}\n      <div class="group"><h3>{html.escape(group)}</h3><ul class="fns">')
+                group = None
+            chips = "".join(f"<span>{APPS[c]}</span>" for c in on)
             out.append(f'        <li data-on="{on}"><b>{html.escape(name)}</b><p>{html.escape(text)}</p><div class="on">{chips}</div></li>')
         elif line and not line.startswith("#"):
             sys.exit(f"build.py: functions.txt has a line it cannot read: {line}")
@@ -204,15 +249,22 @@ def notes_html(body):
     return "".join(out[:14])
 
 
+def release_name(tag):
+    for prefix, app in (("android-", "Android"), ("ios-", "iPhone"), ("mac-", "Mac"), ("v", "Windows")):
+        if tag.startswith(prefix):
+            return f"{app} {tag.removeprefix(prefix)}"
+    return tag
+
+
 def changelog():
     """Every release's notes, the newest four in view."""
-    entries = [(MAC["date"], f"Mac {MAC['version']}", "<p>Two proxy leaks in 0.3.1 are closed. A profile with a proxy can no longer make WebRTC or WebTransport calls, which went around the proxy. After you add or change a proxy on a profile you have used, wisp asks you to quit and open it again.</p>")]
+    entries = [(MAC["date"], f"Mac {MAC['version']}", MAC["notes"])]
     rows = json.loads(run(gh(), "release", "list", "--repo", REPO, "--limit", "40", "--json", "tagName,publishedAt,name"))
     with concurrent.futures.ThreadPoolExecutor(8) as pool:
         bodies = list(pool.map(lambda r: run(gh(), "release", "view", r["tagName"], "--repo", REPO, "--json", "body", "--jq", ".body"), rows))
     for r, body in zip(rows, bodies):
         tag = r["tagName"]
-        name = "Android " + tag.removeprefix("android-") if tag.startswith("android-") else "Windows " + tag.lstrip("v")
+        name = release_name(tag)
         entries.append((r["publishedAt"][:10], name, notes_html(body)))
     entries.sort(key=lambda e: e[0], reverse=True)
     rels = [f'      <article class="rel"><h3>{html.escape(name)}<time datetime="{date}">{nice(date)}</time></h3><div>{notes}</div></article>' for date, name, notes in entries]
@@ -228,7 +280,7 @@ def main():
     DOWN.mkdir()
 
     shutil.copy(SITE / "mac" / MAC["file"], DOWN)
-    releases = {"macos": dict(MAC)}
+    releases = {"macos": {k: v for k, v in MAC.items() if k != "notes"}}
 
     def fetch(pid, prefix, asset):
         found = latest_release(prefix)
@@ -253,12 +305,13 @@ def main():
     cards = [card("windows", "Windows", "Windows 10 or 11, 64-bit", win), card("android", "Android", "Android 8 or newer", droid)]
     if "ios" in releases:
         cards.append(card("ios", "iPhone", "iOS 17 or newer, installed by hand", releases["ios"], "\n          " + IPHONE_LIMITS))
-    fill = about_iphone(releases.get("ios")) | {
+    accounts, account_words = about_accounts(releases)
+    fill = about_iphone(releases.get("ios")) | account_words | {
         "CARDS": "\n".join(cards),
         "OLDER": f'      <p class="older">Still on a Mac? <a href="/downloads/{mac["file"]}" download>Version {mac["version"]} for Apple Silicon</a> has the proxy fix above.</p>',
         "WINDOWS_META": f'Version {win["version"]}, {win["size"]}',
         "ANDROID_META": f'Version {droid["version"]}, {droid["size"]}',
-        "FUNCTIONS": windows_note(win["version"]) + functions(),
+        "FUNCTIONS": windows_note(win["version"]) + functions(accounts),
         "CHANGELOG": changes.result(),
         "BUILT": f"Last changed {nice(datetime.date.today().isoformat())}.",
     }
@@ -268,10 +321,11 @@ def main():
     if "{{" in page:
         sys.exit("build.py: a {{MARK}} in page.html was not filled in")
     (OUT / "index.html").write_text(page)
+    note = (SITE / "account.html").read_text().replace("{{ACCOUNT_NOTE}}", account_words["ACCOUNT_NOTE"])
     (OUT / "p").mkdir()
     shutil.copy(SITE / "p.html", OUT / "p" / "index.html")
     (OUT / "account").mkdir()
-    shutil.copy(SITE / "account.html", OUT / "account" / "index.html")
+    (OUT / "account" / "index.html").write_text(note)
     (OUT / "releases.json").write_text(json.dumps(releases, indent=2) + "\n")
     shutil.copy(SITE / "_headers", OUT / "_headers")
     shutil.copytree(SITE / "static", OUT / "static")

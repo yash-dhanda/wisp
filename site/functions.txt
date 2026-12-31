@@ -1,5 +1,6 @@
 # Every function on the site's list. "# Group", then: name | w and/or a (Windows, Android) | what it does.
 # Keep it true: a line belongs here only once the released app on that system does it.
+# A line that starts with @ is shown only for the apps whose released version has accounts, one with ! only for the others.
 
 # Profiles
 A separate login per profile | wa | Cookies, sign-ins, site data and cache stay inside one profile. Open the same site as ten different people and none of them meet.
@@ -75,10 +76,11 @@ Full-screen video | a | Hides the system bars and turns with the phone.
 Stops at bad certificates | a | A page whose security certificate is not trusted is not loaded.
 
 # Account
-Your profiles on another device | wa | Log in and they are there, signed in, with their proxies. An account is on one device at a time.
-Sealed before it is sent | wa | The server stores profiles it cannot read. It does see your username, your device names, and how many profiles you have and how big.
-Recovery code | wa | Sets a new password if you forget yours. Lose both and nobody can open the account.
-Back up | wa | Profiles stay on the device until backed up: with the button, when you close or leave wisp, and at log in and out.
+@Your profiles on another device | wa | Log in and they are there, signed in, with their proxies. An account is on one device at a time.
+@Sealed before it is sent | wa | The server stores profiles it cannot read. It does see your username, your device names, and how many profiles you have and how big.
+@Recovery code | wa | Sets a new password if you forget yours. Lose both and nobody can open the account.
+@Back up | wa | Profiles stay on the device until backed up: with the button, when you close or leave wisp, and at log in and out.
+!No account | wa | There is no sign-up and no sync.
 
 # Keyboard
 Ctrl K: switch profile | w | The last profile is already picked, so Ctrl K, Enter flips between two.
@@ -100,6 +102,7 @@ Off for some profiles | a | Switch a script off in the profiles that should not 
 
 # Updates and privacy
 Tells you about updates | wa | wisp asks this site whether there is a newer version. Nothing is installed until you say so, and you can turn the check off on Windows.
-No email | wa | An account is a username and a password.
+@No email | wa | An account is a username and a password.
 No analytics | wa | Neither the apps nor this website count you or report crashes.
-Your profiles stay yours | wa | A copy leaves your device only sealed: for your account, or when you make a share link.
+!Your profiles stay with you | wa | They live on your device. The only time one leaves is when you make a share link.
+@Your profiles stay yours | wa | A copy leaves your device only sealed: for your account, or when you make a share link.
