@@ -78,6 +78,7 @@ mod syncing;
 #[cfg(any(windows, test))]
 mod relay;
 mod fingerprint;
+mod press;
 mod pool;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod selftest;
@@ -465,6 +466,10 @@ struct Profile {
     next: Option<String>,
     /// (macOS) The address wisp or the user asked for, until a page comes: it is shown meanwhile (see `address`).
     asked: Option<String>,
+    /// Where the script button was clicked last, and whether the script runs there since (see `press`).
+    pressed: Option<(String, bool)>,
+    /// It runs in the page that is there.
+    pressing: bool,
     /// Page zoom, 1.0 = 100%. Kept in the profile's `zoom` file so it survives sleep.
     zoom: f64,
     /// The last title heard of, with the address it was for.
@@ -478,6 +483,14 @@ impl Profile {
         return mac::page::there(&self.view);
         #[cfg(not(target_os = "macos"))]
         self.view.url().ok()
+    }
+
+    /// Run `js` in the page. On macOS out of the page's sight, in a world of its own.
+    fn run_apart(&self, js: &str) {
+        #[cfg(target_os = "macos")]
+        mac::page::run_apart(&self.view, js);
+        #[cfg(not(target_os = "macos"))]
+        let _ = self.view.evaluate_script(js);
     }
 
     /// The same, or that of the page on its way if the user asked for it and not the page itself.
@@ -520,6 +533,7 @@ struct App {
     /// password is `network::KEEP` means.
     net_edit: Option<String>,
     /// Userscripts, pull to refresh and the update notice (see scripthub.rs).
+    press: press::Press,
     hub: scripthub::Hub,
     /// Sending a profile to someone and taking one in (see sharing.rs).
     sharing: sharing::Sharing,
@@ -654,6 +668,7 @@ impl App {
             Arc::new(Mutex::new(ids.as_chunks::<16>().0.iter().map(|&id| (id, (0, None))).collect()))
         };
         let hub = scripthub::Hub::new(&root);
+        let press = press::Press::load(&root);
         let account = syncing::Syncing::new(&root);
         let mut app = Self {
             host,
@@ -676,6 +691,7 @@ impl App {
             lite: BTreeSet::new(),
             net: BTreeMap::new(),
             net_edit: None,
+            press,
             hub,
             sharing: Default::default(),
             account,
@@ -797,6 +813,7 @@ impl App {
         match word {
             "bookmark" => self.on_ui("star").map(|()| true),
             "reload" | "back" | "fwd" => self.on_ui(word).map(|()| false),
+            "press" => self.on_ui("press").map(|()| true),
             _ => self.page_said(&active, word),
         }
     }
@@ -1152,7 +1169,7 @@ impl App {
         }
         let first = cfg!(windows).then(|| url.to_string());
         let asked = view.url().ok();
-        self.live.insert(name.to_string(), Profile { view, _ctx: ctx, used: 0, loading: Some(Instant::now()), first, next: None, asked, zoom, title: Default::default() });
+        self.live.insert(name.to_string(), Profile { view, _ctx: ctx, used: 0, loading: Some(Instant::now()), first, next: None, asked, pressed: None, pressing: false, zoom, title: Default::default() });
         self.touch(name, "la");
         self.estimate(true);
         Ok(())
@@ -1409,6 +1426,7 @@ impl App {
             }
             self.touch(name, "l");
         }
+        self.press_page(name, !cfg!(target_os = "macos")); // there `There` said so already
         self.visited(name);
         self.hub_loaded(name);
         self.refresh()
@@ -1800,7 +1818,7 @@ impl App {
 
     fn on_ui(&mut self, msg: &str) -> Res {
         let (cmd, arg) = msg.split_once(':').unwrap_or((msg, ""));
-        if self.account_cmd(cmd, arg) || (!self.may_use() && !matches!(cmd, "ready" | "drag")) {
+        if self.account_cmd(cmd, arg) || (!self.may_use() && !matches!(cmd, "ready" | "drag" | "press_have")) {
             return Ok(());
         }
         // A page that waits for an answer goes nowhere else.
@@ -2036,7 +2054,7 @@ impl App {
             "drag" => self.host.window.drag_window()?,
             _ => {
                 // "ready" and anything unknown: just re-render; the hub knows its own commands.
-                if !self.library_cmd(cmd, arg)? && !self.share_cmd(cmd, arg) {
+                if !self.press_cmd(cmd, arg)? && !self.library_cmd(cmd, arg)? && !self.share_cmd(cmd, arg) {
                     self.hub_cmd(cmd, arg)?;
                 }
             }
@@ -2088,7 +2106,7 @@ impl App {
         // Profiles with a proxy and where it points, for the row's "proxy" mark and its tooltip.
         let proxied: Vec<String> = self.net.iter().map(|(name, net)| format!("{name:?}:{:?}", self.net_label(name, net))).collect();
         let extra = format!(
-            "{{pinned:{pinned:?},lite:{lite:?},loading:{loading:?},ads:{{{}}},sites:{{{}}},account:{},prev:{:?},wispMB:{},freeMB:{},floorMB:{},pressure:{},proxied:{{{}}},star:{:?},{}}}",
+            "{{pinned:{pinned:?},lite:{lite:?},loading:{loading:?},ads:{{{}}},sites:{{{}}},account:{},prev:{:?},wispMB:{},freeMB:{},floorMB:{},pressure:{},proxied:{{{}}},star:{:?},{},{}}}",
             self.ads(),
             sites.join(","),
             self.account_state(),
@@ -2099,6 +2117,7 @@ impl App {
             self.pressure,
             proxied.join(","),
             self.star(),
+            self.press_extra(),
             self.hub_extra()
         );
         // The questions of a page that is no longer on screen are over; the sidebar hides them by itself.
@@ -2144,6 +2163,7 @@ impl App {
                 if let Some(p) = self.live.get_mut(&name) {
                     p.asked = None;
                 }
+                self.press_page(&name, true);
                 Ok(())
             }
             Msg::Arrived(name, url) => match self.arrived(&name, &url) {
@@ -2654,7 +2674,7 @@ fn main() -> Res {
             return Ok(());
         }
         #[cfg(any(windows, target_os = "macos"))]
-        ["--apptest"] | ["--apptest", "second-lock" | "proxy-change" | "share-route" | "accounts" | "upgrade" | "library" | "scripts" | "downloads" | "outside" | "asks" | "screens" | "iphone" | "stress"] => {
+        ["--apptest"] | ["--apptest", "second-lock" | "proxy-change" | "share-route" | "accounts" | "upgrade" | "library" | "scripts" | "downloads" | "outside" | "asks" | "press" | "screens" | "iphone" | "stress"] => {
             if let Err(failed) = apptest::run(args.get(1).map_or("", String::as_str)) {
                 println!("FAIL {failed}");
                 std::process::exit(1);

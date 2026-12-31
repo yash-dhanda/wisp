@@ -20,12 +20,13 @@ use tao::event_loop::EventLoopProxy;
 
 /// wisp's own shortcuts, all with Cmd: (menu, title, word for `App::menu`, key). A menu item's tag
 /// is its place in this list, which is how a click finds its word.
-const SHORTCUTS: [(&str, &str, &str, &str); 20] = [
+const SHORTCUTS: [(&str, &str, &str, &str); 21] = [
     ("View", "Reload Page", "reload", "r"),
     ("View", "Zoom In", "zoomin", "="),
     ("View", "Zoom Out", "zoomout", "-"),
     ("View", "Actual Size", "zoom0", "0"),
     ("View", "Find in Page…", "find", "f"),
+    ("View", "Run or Stop Script on This Page", "press", ""),
     ("Go", "Switch Profile…", "switcher", "k"),
     ("Go", "Open Location…", "address", "l"),
     ("Go", "Back", "back", "["),

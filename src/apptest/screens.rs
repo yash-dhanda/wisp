@@ -54,6 +54,13 @@ impl Lab {
         self.check("with the server unreachable, the first screens say so and keep nothing typed", |lab| {
             lab.start_on(&first, &way.api, made)?;
             lab.shows("[A.gate, A.view].join()", "start,make")?;
+            // The question about the script button: on already, and one choice on both screens.
+            lab.holds("document.querySelector('#a-make-view .a-press').checked && document.querySelector('#a-login-view .a-press').checked")?;
+            lab.click("document.querySelector('#a-make-view .a-press').click()")?;
+            lab.holds("S.press.have === false && !document.querySelector('#a-login-view .a-press').checked")?;
+            ensure(!crate::press::Press::load(&lab.app.root).have, "the choice is not kept")?;
+            lab.click("document.querySelector('#a-login-view .a-press').click()")?;
+            lab.holds("S.press.have === true && document.querySelector('#a-make-view .a-press').checked")?;
             way.set(|_, _| Fate::Unheard);
             lab.make(&user, &password)?;
             lab.refused("make", "server")?;

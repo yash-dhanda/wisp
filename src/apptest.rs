@@ -36,6 +36,8 @@ mod outside;
 mod asks;
 #[path = "apptest/scripts.rs"]
 mod scripts;
+#[path = "apptest/press.rs"]
+mod press;
 #[cfg(target_os = "macos")]
 #[path = "apptest/downloads.rs"]
 mod downloads;
@@ -84,6 +86,7 @@ pub fn run(only: &str) -> Check {
         "screens" => lab.screens(),
         "library" => lab.bookmarks(),
         "scripts" => lab.scripts(),
+        "press" => lab.press(),
         "share-route" => lab.share_route(),
         #[cfg(target_os = "macos")]
         "downloads" => lab.downloads(),
@@ -91,7 +94,7 @@ pub fn run(only: &str) -> Check {
         "asks" => lab.asks(),
         #[cfg(target_os = "macos")]
         "outside" => lab.outside(),
-        _ => lab.checks().and_then(|()| lab.bookmarks()).and_then(|()| lab.files()).and_then(|()| lab.scripts()).and_then(|()| lab.accounts(false)).and_then(|()| lab.upgrade()).and_then(|()| lab.screens()),
+        _ => lab.checks().and_then(|()| lab.bookmarks()).and_then(|()| lab.files()).and_then(|()| lab.scripts()).and_then(|()| lab.press()).and_then(|()| lab.accounts(false)).and_then(|()| lab.upgrade()).and_then(|()| lab.screens()),
     };
     if result.is_err() {
         eprintln!("site: {:#?}", lab.site.seen());
@@ -1586,6 +1589,11 @@ fn answer(mut s: TcpStream, seen: &Mutex<Vec<(String, String)>>, shares: &Mutex<
         if path == "/never" {
             thread::sleep(Duration::from_secs(20));
             return None;
+        }
+        // Its button starts disabled, and tells the site each time it is pressed.
+        if let Some(word) = path.strip_prefix("/button?") {
+            more = "Content-Type: text/html\r\nCache-Control: no-store\r\n".to_string();
+            body = format!("<link rel=icon href='data:,'><title>B{word}</title><button disabled onclick=\"fetch('/pressed?{word}')\">Buy</button><iframe srcdoc=\"<button onclick=&quot;parent.fetch('/pressed-in-frame')&quot;>x</button>\"></iframe>").into_bytes();
         }
         if path.starts_with("/udp?") {
             more = "Content-Type: text/html\r\n".to_string();
