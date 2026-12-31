@@ -351,6 +351,7 @@ final class Hub: NSObject, ObservableObject {
         if let img = images.removeValue(forKey: old) { images[new] = img }
         if imageLoaded.remove(old) != nil { imageLoaded.insert(new) }
         if previous == old { previous = new }
+        if let cookies = waiting.removeValue(forKey: old) { waiting[new] = cookies } // pasted, and not in its store yet
         for (k, r) in downloads where r.profile == old { downloads[k]?.profile = new }
         proxied.removeValue(forKey: old)
         renameData(old, new)
