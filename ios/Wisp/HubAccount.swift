@@ -41,8 +41,8 @@ extension Hub {
         }
         let store = try await cookieStore(for: name)
         let time = Int64(Date().timeIntervalSince1970)
-        p.cookies = Array(await store.httpCookieStore.allCookies().map(webCookie)
-            .filter { validCookie($0) && ($0.expires == 0 || $0.expires > time) }.prefix(cookiesMax))
+        p.cookies = (await store.httpCookieStore.allCookies().map(webCookie)
+            .filter { validCookie($0) && ($0.expires == 0 || $0.expires > time) }) // all: a cut off list must not be called saved
         var asked: Set<String> = []
         let unplaced = profiles.unplaced(name)
         let origins = await originsToAsk(p, known, store, limit), locked = p.locked
@@ -97,7 +97,7 @@ extension Hub {
     /// A profile from the account, new here or in place of the one that is here. It is made out of sight, lock first, and then
     /// there in one step. Its cookies and storage stay sealed in its folder until it is first opened. Returns its name here.
     @discardableResult
-    func takeIn(_ got: ProfileRecord, _ file: RecordFile, lock: Bool = false, step: (String) throws -> Void = { _ in }) throws -> String {
+    func takeIn(_ got: ProfileRecord, _ file: RecordFile, lock: Bool = false, keeping: ProxySpec? = nil, step: (String) throws -> Void = { _ in }) throws -> String {
         let p = got.profile
         let made = Profiles(root: profiles.root.appendingPathComponent(Profiles.incoming, isDirectory: true))
         made.delete(p.name)
@@ -106,7 +106,8 @@ extension Hub {
             made.setFlag(p.name, ProxyStore.lock, true)
             guard made.flag(p.name, ProxyStore.lock) else { throw ProxyProblem("Could not save the proxy.") }
         }
-        if p.proxy.kind != .none { try ProxyStore(profiles: made).save(p.name, p.proxy) }
+        let proxy = p.proxy.kind != .none ? p.proxy : keeping ?? p.proxy
+        if proxy.kind != .none { try ProxyStore(profiles: made).save(p.name, proxy) }
         _ = try made.storeID(p.name) // a store of its own: what an older one here held does not mix with it
         if let seed = p.seed { try made.setFingerprintSeed(p.name, seed) }
         if let url = p.lastURL { made.setLastUrl(p.name, url) }

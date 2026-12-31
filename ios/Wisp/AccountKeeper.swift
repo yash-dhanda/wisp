@@ -419,6 +419,7 @@ final class AccountKeeper: ObservableObject {
             return
         }
         var lock = false
+        var given: ProxySpec? // the proxy that was given here, to go on with when this profile is replaced
         if let name = profiles.named(id) {
             // Sent from here, and the answer got lost: it is what this phone had then, and it may have changed since.
             if profiles.record(name, sending: true) == got.file {
@@ -435,12 +436,16 @@ final class AccountKeeper: ObservableObject {
                 }
                 // A proxy given here since the last backup is not taken off by a copy without one.
                 lock = hub.proxies.isProxied(name) && base?.profile.locked != true && !record.profile.locked
+                if lock { given = hub.proxy(of: name) }
             }
             // The one that keeps the name must not go out without the proxy that this phone gave it.
-            if try await setApart(name, theirs: record.profile) { lock = hub.proxies.isProxied(name) && !record.profile.locked }
+            if try await setApart(name, theirs: record.profile) {
+                lock = hub.proxies.isProxied(name) && !record.profile.locked
+                given = nil // the one set apart has it
+            }
         }
         try fuse("before putting one in place")
-        let placed = try hub.takeIn(record, got.file, lock: lock, step: fuse)
+        let placed = try hub.takeIn(record, got.file, lock: lock, keeping: given, step: fuse)
         if lock { touch(placed) }
         if note.deleted[id] != nil { try save { $0.deleted[id] = nil } }
         try fuse("put one in place")
@@ -539,6 +544,11 @@ final class AccountKeeper: ObservableObject {
                 if let remote, remote.version == here { base = await open(try await api.get(me, id)) }
             }
             let now = try await hub.now(name, known: base?.profile)
+            if now.profile.cookies.count > cookiesMax, let there = find(id, name) {
+                touched.insert(there)
+                profiles.setFlag(there, Profiles.used, true)
+                return Unsynced(name: there, why: "It has more than 5,000 cookies, the most an account takes. Clear some sites in it.")
+            }
             let had = base, same = here > 0 && (remote != nil || resent), version = next
             let file: RecordFile? = try await aside {
                 let record = try had?.with(now) ?? ProfileRecord(new: now)
@@ -591,7 +601,8 @@ final class AccountKeeper: ObservableObject {
     private func sendAgain(_ name: String?, _ id: String, _ version: Int, _ me: AccountAPI.Me) async throws -> Bool {
         guard let pending = profiles.record(name, sending: true), pending.id == id, pending.version == version else { return false }
         // A replaced device may only add. "No" for the one it was sending means that it arrived: nobody else writes its id.
-        do { try await api.put(me, pending) } catch AccountFault.notActive(.replaced) where phase == .moving {}
+        // Every device writes the id of the bookmarks, so of them it says nothing.
+        do { try await api.put(me, pending) } catch AccountFault.notActive(.replaced) where phase == .moving && id != RecordFile.common {}
         try fuse("sent again")
         try profiles.sent(name.map { find(id, $0) ?? $0 })
         return true
