@@ -70,3 +70,12 @@ About 20 minutes. Make a new test account; use only sites and logins you do not 
 16. On the device that is logged in, delete the account (iPhone: Settings; Mac: Account…). Logging in with that name should now fail.
 
 Note the macOS and iOS versions, and anything odd, before saying yes to a release.
+
+## Mac 0.3.2 (proxy leaks in 0.3.1): ready, waiting for your yes
+
+1. Copy `/Users/yash/wisp-work/mac-0.3.2-ready/wisp-macos-arm64.zip` over `site/mac/wisp-macos-arm64.zip`, and set the version and date in
+   `MAC` in `site/build.py`.
+2. Add the warning from `docs/drafts/mac-0.3.1-warning.md` to the website.
+3. Deploy the website **from `master`, not `next`**: `next` also deploys the account server.
+4. By hand, on the Mac: add a proxy to a profile you have used; wisp must say to quit it first. Quit, open, and check the
+   address the site shows.

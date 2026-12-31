@@ -76,6 +76,8 @@ fn checks(app: &mut App, site: &Site, root: &Path) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     check("a profile with a proxy sends no UDP past it", || udp_past_the_proxy(app))?;
     #[cfg(target_os = "macos")]
+    check("a proxy given to a used profile is not got round by a connection still open", || open_connection_past_the_proxy(app))?;
+    #[cfg(target_os = "macos")]
     check("a proxy given to a used profile holds also when wisp ends while its logins move", || proxy_while_moving(app, root))?;
 
     check("three profiles load", || {
@@ -342,6 +344,63 @@ fn proxy_while_moving(app: &mut App, root: &Path) -> Result<(), String> {
     ensure(!then.as_ref().is_ok_and(|p| !p.is_on()), || "a start now would open it without the proxy".into())?;
     ensure(network::load_checked(&dir).is_ok_and(|p| p.is_on()), || "the proxy was not saved in the end".into())?;
     ui(app, "del:moving")
+}
+
+/// A new proxy must not be got round by the connections a profile already has open. The site is asked
+/// for by this Mac's own network name (WebKit never proxies 127.0.0.1 or its own bare address) and keeps
+/// its connections, as real ones do. The proxy only hangs up, so anything the site hears went round it.
+#[cfg(target_os = "macos")]
+fn open_connection_past_the_proxy(app: &mut App) -> Result<(), String> {
+    let name = std::process::Command::new("scutil").args(["--get", "LocalHostName"]).output().map_err(|e| e.to_string())?;
+    let listener = TcpListener::bind("0.0.0.0:0").map_err(|e| e.to_string())?;
+    let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+    let at = format!("{}.local:{port}", String::from_utf8_lossy(&name.stdout).trim());
+    let heard: Arc<Mutex<Vec<String>>> = Default::default();
+    let seen = heard.clone();
+    thread::spawn(move || {
+        for mut c in listener.incoming().flatten() {
+            let seen = seen.clone();
+            thread::spawn(move || {
+                let mut b = [0u8; 4096];
+                while let Ok(n @ 1..) = c.read(&mut b) {
+                    seen.lock().unwrap().push(String::from_utf8_lossy(&b[..n]).lines().next().unwrap_or("").to_string());
+                    let reply = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nCache-Control: no-store\r\nContent-Length: 2\r\n\r\nok";
+                    if c.write_all(reply.as_bytes()).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    let proxy = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+    let through = proxy.local_addr().map_err(|e| e.to_string())?.port();
+    thread::spawn(move || proxy.incoming().flatten().for_each(drop));
+    let load = |app: &mut App, leg: &str| -> Result<usize, String> {
+        let opened = turn(|| app.open("kept", None)).map_err(|e| e.to_string());
+        settle(1000);
+        if let Some(p) = app.live.get("kept") {
+            p.view.load_url(&format!("http://{at}/{leg}")).map_err(|e| e.to_string())?;
+        }
+        settle(3000);
+        let count = heard.lock().unwrap().iter().filter(|l| l.contains(&format!("/{leg} "))).count();
+        opened.map(|()| count)
+    };
+    ui(app, "newprofile:kept\tnone\t\t\t\t")?;
+    same("requests with no proxy", load(app, "bare")?, 1)?;
+    // As wisp itself does it: the profile gets a new data store, and its logins go along.
+    let kept = std::mem::replace(&mut app.keeps_store, false);
+    ui(app, &format!("netset:kept\thttp\t127.0.0.1\t{through}\t\t"))?;
+    // No events arrive here: each step gives up on one site, until the move is done.
+    for _ in 0..500 {
+        if !app.sharing.busy() {
+            break;
+        }
+        let _ = turn(|| app.share_step()); // what could not be brought along is not asked about here
+        settle(20);
+    }
+    app.keeps_store = kept;
+    same("requests that went round the new proxy", load(app, "proxied")?, 0)?;
+    ui(app, "del:kept")
 }
 
 /// Evaluate `js` in `view` and return its JSON result, running the main loop until it arrives.

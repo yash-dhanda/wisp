@@ -139,9 +139,20 @@ is still there, not by quitting the real app and starting it again).
 **Security, stress and bug hunt (2026-12-31, merged):** `accounts/review` and S4, S5, H1, H2 are done; a second review fixed
 four more faults. Still open: Android A1-A5.
 
-**Mac proxy leak, check the released app:** a profile with a proxy sent WebRTC and WebTransport (UDP) past it from the Mac's
-own address. Fixed here (both are off for proxied profiles, so video calls do not work in them). The released Mac 0.3.1 has
-not been tested and may well do the same.
+**The released Mac 0.3.1 leaks, checked 2026-12-31** (built from its source, commit 35ba55f, run as an app bundle, local
+listeners only). With a proxy set: (1) a page's WebRTC sent UDP past it (4 packets; WebTransport sent none, 22 without a
+proxy); (2) a proxy added or changed while wisp ran, on a used profile, was got round by a connection still open: the next
+page was asked for directly and the proxy heard nothing. Quitting wisp ends (2). Requests to the Mac's own bare address are
+never proxied, so test with its `.local` name, and keep the connection open.
+
+A fixed **0.3.2 is built and NOT published**: branch `fix/mac-0.3.2` (0.3.1 and only these two fixes; its self-test checks both,
+34 pass), app and zip in `/Users/yash/wisp-work/mac-0.3.2-ready/` on the Mac, sha256
+c3697626ec039d615443df23bfb808c15c338831fd0a29d4dc2df83259428d26. Website warning: `docs/drafts/mac-0.3.1-warning.md`.
+`next` has neither leak (both are in its `--selftest`).
+
+**Mac app bundle and plain http (found, not changed):** the app made by `scripts/bundle-macos.sh` does not load plain `http://`
+pages (macOS blocks them in bundled apps), released 0.3.1 included. Nothing is sent, so nothing leaks. `--selftest` from the
+bundle fails at its first http check for this reason and passes with the exception added to `Info.plist`.
 
 **Found and not changed:** a quit has 10 s, enough for about 250 changed profiles (the rest go at the next backup); if wisp is
 killed during "Log out anyway", the unsaved profiles stay and would join the next account that logs in; a profile refused
@@ -165,7 +176,7 @@ Open on Android, not from accounts: while a profile has a proxy, a profile whose
 
 Next, in this order:
 
-1. Yash: decide about the released Mac 0.3.1 (above) and the free-plan questions.
+1. Yash: publish Mac 0.3.2 and its warning (above), and answer the free-plan questions.
 2. Fix Android: the two losses and the new protocol (below), on the Windows PC.
 3. Ask Yash before deploying the Worker, and again before each release (`docs/release-checklist.md`). Before an iPhone release:
    the website's card and answer, above.
