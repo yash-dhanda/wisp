@@ -91,6 +91,8 @@ class ProxyStore(context: Context) {
         if (!edit.commit()) throw IOException("could not write the proxy settings")
     }
 
+    fun hasPassword(name: String) = prefs.contains("p.$name.pass")
+
     fun forget(name: String) { save(name, ProxySpec()) }
 
     /** Move a profile's entry to its new name; the sealed password moves as it is. */

@@ -884,6 +884,68 @@ class AccountTest {
         }
     }
 
+    // ---- a file that cannot be read for a moment is not a missing one ----
+
+    private fun unreadable(f: File, during: () -> Unit) {
+        assertTrue(f.setReadable(false))
+        try { during() } finally { f.setReadable(true) }
+    }
+
+    /** Built without the record it has, the next one would replace the account's with less. */
+    @Test fun aRecordThatCannotBeReadIsNotReplaced() {
+        ready()
+        main { hub.account.required = false; hub.account.api = server; hub.profiles.create("work") }
+        signIn("work", "kept")
+        val user = someone("u")
+        makeAccount(user)
+        val before = text("work", "version")
+        val sharedBefore = File(hub.profiles.root, ".account_version").readText()
+        signIn("work", "changed")
+        main { hub.account.touched("work") }
+        unreadable(hub.profiles.fileOf("work", "account_record")) {
+            syncFails()
+            assertEquals(before, text("work", "version"))
+        }
+        main { hub.applyShared(AccountRecord.Shared(listOf(Bookmark("https://new.example/", "New")), null, null), merge = true) }
+        unreadable(File(hub.profiles.root, ".account_record")) {
+            syncFails()
+            assertEquals(sharedBefore, File(hub.profiles.root, ".account_version").readText())
+        }
+        sync()
+        main { hub.removeBookmark("https://new.example/") }
+        cleanUp()
+    }
+
+    /** The Keystore does not give the password now. That is no reason to tell the account that there is none. */
+    @Test fun aProxyPasswordThatCannotBeReadStaysInTheAccount() {
+        ready()
+        main { hub.account.required = false; hub.account.api = server; hub.profiles.create("work") }
+        main { assertNull(hub.setProxy("work", ProxySpec(ProxyKind.Http, "127.0.0.1", 9, "me", "secret"))) }
+        val user = someone("y")
+        makeAccount(user)
+        // As after a start at which the password could not be unsealed.
+        main { hub.forgetPasswordForTest("work"); hub.account.touched("work") }
+        sync()
+        val got = serverRecordOfWork(user)
+        assertEquals("secret", (got["proxy"] as List<*>)[4])
+        loggedIn { hub.account.logIn(user, password) }
+        cleanUp()
+    }
+
+    private fun serverRecordOfWork(user: String): Map<*, *> = Device(user).let { d -> d.logIn(); d.read(d.named("work")).also { d.call("POST", "/release") } }
+
+    /** The link works once: what was taken must outlive a moment in which its key cannot be read. */
+    @Test fun aSharedProfileIsNotThrownAwayWhenItsKeyCannotBeRead() {
+        val bytes = File(app.filesDir, "share_taken")
+        val key = File(app.filesDir, "share_taken_key")
+        bytes.writeBytes(byteArrayOf(1, 2, 3))
+        key.writeText("sealed")
+        try {
+            unreadable(key) { main { Sharing(app, app, hub) } }
+            assertTrue(bytes.isFile && key.isFile)
+        } finally { bytes.delete(); key.delete() }
+    }
+
     // ---- the second review's findings (docs/android-accounts-findings.md) ----
 
     private fun serverRecord(user: String, id: String): Map<*, *> = Device(user).let { d -> d.logIn(); d.read(id).also { d.call("POST", "/release") } }

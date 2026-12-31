@@ -361,7 +361,7 @@ class Sharing(private val app: Application, private val context: Context, privat
     /** Show again what was taken and is not in a profile yet. */
     private fun restore() {
         if (!keptBytes.isFile) return
-        val key = runCatching { Base64.getDecoder().decode(Vault.unseal(keptKey.readText())!!) }.getOrNull() ?: return forget()
+        val key = runCatching { Base64.getDecoder().decode(Vault.unseal(keptKey.readText())!!) }.getOrNull() ?: return // not now: the link works once, so it is tried again
         incoming = runCatching { SharedProfile.open(keptBytes.readBytes(), key) }
             .fold({ ShareIn(got = it, taken = true) }, { ShareIn(error = it.message, taken = true) })
     }

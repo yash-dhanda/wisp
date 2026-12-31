@@ -1,12 +1,16 @@
 package app.wisp
 
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.SecureRandom
 
 /** A page by address and title: a bookmark (one list for every profile) or a line of one profile's history. */
 data class Bookmark(val url: String, val title: String)
+
+/** What is in `f`, null when there is none. Throws when there is one that cannot be read, which is never a reason to make a new one. */
+internal fun readKept(f: File): String? = if (f.exists()) f.readText() else null
 
 /** The profiles on disk: one folder each under [root], named by the profile. Same layout as desktop. */
 class Profiles(val root: File) {
@@ -71,6 +75,12 @@ class Profiles(val root: File) {
         tmp.writeText(hex)
         Files.move(tmp.toPath(), f.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
         return "w$hex"
+    }
+
+    /** The WebView data of every profile. */
+    fun engineIds(): Set<String> {
+        if (root.list() == null) throw IOException("The profiles could not be listed.")
+        return names().mapNotNull { existingEngineId(it) }.toSet()
     }
 
     /** The next wake makes a new, empty WebView profile. Throws when the old id cannot be forgotten. */

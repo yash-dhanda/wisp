@@ -284,7 +284,8 @@ zip can be served for up to 5 minutes (cache), while the page already shows the 
 **A file that is there and cannot be read is not a missing one** (in the published Mac 0.4.1): reading `store_id`,
 `fp_seed`, the bookmarks, the script index or `account_changed` used to take any error for "none yet" and write a new one, which
 signed the profile out or dropped the list. The iPhone app also removed, at start, every store whose id it could not read. Now
-`network::read_kept` / `readKept` (Swift) tell the two apart; use them for anything that is written back. Not looked at on Android.
+`network::read_kept` / `readKept` (Swift) tell the two apart; use them for anything that is written back. Android the same day: `readKept` (Profiles.kt); a record,
+the scripts, their saved values, a proxy password and a taken share that cannot be read are kept.
 
 **Mac 0.4.1 is published** (2027-01-01, on Yash's approval; 429843e, which is also `master`; Worker version cbb11a33, before it e0b46e92;
 built from 90feb58; zip sha256 98f439762a6e). Before the deploy: 291 release tests, `--selftest` 46 and the whole `--apptest` 82 checks against a

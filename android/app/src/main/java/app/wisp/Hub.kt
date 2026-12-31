@@ -561,7 +561,9 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
     /** What a record holds of profile `name`, apart from its logins. `called` is its name in the account. */
     internal fun pack(name: String, called: String, cookies: List<WebCookie>, storage: Map<String, Map<String, String>>): SharedProfile {
         val files = SharedProfile.FILES.mapNotNull { f -> profiles.fileOf(name, f).takeIf { it.isFile }?.let { f to it.readText().trim() } }.toMap()
-        return SharedProfile(called, cookies, storage, historyOf(name).take(200), files, profiles.fpSeed(name), secretProxyOf(name), isProxied(name))
+        // Without its password it is no proxy to tell the account of: locked and without one keeps what the account has.
+        val proxy = if (proxyUnread(name)) ProxySpec() else secretProxyOf(name)
+        return SharedProfile(called, cookies, storage, historyOf(name).take(200), files, profiles.fpSeed(name), proxy, isProxied(name))
     }
 
     /**
@@ -787,7 +789,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
         if (proxyWait) { main.postDelayed({ restore() }, 50); return } // the saved proxy must be in place before any page loads
         restored = true
         runCatching {
-            val keep = profiles.names().mapNotNull { profiles.existingEngineId(it) }.toSet() + Profile.DEFAULT_PROFILE_NAME
+            val keep = profiles.engineIds() + Profile.DEFAULT_PROFILE_NAME // throws rather than leave one out
             val store = ProfileStore.getInstance()
             store.allProfileNames.filter { it !in keep }.forEach { runCatching { store.deleteProfile(it) } }
         }
@@ -980,6 +982,8 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
 
     /** The saved proxy for a profile, without its password. */
     fun proxyOf(name: String): ProxySpec = (proxies[name] ?: ProxySpec()).copy(pass = "")
+    /** It has a password saved that could not be read. */
+    internal fun proxyUnread(name: String) = proxies[name]?.pass?.isEmpty() == true && proxyStore.hasPassword(name)
     fun proxyHasPass(name: String): Boolean = proxies[name]?.pass?.isNotEmpty() == true
 
     /** `spec` with the saved password filled in, when the password was left empty for the same user name. */
@@ -998,6 +1002,9 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
         }
         open(name)
     }
+
+    /** A test leaves `name` as a start would at which its password could not be unsealed. */
+    internal fun forgetPasswordForTest(name: String) { proxies[name]?.let { proxies[name] = it.copy(pass = "") } }
 
     /** Save `spec` as profile `name`'s proxy. An awake profile is put to sleep and woken again once WebView is set up. Returns why not, or null. */
     fun setProxy(name: String, spec: ProxySpec): String? {

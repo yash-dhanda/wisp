@@ -2,6 +2,7 @@ package app.wisp
 
 import android.webkit.JavascriptInterface
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.SecureRandom
@@ -18,25 +19,34 @@ class ScriptStore(private val root: File) {
     private val scripts = LinkedHashMap<String, UserScript>()
     private val tokens = ConcurrentHashMap<String, String>() // per script, made this run, never written to disk
 
-    init { runCatching { load() } }
+    private val unread = ArrayList<String>() // lines of the index whose script is there and could not be read: they stay in it
+    private var closed = false // the index itself could not be read: it is not written over
+
+    init { load() }
 
     private fun load() {
-        val index = File(root, "index").takeIf { it.isFile } ?: return
-        for (line in index.readLines()) {
+        val lines = try { readKept(File(root, "index"))?.split('\n') ?: return } catch (e: IOException) { closed = true; return }
+        for (line in lines) {
             val p = line.split('\t')
             val id = p.getOrNull(0)?.takeIf { validId(it) } ?: continue
-            val source = File(root, "$id.user.js").takeIf { it.isFile }?.readText() ?: continue
+            val source: String
+            val req: String
+            try {
+                source = readKept(File(root, "$id.user.js")) ?: continue
+                req = readKept(File(root, "$id.req")).orEmpty()
+            } catch (e: IOException) { unread.add(line); continue }
             val meta = parseMetadata(source) ?: continue
-            val req = File(root, "$id.req").takeIf { it.isFile }?.readText().orEmpty()
             val off = p.getOrNull(2).orEmpty().split(',').filter { validName(it) }.toSet()
             scripts[id] = UserScript(id, meta, source, req, p.getOrNull(1) != "0", off, p.getOrNull(3).orEmpty())
         }
     }
 
     private fun saveIndex() {
+        if (closed) return
+        val kept = unread.filter { line -> scripts.keys.none { line.startsWith(it) } }
         root.mkdirs()
         File(root, "index.tmp").also {
-            it.writeText(scripts.values.joinToString("\n") { s -> listOf(s.id, if (s.enabled) "1" else "0", s.off.sorted().joinToString(","), s.sourceUrl.replace(Regex("[\\t\\r\\n]"), "")).joinToString("\t") })
+            it.writeText((scripts.values.map { s -> listOf(s.id, if (s.enabled) "1" else "0", s.off.sorted().joinToString(","), s.sourceUrl.replace(Regex("[\\t\\r\\n]"), "")).joinToString("\t") } + kept).joinToString("\n"))
             Files.move(it.toPath(), File(root, "index").toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING) // File.renameTo would not replace it everywhere
         }
     }
@@ -60,6 +70,7 @@ class ScriptStore(private val root: File) {
     /** Add a script, or replace the one with the same @name and @namespace (keeping its switches). Throws with the reason when it cannot. */
     @Synchronized fun install(source: String, required: String, sourceUrl: String): UserScript {
         val meta = parseMetadata(source) ?: throw IllegalArgumentException("There is no ==UserScript== block.")
+        check(!closed) { "wisp could not read its list of scripts when it started. Close wisp and open it again." }
         require(source.toByteArray().size <= SCRIPT_MAX_BYTES) { "The script is over 2 MB." }
         require(required.toByteArray().size <= 2 * SCRIPT_MAX_BYTES) { "The @require files are over 4 MB." }
         val old = scripts.values.firstOrNull { it.meta.name == meta.name && it.meta.namespace == meta.namespace }
@@ -113,14 +124,17 @@ class ScriptStore(private val root: File) {
 class ScriptValues(private val file: File) {
     private val map = LinkedHashMap<String, String>()
     private var dirty = false
+    /** The file is there and could not be read: it is not written over. */
+    var closed = false
+        private set
 
     init {
-        runCatching {
-            if (file.isFile) for (line in file.readLines()) {
+        try {
+            for (line in readKept(file)?.split('\n').orEmpty()) {
                 val t = line.indexOf('\t')
                 if (t > 0) map[unescape(line.substring(0, t))] = unescape(line.substring(t + 1))
             }
-        }
+        } catch (e: IOException) { closed = true }
     }
 
     @Synchronized fun get(key: String): String? = map[key]
@@ -128,7 +142,7 @@ class ScriptValues(private val file: File) {
     /** False when the value would take the script over its limit. */
     @Synchronized fun set(key: String, value: String): Boolean {
         val used = map.entries.sumOf { (k, v) -> if (k == key) 0L else (k.length + v.length).toLong() }
-        if (used + key.length + value.length > VALUES_MAX_CHARS) return false
+        if (closed || used + key.length + value.length > VALUES_MAX_CHARS) return false
         map[key] = value; dirty = true
         return true
     }
@@ -173,7 +187,8 @@ class ScriptBridge(private val store: ScriptStore, private val profile: String, 
 
     private fun valuesOf(token: String): ScriptValues? {
         val s = store.byToken(token, profile) ?: return null
-        return values.getOrPut(s.id) { ScriptValues(File(valuesDir, s.id + ".v")) }
+        // One that could not be read is read again at the next call.
+        return values.getOrPut(s.id) { ScriptValues(File(valuesDir, s.id + ".v")) }.also { if (it.closed) values.remove(s.id) }
     }
 
     private fun later() {
