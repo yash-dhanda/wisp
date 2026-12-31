@@ -87,16 +87,21 @@ for ipa in (True, False):
     check(f"{when}: says there is no iPhone app", "there is no iPhone app" not in text)
     check(f"{when}: says work has stopped", "stopped" not in text.lower().split("what about")[-1])
     check(f"{when}: certificate exception for Mac", "certificate" in text and "macOS itself" in text)
-    check(f"{when}: the size it claims is that of the downloads", "About 2 MB on Windows and Android" in text)
+    check(f"{when}: the size it claims is that of the downloads", "About 2 MB on Windows, Mac and Android" in text)
+    check(f"{when}: Mac card with its limits", 'id="get-macos"' in page and 'href="/downloads/wisp-macos-arm64.zip" download>Download for Mac' in page
+          and "Apple Silicon" in text and "Open Anyway" in text and "does not look for updates" in text)
+    check(f"{when}: a button for the Mac at the top", 'data-for="macos" href="#download"' in page)
+    check(f"{when}: Mac no longer called left behind", "Still on a Mac" not in text)
+    check(f"{when}: the camera is not promised on the Mac", "camera and microphone do not work" in text)
     if ipa:
         check("card: links the file", 'href="/downloads/wisp-ios.ipa"' in page)
         check("card: proxy exception on the iPhone", "iOS itself" in text)
         check("card: VPN", "VPN" in text)
         check("answer: says how to get it", "Is there an iPhone app? Yes" in text)
-        check("download intro counts three", "Three apps" in text)
+        check("download intro counts three", "Four apps" in text)
     else:
         check("answer: not published", "Is there an iPhone app? Not to download yet" in text)
-        check("download intro counts two", "Two apps" in text)
+        check("download intro counts three", "Three apps" in text)
 
 account = " ".join(re.sub(r"<[^>]+>", " ", (build.SITE / "account.html").read_text()).split())
 worker = (build.SITE / "worker" / "account.js").read_text()
@@ -117,7 +122,7 @@ for name, mine in (("no-accounts", ""), ("all-accounts", "wam"), ("all-accounts-
                    ("mac-accounts", "m"), ("mac-iphone-accounts", "mi"), ("windows-android-accounts", "wa"), ("iphone-accounts", "i")):
     windows, mac, iphone = "w" in mine, "m" in mine, "i" in mine
     versions = {"v": (NEW if windows else OLD)["v"], "android-": (NEW if "a" in mine else OLD)["android-"]}
-    build.MAC = MAC | ({"version": "0.4.0"} if mac else {})
+    build.MAC = MAC | {"version": "0.4.0" if mac else "0.3.2"}
     text, page = site(iphone, name)
     note = text_of((build.OUT / "account" / "index.html").read_text())
     chips = {fn: apps for apps, fn in re.findall(r'<li data-on="([wa]+)"><b>([^<]+)</b>', page)}
@@ -130,6 +135,7 @@ for name, mine in (("no-accounts", ""), ("all-accounts", "wam"), ("all-accounts-
     check(f"{name}: Android is not said to report another screen by itself", "processor, memory and screen" not in text and "processor count, memory and screen" not in text)
     check(f"{name}: the update check can be turned off on both", "turn the check off on Windows" not in text)
     check(f"{name}: names the service that is asked where a proxy comes out", "ipwho.is" in text)
+    check(f"{name}: Mac users are told which version to leave", "do not use 0.3.1" in text)
     check(f"{name}: certificate exception stays", "macOS itself" in text and "On Mac and iPhone, a proxy does not cover everything" in text)
     check(f"{name}: Mac answer", ("It has no accounts" in text) != mac)
     check(f"{name}: Mac version in the answer", f"Version {build.MAC['version']} for Apple Silicon" in text)

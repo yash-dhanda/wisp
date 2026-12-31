@@ -1,6 +1,6 @@
 # Release notes: Mac, accounts release
 
-Draft, not published. What is still needed to release is in `docs/release-checklist.md`. No version number chosen yet. Before publishing: the released app is not notarized (`docs/release-checklist.md`), and the accounts build has been run with `--apptest` but not tried by hand as the normal app. The website's 0.3.1 warning and `MAC` in `site/build.py` need updating too.
+Version 0.4.0, built from b0067f6. The website shows a shorter form, `MAC` in `site/build.py`. The app is not notarized, and was tested with `--apptest` and `--selftest` but not by hand as the normal app.
 
 ---
 
@@ -26,6 +26,10 @@ Draft, not published. What is still needed to release is in `docs/release-checkl
 **Better**
 - Adding or changing a proxy takes effect at once; you no longer have to quit wisp. The profile's cookies and local storage go along. Other data a site saved, such as IndexedDB, does not.
 - In a profile with a proxy there is no AirPlay, the right-click menu cannot search, look up, translate or share, and a link never opens another app, since each of those could connect outside the proxy.
+- Frames inside a page see the profile's own device look too, so a site cannot tell two profiles are one computer that way.
+- A site has to ask before it uses the camera or microphone. macOS gives this app neither yet, so for now they do not work.
+- If the connection drops while you open a share link, wisp can try again as long as it stays open.
+- Links and forms inside frames that ask for a new window open.
 - Pages with plain `http://` addresses load in the app.
 - Quitting from the Dock or with Cmd+Q keeps a fresh sign-in.
 

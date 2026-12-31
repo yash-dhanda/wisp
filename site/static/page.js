@@ -4,7 +4,7 @@ const tone = () => bar.classList.toggle("day", dawn.getBoundingClientRect().top 
 addEventListener("scroll", tone, { passive: true });
 tone();
 
-const mine = /Android/i.test(navigator.userAgent) ? "android" : /iPhone|iPad/.test(navigator.userAgent) ? "ios" : null;
+const mine = /Android/i.test(navigator.userAgent) ? "android" : /iPhone|iPad/.test(navigator.userAgent) ? "ios" : /Macintosh/.test(navigator.userAgent) && !navigator.maxTouchPoints ? "macos" : null; // an iPad says Macintosh too
 if (mine) for (const box of document.querySelectorAll("[data-first]")) {
   const a = box.querySelector(`[data-for="${mine}"]`);
   if (!a) continue;

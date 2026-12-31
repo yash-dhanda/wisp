@@ -73,8 +73,17 @@ def size_label(n):
 
 # The last Mac build. Kept here (site/mac) and served as it is.
 # "notes" is this version's entry under "What changed": change it with the version.
-MAC = {"file": "wisp-macos-arm64.zip", "version": "0.3.2", "date": "2026-12-31",
-       "notes": "<p>Two proxy leaks in 0.3.1 are closed. A profile with a proxy can no longer make WebRTC or WebTransport calls, which went around the proxy. After you add or change a proxy on a profile you have used, wisp asks you to quit and open it again.</p>"}
+MAC = {"file": "wisp-macos-arm64.zip", "version": "0.4.0", "date": "2026-12-31",
+       "notes": """<p>One account for your profiles, sharing, cookie import, userscripts, bookmarks and history. wisp now needs an account: a username and a password, no email. Your profiles go into the one you make.</p>
+<ul><li><strong>Save the recovery code</strong> that wisp shows when you make the account. Without your password or this code nobody can open it.</li>
+<li>An account is on one device at a time: logging in on another moves your profiles there, as of the last backup. Anyone who logs in to it gets all your profiles, signed in, so do not share it.</li>
+<li>Share a profile, or several, with its logins by a link that opens once. If the connection drops while you open one, wisp can try again as long as it stays open.</li>
+<li>Bookmarks for all profiles, and the last 200 pages of each. History stays on this computer.</li>
+<li>Userscripts, with installs from Greasy Fork, and cookies from a cookie extension or a cookies.txt file.</li>
+<li>A new or changed proxy works at once, without quitting wisp. The profile's cookies and local storage go along; other data a site saved, such as IndexedDB, does not.</li>
+<li>Frames inside a page now see the profile's own device look too, and links and forms in them that ask for a new window open.</li>
+<li>A site has to ask before it uses the camera or microphone. macOS gives this app neither yet, so for now they do not work.</li></ul>
+<p>One gap stays: a site can make macOS itself fetch a certificate's missing issuer outside the profile's proxy, and so learn your network address. Only a system-wide VPN covers that.</p>"""}
 
 
 # Written by ios/build-ipa.sh. Until it exists there is no iPhone entry, and the iPhone app says so.
@@ -97,6 +106,11 @@ def iphone(ipa, down):
 
 
 STEPS = {
+    "macos": """<ol>
+            <li>Open the zip and drag <code>wisp</code> into Applications.</li>
+            <li>Open it once. macOS stops it, because the app is not notarized by Apple. Close that message; do not move wisp to the Trash.</li>
+            <li>In System Settings, open Privacy &amp; Security, scroll down to the line about wisp and choose Open Anyway.</li>
+            <li>To update, quit wisp and replace the old app. Your profiles are kept elsewhere, in <code>~/Library/Application Support/wisp</code>.</li></ol>""",
     "windows": """<ol>
             <li>Extract the zip somewhere you will keep it, for example <code>C:\\Apps</code>.</li>
             <li>Run <code>wisp.exe</code> from the folder it made.</li>
@@ -117,6 +131,9 @@ STEPS = {
 IPHONE_LIMITS = """<p class="small">A proxy does not cover everything on the iPhone. A site can make iOS itself fetch a certificate's missing issuer outside the proxy, and so learn your network address; only a system-wide VPN covers that. "Open in" another app uses the normal connection. In a profile with a proxy, video calls do not work. The list of functions further down is for Windows and Android, and the iPhone app does not do all of it yet.</p>"""
 
 
+MAC_LIMITS = """<p class="req">Not for Intel Macs. This app does not look for updates, so come back here for them. The camera and microphone do not work in it yet. With a proxy, read the note above first.</p>"""
+
+
 def card(pid, title, req, entry, note=""):
     """HTML for one download. `entry` has file, version, size, sha256 and date."""
     return f"""        <article class="dl" data-for="{pid}" id="get-{pid}">
@@ -133,13 +150,13 @@ def about_iphone(entry):
     """The words that depend on whether there is an iPhone build to download."""
     if entry:
         return {
-            "DOWNLOAD_INTRO": "Three apps with the same idea of a profile. Each uses the web engine your system already has and keeps up to date, which is why they are so small.",
+            "DOWNLOAD_INTRO": "Four apps with the same idea of a profile. Each uses the web engine your system already has and keeps up to date, which is why they are so small.",
             "FUNCTIONS_INTRO": "The complete list for Windows and Android, and which of the two does it.",
-            "IPHONE_ANSWER": 'Yes, for iOS 17 or newer. It is not in the App Store, so you install it yourself with your own Apple ID; <a href="#get-ios">the download says how</a>. It does not yet do everything the Windows and Android apps do.',
+            "IPHONE_ANSWER": 'Yes, for iOS 17 or newer. It is not in the App Store, so you install it yourself with your own Apple ID; <a href="#get-ios">the download says how</a>. It does not yet do everything the other apps do.',
         }
     return {
-        "DOWNLOAD_INTRO": "Two apps with the same idea of a profile. Both use the web engine your system already has and keeps up to date, which is why they are so small.",
-        "FUNCTIONS_INTRO": "The complete list, and which app does it.",
+        "DOWNLOAD_INTRO": "Three apps with the same idea of a profile. Each uses the web engine your system already has and keeps up to date, which is why they are so small.",
+        "FUNCTIONS_INTRO": "The complete list for Windows and Android, and which of the two does it.",
         "IPHONE_ANSWER": "Not to download yet. An iPhone app is being made, and none is published.",
     }
 
@@ -318,15 +335,15 @@ def main():
         entry["sha256"] = digest(path)
 
     win, droid, mac = releases["windows"], releases["android"], releases["macos"]
-    cards = [card("windows", "Windows", "Windows 10 or 11, 64-bit", win), card("android", "Android", "Android 8 or newer", droid)]
+    cards = [card("windows", "Windows", "Windows 10 or 11, 64-bit", win), card("macos", "Mac", "macOS 14 or newer, Apple Silicon", mac, "\n          " + MAC_LIMITS), card("android", "Android", "Android 8 or newer", droid)]
     if "ios" in releases:
         cards.append(card("ios", "iPhone", "iOS 17 or newer, installed by hand", releases["ios"], "\n          " + IPHONE_LIMITS))
     accounts, account_words = about_accounts(releases)
     fill = about_iphone(releases.get("ios")) | account_words | {
         "CARDS": "\n".join(cards),
-        "OLDER": f'      <p class="older">Still on a Mac? <a href="/downloads/{mac["file"]}" download>Version {mac["version"]} for Apple Silicon</a> has the proxy fix above.</p>',
-        "SMALL": f"About {max(round(app['bytes'] / 1_000_000) for app in (win, droid))} MB on Windows and Android.",
+        "SMALL": f"About {max(round(app['bytes'] / 1_000_000) for app in (win, mac, droid))} MB on Windows, Mac and Android.",
         "WINDOWS_META": f'Version {win["version"]}, {win["size"]}',
+        "MAC_META": f'Version {mac["version"]}, {mac["size"]}',
         "ANDROID_META": f'Version {droid["version"]}, {droid["size"]}',
         "FUNCTIONS": windows_note(win["version"]) + functions(accounts),
         "CHANGELOG": changes.result(),

@@ -4,10 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>wisp: a small browser that keeps every login apart</title>
-<meta name="description" content="wisp is a small browser for Windows and Android. Every profile has its own cookies, its own proxy and its own device look, and sleeps when you are not using it.">
+<meta name="description" content="wisp is a small browser for Windows, Mac and Android. Every profile has its own cookies, its own proxy and its own device look, and sleeps when you are not using it.">
 <meta name="theme-color" content="#0a1c1e">
 <meta property="og:title" content="Hundreds of logins. None of them meet.">
-<meta property="og:description" content="A small browser for Windows and Android that keeps every login apart.">
+<meta property="og:description" content="A small browser for Windows, Mac and Android that keeps every login apart.">
 <meta property="og:image" content="https://browser.yashnas.xyz/film/wide-idle.webp">
 <meta property="og:url" content="https://browser.yashnas.xyz/">
 <link rel="icon" href="/static/flame.svg" type="image/svg+xml">
@@ -39,9 +39,10 @@
   <main class="shots" id="top">
     <section class="shot hero" id="scene-idle"><div class="hold"><div class="cap" data-at="0 .62">
       <h1>Hundreds of logins. None of them meet.</h1>
-      <p>wisp is a small browser for Windows and Android. Every profile has its own cookies, its own proxy and its own device look, and sleeps when you are not using it.</p>
+      <p>wisp is a small browser for Windows, Mac and Android. Every profile has its own cookies, its own proxy and its own device look, and sleeps when you are not using it.</p>
       <div class="cta" data-first>
         <a class="btn" data-for="windows" href="#download">Download for Windows<small>{{WINDOWS_META}}</small></a>
+        <a class="btn quiet" data-for="macos" href="#download">Download for Mac<small>{{MAC_META}}</small></a>
         <a class="btn quiet" data-for="android" href="#download">Download for Android<small>{{ANDROID_META}}</small></a>
       </div>
     </div></div></section>
@@ -54,7 +55,7 @@
 
     <section class="shot" id="scene-2"><div class="hold"><div class="cap" data-at=".08 .86">
       <h2>Each one looks like a different device</h2>
-      <p>A profile reports its own processor and memory, on Windows its own screen too, and draws pictures, 3D and sound in its own slightly different way. It is the same each time you open it, and unlike every other profile.</p>
+      <p>A profile reports its own processor and memory, on Windows and Mac its own screen too, and draws pictures, 3D and sound in its own slightly different way. It is the same each time you open it, and unlike every other profile.</p>
       <p class="small">It cannot hide your internet address. The proxy does that.</p>
     </div></div></section>
 
@@ -99,19 +100,12 @@
       <h2 id="h-dl">Download wisp</h2>
       <p>{{DOWNLOAD_INTRO}}</p>
       <div class="warn">
-        <p><b>Mac users with a proxy: update to 0.3.2.</b> In wisp 0.3.1 for Mac, a profile with a proxy could show sites your own network address:</p>
-        <ul>
-          <li>A web page could use WebRTC (the technology behind in-page video and voice calls) to send data that did not go through the proxy.</li>
-          <li>If you added or changed a proxy while wisp was running, on a profile you had already used, wisp could go on using a connection it already had open, without the new proxy.</li>
-        </ul>
-        <p>0.3.2 closes both. In it, profiles with a proxy cannot make WebRTC or WebTransport calls, and after you add or change a proxy on a used profile you are asked to quit wisp and open it again. Profiles and sign-ins stay.</p>
-        <p>One way around a proxy stays open on Mac, in 0.3.2 too: a site can make macOS itself fetch a certificate's missing issuer outside the proxy, and so learn your network address. wisp cannot stop it; a system-wide VPN covers it.</p>
-        <p>Until you update: quit wisp and open it again after adding or changing a proxy, and do not rely on a proxy profile to hide your address from a page that uses calls. Profiles without a proxy are not affected. <a href="/downloads/wisp-macos-arm64.zip" download>Download wisp {{MAC_VERSION}} for Apple Silicon</a>.</p>
+        <p><b>Mac users with a proxy: do not use 0.3.1.</b> In that version a profile with a proxy could show sites your own network address, through in-page video calls or a connection left open from before the proxy was set. Later versions close both. <a href="/downloads/wisp-macos-arm64.zip" download>Get {{MAC_VERSION}}</a>, quit wisp and replace the old app; your profiles and sign-ins stay.</p>
+        <p>One way around a proxy stays open on Mac, in {{MAC_VERSION}} too: a site can make macOS itself fetch a certificate's missing issuer outside the proxy, and so learn your network address. wisp cannot stop it; a system-wide VPN covers it.</p>
       </div>
       <div class="get" data-first>
 {{CARDS}}
       </div>
-{{OLDER}}
     </section>
 
     <section id="functions" aria-labelledby="h-fn">
@@ -135,7 +129,7 @@
       <h2 id="h-li">What it does not do</h2>
       <p>Better to know before you download.</p>
       <ul class="limits">
-        <li><b>It does not make you anonymous.</b> Without a proxy, sites see your internet address. The engine is still Chromium, and fonts are your system's own.</li>
+        <li><b>It does not make you anonymous.</b> Without a proxy, sites see your internet address. The engine is still your system's own (Chromium on Windows and Android, WebKit on Mac), and fonts are your system's own.</li>
         <li><b>A shared link cannot be taken back once opened.</b> To end it, sign out of all devices on the sites themselves.</li>
         <li><b>Some sites ask you to sign in again after sharing.</b> Those that tie a login to one device, or keep it in a kind of storage wisp does not copy (IndexedDB).</li>
         <li><b>On Android, a proxy ends video calls.</b> Once a profile with a proxy has been open, calls work in no profile until wisp starts again without opening one. Otherwise a page could go around the proxy.</li>
@@ -144,7 +138,7 @@
         <li><b>The DNS setting does not cover everything on Android.</b> Video calls and downloads there still use the phone's own DNS.</li>
         <li><b>One page per profile.</b> There are no tabs inside a profile: a link that wants a new window opens in the same one.</li>
         <li>{{LOSS}}</li>
-        <li><b>The apps are not signed by a store.</b> Windows and Android ask you to confirm the first time. Each download shows its checksum.</li>
+        <li><b>The apps are not signed by a store.</b> Windows, macOS and Android stop them or ask you the first time. Each download shows its checksum.</li>
       </ul>
     </section>
 
@@ -161,11 +155,11 @@
         <details><summary>How many can I have?</summary><p>As many as you like. What counts is how many are awake at once, and wisp keeps that within the memory you have.</p></details>
         <details><summary>Can the server read a profile I share?</summary><p>No. It is encrypted on your device, and the key is the part of the link after the #, which browsers never send to a server. Anyone who has the whole link can open it, so treat it like a password.</p></details>
         <details><summary>My proxy says it is down, but it works elsewhere. Why?</summary><p>Open the profile's proxy settings and press Test: the answer says what went wrong. The usual reasons are the wrong type (HTTP instead of SOCKS5), an expired login, or a proxy that only accepts addresses you have registered with its seller.</p></details>
-        <details><summary>Why does Windows or Android warn me?</summary><p>The apps come from this page and not from a store, and the Windows file has no paid signature. The install steps under each download say what to click.</p></details>
-        <details><summary>Does an update keep my profiles?</summary><p>Yes. On Windows, replace the old folder. On Android, install over the old app; do not uninstall first, since that deletes the profiles.{{UPDATE_ACCOUNT}}</p></details>
+        <details><summary>Why does my computer or phone warn me?</summary><p>The apps come from this page and not from a store. The Windows file has no paid signature, and the Mac app is not notarized by Apple. The install steps under each download say what to click.</p></details>
+        <details><summary>Does an update keep my profiles?</summary><p>Yes. On Windows, replace the old folder. On a Mac, quit wisp and replace the old app. On Android, install over the old app; do not uninstall first, since that deletes the profiles.{{UPDATE_ACCOUNT}}</p></details>
         <details><summary>The Update button on Android does nothing. Why?</summary><p>In version 0.2.0 and older it downloads the update but does not open the installer. Download the file from this page once and open it: your profiles stay. After that the button works.</p></details>
         <details><summary>Is there an iPhone app?</summary><p>{{IPHONE_ANSWER}}</p></details>
-        <details><summary>What about Mac?</summary><p>Version {{MAC_VERSION}} for Apple Silicon is <a href="#download">here to download</a>.{{MAC_ACCOUNT}} With a proxy, read the note above the downloads first.</p></details>
+        <details><summary>What about Mac?</summary><p>Version {{MAC_VERSION}} for Apple Silicon is <a href="#download">here to download</a>.{{MAC_ACCOUNT}} With a proxy, read the note above the downloads first. The Mac app does not look for updates by itself.</p></details>
       </div>
     </section>
   </div>
