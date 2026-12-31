@@ -1577,6 +1577,7 @@ impl App {
             relay.dismiss(old);
         }
         fs::rename(self.root.join(old), self.root.join(new))?;
+        self.ghosts.retain(|(ghost, _)| ghost != new);
         self.watch_ghost(old);
         if let Some(list) = self.sharing.session.remove(old) {
             self.sharing.session.insert(new.to_string(), list);

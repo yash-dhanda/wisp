@@ -254,6 +254,25 @@ impl Lab {
         self.app.floor_mb = 0; // whatever RAM this PC has free, nothing goes to sleep here
         self.shows("typeof shareOpen", "function")?;
 
+        // A name just deleted or renamed away is watched, and what turns up under it is removed. A
+        // profile the user then puts under that name is not that. None of these is ever on screen.
+        self.check("a profile renamed to a name just freed stays", |lab| {
+            let root = lab.app.root.clone();
+            for (profile, holds) in [("work", "old"), ("tmp", "first"), ("tmp2", "second")] {
+                fs::create_dir_all(root.join(profile)).and_then(|()| fs::write(root.join(profile).join("kept"), holds)).map_err(|e| e.to_string())?;
+            }
+            let kept = |n: &str| fs::read_to_string(root.join(n).join("kept")).unwrap_or_default();
+            lab.say("del:work")?;
+            lab.say("ren:tmp:work")?;
+            ensure(lab.app.names() == ["tmp2", "work"] && kept("work") == "first", "after a delete, the renamed profile is gone")?;
+            lab.say("ren:work:away")?;
+            lab.say("ren:tmp2:work")?;
+            ensure(lab.app.names() == ["away", "work"] && kept("work") == "second", "after a rename, the renamed profile is gone")?;
+            lab.say("del:work")?;
+            lab.say("del:away")?;
+            ensure(lab.app.names().is_empty(), "the deleted profiles are back")
+        })?;
+
         self.check("a page signs a profile in", |lab| {
             lab.act(|app| app.open("giver", Some(&page)).map(drop).map_err(|e| e.to_string()))??;
             lab.asked("/saw?store=none", &["sid=secret1", "seen=1"], 0)
