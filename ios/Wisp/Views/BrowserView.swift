@@ -115,6 +115,7 @@ struct BrowserView: View {
                         Button { openData(active) } label: {
                             Label(s.counting ? "Data Used: \(formatBytes(s.dataSession[active] ?? 0))…" : "Data Used…", systemImage: "chart.bar")
                         }
+                        TextSizeMenu(profile: active)
                         Button(action: openSettings) { Label("Settings…", systemImage: "gearshape") }
                         Button(role: .destructive) { hub.sleep(active) } label: { Label("Put to sleep", systemImage: "moon") }
                     }

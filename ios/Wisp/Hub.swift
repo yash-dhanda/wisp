@@ -224,6 +224,7 @@ final class Hub: NSObject, ObservableObject {
         view.allowsBackForwardNavigationGestures = true
         view.allowsLinkPreview = proxy.kind == .none // a preview is a page load of its own
         view.isFindInteractionEnabled = true
+        view.pageZoom = Double(profiles.textSize(name)) / 100
         let l = Live(view: view, used: 0)
         l.history = profiles.history(name)
         l.watch = [

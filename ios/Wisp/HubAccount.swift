@@ -132,6 +132,8 @@ extension Hub {
             } else { name = free }
         }
         let (awake, shown) = (mine.map { live[$0] != nil } ?? false, mine != nil && state.active == mine)
+        // The text size is this phone's: the record is not written with it, so it must not undo it.
+        try made.setTextSize(p.name, mine.map(profiles.textSize) ?? got.textSize)
         if let mine {
             made.setDataTotal(p.name, dataTotal(mine))
             remove(mine)
