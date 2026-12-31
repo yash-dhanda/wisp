@@ -135,3 +135,9 @@ Fix: write a fresh id there, as `AccountKeeper.exchange` does.
 
 **H3: a lost answer to Change password.** The retry sends the old password (`Account.kt` about 158-165) and is told it is
 wrong. A server change is being made for this; the phone should also try the new password when the old one fails.
+
+## Account and share checks from the Mac handoff
+
+- **Bookmark deletion after takeover.** Back up A and B, remove A offline, and on the second device add C and back up before the first device signs in again. Expect B and C. `Account.pullShared` skips the three-way merge when joining and calls `applyShared(..., merge = true)`. The first phone can pick A up again from the newer server copy. Repeat with A as the only original bookmark.
+- **Share preview and failed imports.** The Worker supports `reserve`, `finish` and `release` for desktop and iPhone. Android still uses `take`. When porting, keep a link usable if the receiver dismisses the preview or adding the profile fails. Verify an older client waits during a reservation and that retrying a lost finish response leaves one local profile.
+- **Malformed records.** Validate the types of cookie, storage, history and bookmark rows before applying a newer account record. Check that a malformed record leaves the current profile and any proxy lock intact.

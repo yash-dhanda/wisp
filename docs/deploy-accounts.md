@@ -1,8 +1,7 @@
 # Putting accounts online
 
-The same Worker (`wisp-site`) at the same address gets one new Durable Object (`Account`, migration `v2`), two rate limits
-and `/api/account`. Share links keep their storage (`Share`, migration `v1`) and their limits; the one change is that those limits now count
-an IPv6 network (/64) as one sender.
+The same Worker (`wisp-site`) at the same address gets one new Durable Object (`Account`, migration `v2`), three account rate limits
+and `/api/account`. Share links keep their storage (`Share`, migration `v1`) and their limits. The newer desktop and iPhone clients reserve a link for up to five minutes and confirm it after adding the profile. Older clients use the original take endpoint. Rate limits count an IPv6 network (/64) as one sender.
 **A deploy also replaces the whole website** with what is in `site/public`.
 
 Nothing here has been run against Cloudflare. It was tried with `wrangler` 4.177.0 on this computer only.
@@ -99,7 +98,7 @@ Deleting the account frees everything.
 | 10 ordinary | 1.4 MB | about 3,400 | rows written, at about 1,300 |
 | 20 ordinary | 2.8 MB | about 1,750 | rows written, at about 1,300 |
 | 8 ordinary and 2 heavy | 3.9 MB | about 1,250 | **storage**, just |
-| one account that keeps adding | up to Cloudflare's cap for one account, below | 5, if that cap is 1 GB | **storage** |
+| one account that keeps adding | up to 1 GB on Workers Free | 5 | **storage** |
 
 So **800 accounts fit while the average account stays under about 6 MB** (about 44 ordinary profiles), less what share links
 hold at the moment (up to 6 MB each, for up to 7 days). The rows figure is for the daily use assumed above; people who use
@@ -114,8 +113,7 @@ wisp less make it higher. Watch "stored data" in the dashboard.
 
 The owner accepted: one account, or a few, can fill the free 5 GB and stop everyone's backups and share links.
 
-Cloudflare has a cap of its own on one account's storage object. Its limits page says both 10 GB (the table) and 1 GB on
-Free (the FAQ), read 2026-12-31; not tried. If it is 1 GB, five full accounts fill the 5 GB.
+Cloudflare documents a 1 GB cap per SQLite-backed Durable Object on Free and 10 GB on Paid. The account-wide Free storage limit is 5 GB across all Durable Objects. [Durable Objects limits](https://developers.cloudflare.com/durable-objects/platform/limits/)
 
 **When it is full,** writes fail with `SQLITE_FULL`; reads and deletes still work. The Worker answers 507 "wisp's server is
 full, so it cannot save anything new. Nothing on this device is lost. Try again later." (503 with a like sentence for any
@@ -130,13 +128,13 @@ there is room. Make room by deleting accounts or their profiles, or wait for sha
 | Login | `wrangler login` with the account that owns `yashnas.xyz` |
 | Address `browser.yashnas.xyz` | Nothing. It is a custom domain already in the config, unchanged |
 | Durable Objects `SHARES`, `ACCOUNTS` | Nothing to click. The deploy makes `Account` |
-| Rate limits 4201 to 4204 | Nothing to click. Check that no other Worker of yours uses `namespace_id` 4203 or 4204: they would share the count |
+| Rate limits 4201 to 4205 | Nothing to click. Check that no other Worker of yours uses `namespace_id` 4203, 4204 or 4205: they would share the count |
 | Secrets, variables, KV, D1, R2 | None |
 | Firewall or bot rules on the zone | They must not challenge `/api/*`: the apps are not browsers |
 
 Rate limits count roughly, and separately in each Cloudflare location
 ([docs](https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/)). The lock after ten wrong passwords is
-kept by the account itself and is exact.
+kept by the account itself and is exact. Requests carrying a session are limited to 3,000 per address per minute before they reach the account object.
 
 ## Deploy
 
@@ -152,7 +150,7 @@ curl -s https://browser.yashnas.xyz/releases.json; cat site/public/releases.json
 npx --yes wrangler@4.177.0 deploy --dry-run
 ```
 
-The dry run should list `SHARES`, `ACCOUNTS`, four rate limits and `ASSETS`, with about `21 KiB / gzip: 6 KiB` to upload.
+The dry run on 2026-12-31 listed `SHARES`, `ACCOUNTS`, five rate limits and `ASSETS` at 26.09 KiB (7.49 KiB gzip). It compiled locally and exited before upload.
 
 Then make a share link to test with, and note its `id`:
 
@@ -230,7 +228,7 @@ Object migration ([rollbacks](https://developers.cloudflare.com/workers/configur
 To switch accounts off, deploy forward. In `site/worker/index.js` replace
 
 ```js
-return account(request, env);
+return account(request, env).catch(failed);
 ```
 
 with
@@ -256,6 +254,6 @@ After a second accounts deploy, `npx --yes wrangler@4.177.0 rollback <version-id
 
 ## Not checked (needs your Cloudflare account)
 
-What is live now, your plan and its use, zone firewall rules, whether rate limit ids 4203 and 4204 are free, the migration
+What is live now, your plan and its use, zone firewall rules, whether rate limit IDs 4203 through 4205 are free, the migration
 on real Cloudflare (local `wrangler` does not enforce migration tags), CPU time on Cloudflare's machines, and that the rate limit
 bindings work on Free (their page does not say).

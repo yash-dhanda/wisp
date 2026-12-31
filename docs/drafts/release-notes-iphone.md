@@ -1,6 +1,6 @@
 # Release notes: iPhone, first release
 
-Draft, not published. Publish only after the account server is deployed. No version number chosen yet. Before publishing: the accounts build has not been run on a real iPhone, and the website needs its iPhone card and answer. `dist/wisp-ios.ipa` from `ios/build-ipa.sh` is unsigned, for sideloading. Add here whatever else is merged for the iPhone before the release.
+Draft for the first iPhone release. It requires the accounts Worker. The accounts build still needs a run on a real iPhone. The website adds the download when the IPA is present. `ios/build-ipa.sh` builds the unsigned IPA for sideloading.
 
 ---
 
@@ -23,9 +23,13 @@ Draft, not published. Publish only after the account server is deployed. No vers
 - **Share a profile**, or several at once, by links that open once. Whoever opens one is signed in to the same accounts as you, so wisp warns you first.
 - **Import cookies**, bookmarks and history, a data counter per profile, and a notice when there is a newer version.
 
+- **Page settings:** Text Size, browser Identity and userscripts. Proxy settings show the exit address, and the card shows when an awake profile’s proxy is down.
+- **Profile files:** Export settings and history as a ZIP. Include Logins also copies cookies and site storage. Keep any ZIP with logins private.
+- **One-use links:** Review a profile before adding it. A preview leaves the link available when you back out.
+
 **In a profile with a proxy**
 - Video calls do not work, and link previews and Safe Browsing warnings are off.
-- Sites still see your iPhone's time zone and language. They do not follow the proxy.
+- Enable Follow proxy under Identity to use the exit time zone, language and approximate location in pages. WebKit can still use device settings for system features and HTTP headers.
 - The long-press menu can still offer "Open in" an app, which then uses your normal connection.
 
 **Proxy: one gap wisp cannot close.** A site can make iOS itself fetch a certificate's missing issuer from an address the site names, and iOS does that over your own connection, not the profile's proxy. A site set up to do this learns your network address. Only a system-wide VPN covers it. 

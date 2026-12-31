@@ -2,30 +2,22 @@
 
 Nothing is deployed or published without your yes. Each numbered step below is a separate yes.
 
-## Not ready yet
+## Before the release builds
 
-- **Android** on this branch still speaks the old account protocol and does not work with this server. It also has two ways to
-  lose sign-ins (`docs/android-accounts-findings.md`). Do not release it with accounts until both are fixed.
-- **iPhone:** the website has no iPhone download card and says there is no iPhone app. Both must be written before an iPhone
-  release.
-- **Mac:** the website serves a fixed old file (0.3.2, no accounts) from `site/mac`. A new Mac release means replacing that file
-  and `MAC` in `site/build.py`. The app is signed for your own Mac only and is not notarized, so other Macs will block it.
-- **Versions** must go up: Windows is 0.4.0 (`Cargo.toml`, also used by the Mac), Android 0.3.1 (code 17), iPhone 0.1.0.
+- Android speaks the current account protocol. Run the Windows PC device checks in [android-to-check.md](android-to-check.md).
+- The website shows the iPhone download instructions when the IPA is present, and shows its status when the file is absent.
+- The Mac download currently serves 0.3.2 from `site/mac`. Replace that artifact and update `MAC` in `site/build.py` when the Mac release is approved. Check signing and distribution on a second Mac.
+- Increment each platform’s version at release. Draft notes are in [drafts](drafts).
+- Run the desktop tests, including the Windows WebView2 checks. On macOS, run `--selftest` from the built app bundle. Run the full iPhone unit and five-device screen suites.
 
 ## What you approve, in order
 
-1. **Answer the questions** in `docs/deploy-accounts.md` (who may sign up, how big an account may be). Compression, if you want
-   it, is best done before step 4.
-2. **Deploy the server and website.** Follow `docs/deploy-accounts.md`, "Deploy" and "Check it is up". It replaces the whole
-   website. If `dist/wisp-ios.ipa` exists, it is put on the public website too, so delete it first if you do not want that. A
-   deploy that adds accounts cannot be rolled back, only switched off.
-3. **Hand test** on your iPhone and Mac (below). The apps talk to the real server, so this comes after step 2. Release nothing
-   until it passes.
-4. **Release the apps**, one yes each: Windows, Mac, iPhone, Android. For each: raise the version, build, write the release
-   notes (`docs/releases/`), publish on GitHub.
-5. **Deploy the website again** so it offers the new files (`python3 site/build.py`, then deploy). Another yes each time.
+1. **Deploy the server and website.** Follow [deploy-accounts.md](deploy-accounts.md) and check the asset list in the dry run first. The owner’s Free plan and sign-up decisions are recorded there. The deploy replaces the website. Run the build from a checkout with the intended download files.
+2. **Hand test** on a real iPhone and Mac, using a separate account after the deployment is approved. Follow the steps below and verify the Windows and Android builds too.
+3. **Release the apps**, one approval each for Windows, Mac, iPhone and Android. Set the version, build and sign the artifact, and publish the release notes with it.
+4. **Deploy the website again** after approval so it offers the new files.
 
-Never before step 2: any app that needs an account.
+Apps that require an account depend on the Worker from step 1.
 
 ## Hand test: a real iPhone and a real Mac
 
@@ -55,7 +47,7 @@ About 20 minutes. Make a new test account; use only sites and logins you do not 
 **Sharing**
 
 10. Mac (log in again): the share button on "one". Read the warning, tick trust, Make link, Copy link.
-11. iPhone: paste the link in the address bar. It shows what is inside before adding. Add it: you are signed in.
+11. iPhone: paste the link in the address bar and open the preview. Dismiss it, then reopen it and add the profile. Check that the site is signed in.
 12. Open the same link again: it should say it was already used.
 
 **A proxied profile** (needs a proxy of your own)
@@ -69,7 +61,7 @@ About 20 minutes. Make a new test account; use only sites and logins you do not 
 
 16. On the device that is logged in, delete the account (iPhone: Settings; Mac: Account…). Logging in with that name should now fail.
 
-Note the macOS and iOS versions, and anything odd, before saying yes to a release.
+Note the macOS and iOS versions and any discrepancies. Apple can fetch a missing certificate issuer outside the profile proxy. Carry the same limitation into release notes and website copy.
 
 ## Mac 0.3.2 (proxy leaks in 0.3.1): published 2026-12-31
 

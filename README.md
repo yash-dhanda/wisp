@@ -52,8 +52,8 @@ keeps its login there asks again. wisp says all this first and makes no link unt
 trust the person.
 
 The copy is encrypted on your PC (AES-256-GCM). `browser.yashnas.xyz` holds the sealed bytes; the key is
-in the part of the link after `#`, which browsers never send to a server. A link opens once, runs out
-after 1 hour, 1 day or 7 days, and can be cancelled until then. It cannot be taken back after it was
+in the part of the link after `#`, which browsers never send to a server. A link works once, expires after 1 hour, 1 day or 7 days, and can be cancelled until then.
+The desktop and iPhone apps use it up when they finish adding the profile. It cannot be taken back after it was
 opened: sign out of all devices on the sites themselves. To open one, paste it in the address box or in
 "Add a shared profile...". wisp shows what is inside before it adds anything. If the owner's proxy was
 left out, the copy opens nothing until it has a proxy of its own or is told to go without.
@@ -218,7 +218,15 @@ encrypted, as a proxy bills them; video calls and pages on the phone itself are 
 is counted while it is off, for proxied profiles too.
 
 For DNS and data, pages and downloads pass through a small helper inside wisp on the phone, which only wisp can
-use. A proxied profile still reaches nothing but its proxy. Such pages do not use HTTP/3.
+use. A proxied profile still reaches nothing but its proxy, except for the certificate-issuer fetch described under
+**Proxy per profile** below. Such pages do not use HTTP/3.
+
+**Page settings.** Text size scales the whole page in five steps. Identity selects the browser appearance and can turn off
+WebRTC. Settings > Userscripts installs and manages scripts with per-profile switches. These settings stay on the phone.
+
+**Profile files.** Export from a profile card as a ZIP, then choose the file from Add a Shared Profile on the other device.
+Settings Only is compatible with Android. Include Logins also stores cookies and site storage in the ZIP in readable form,
+so keep that file private.
 
 **Updates.** wisp looks at browser.yashnas.xyz for a newer version shortly after it starts and every 12 hours,
 and shows a small notice when there is one. iOS does not let an app update itself, so "Get It" opens the
@@ -250,12 +258,15 @@ not at all. Only choosing None lets it go direct again. In a proxied profile:
   and so learn your network address. wisp cannot stop this; a system-wide VPN covers it.
 - A link that only another app can open asks first. A tapped link to another site never opens that site's
   app. The long-press menu can still offer "Open in" an app, which then uses the normal connection.
-- Sites still see the iPhone's time zone and language. They do not follow the proxy, unlike Android.
+- Identity > Follow proxy uses an address lookup through the proxy for the time zone, language and approximate
+  location exposed to page JavaScript. Some WebKit and system settings, including the HTTP language header, can still reflect the device.
+- A profile card and the browser show when an awake profile's proxy stops answering. Proxy settings show its exit address when the lookup succeeds.
 
 Leak tests: `ios/leaktest/run.sh` (local HTTP and SOCKS5 proxies, a STUN listener, a name-lookup listener
 and a page that tries to get around them) and `ios/leaktest/http3.sh` (HTTP/3, in a throwaway Simulator).
 `run.sh` runs everything twice, with "Count data" off and on. Passed on 2026-12-30 on the iOS 27.3 Simulator:
 nothing reached the test site except through the proxy.
+These tests do not cover the certificate-issuer fetch above, and it does get out past the proxy.
 Not covered: a real iPhone, older iOS versions, and ordinary DNS (only `.local` lookups were watched).
 Requests to the phone's own addresses stay on the phone and are not sent to the proxy.
 
@@ -269,8 +280,8 @@ sideload IPA instead (iloader / SideStore), run `ios/build-ipa.sh`; it writes `d
 If Xcode says the bundle id `xyz.yashnas.wisp` is taken, change `PRODUCT_BUNDLE_IDENTIFIER` in
 `ios/project.yml` too. A team picked in Xcode is lost at the next `xcodegen generate`.
 
-Last built and tested on 2026-12-30 with Xcode 27.3 for the iOS 27.3 Simulator. It has not been run on a
-real iPhone yet.
+Simulator tests use Xcode 27.3 and iOS 27.3. The first app without accounts started on a real iPhone 17 Pro Max. The
+accounts build has been tested in the Simulator.
 
 The screens are checked on the iPhone 15, 16, 17, 17 Pro and 17 Pro Max: `ios/screens.sh` walks through
 them on all five at once, fails if a control is off screen, covered or under the keyboard, and leaves
@@ -328,7 +339,8 @@ wisp also runs on Android (8.0 or newer) as a native app with its own multi-prof
 Download `wisp-android.apk` from the newest release tagged `android-*` on GitHub and open it; Android asks
 once to allow installs from this source. Each profile has its own cookies, logins and storage, and
 profiles stay on the phone. Profiles and logins are not backed up anywhere (no Android
-backup, no cloud); uninstalling wisp or wiping the phone loses them.
+backup, no cloud); uninstalling wisp or wiping the phone loses them. This is true of the released version only:
+the next one needs a wisp account and backs profiles up to it (see the account section above).
 
 What keeps running: the profiles you open stay awake in the background (a small notification keeps
 the app alive). While any profile is awake the keeper holds a wake lock, which costs battery;

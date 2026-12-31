@@ -20,6 +20,8 @@ Draft, not published. Publish only after the account server is deployed. No vers
 - **Share several profiles at once:** one link each, after one warning that names them. Links are made one after another, and "Stop" keeps the ones already made. Paste several links together and wisp offers them one at a time.
 
 **Fixed**
+- Adding a shared profile uses up its link after the local import. Closing the preview leaves the link available.
+- Proxied pages cannot open external apps through WebView2. The Windows runtime still needs a test with a registered mail app.
 - In a profile with a proxy, closing the share window while a link was uploading cancelled the link over your own connection. It now goes through the profile's proxy.
 
 **Good to know**

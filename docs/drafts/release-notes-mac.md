@@ -23,6 +23,7 @@ Draft, not published. Publish only after the account server is deployed. No vers
 - **Userscripts**, with installs from Greasy Fork. wisp shows what a script can use before you agree.
 
 **Better**
+- Adding a shared profile uses up its link after the local import. Closing the preview leaves the link available.
 - Adding or changing a proxy takes effect at once; you no longer have to quit wisp. The profile's cookies and local storage go along. Other data a site saved, such as IndexedDB, does not.
 - In a profile with a proxy there is no AirPlay, the right-click menu cannot search, look up, translate or share, and a link never opens another app, since each of those could connect outside the proxy.
 - Pages with plain `http://` addresses load in the app.
