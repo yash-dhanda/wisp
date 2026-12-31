@@ -1769,7 +1769,9 @@ impl App {
                 if !valid_name(old) || !valid_name(new) {
                     return Err("Names use letters, digits, - and _ only.".into());
                 }
-                if self.root.join(new).exists() {
+                // On a disk that takes "Work" for "work", that is this profile's own folder.
+                let own = new != old && new.eq_ignore_ascii_case(old) && !self.names().iter().any(|n| n == new);
+                if !own && self.root.join(new).exists() {
                     return Err(format!("A profile named {new} already exists. Pick another name.").into());
                 }
                 if self.sharing.moving(old) {

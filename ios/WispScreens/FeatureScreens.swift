@@ -56,7 +56,15 @@ final class FeatureScreens: XCTestCase {
         if let old = field.value as? String, old.hasPrefix("http") {
             field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: old.count))
         }
+        let start = Date()
         field.typeText(url + "\n")
+        // See `ScreensTests.go`: XCUITest lost track of the keyboard, and each later step would wait a minute, twice.
+        // wisp opens on the profile and page it was on.
+        if Date().timeIntervalSince(start) > 45 {
+            app.terminate()
+            app.launch()
+            XCTAssertTrue(app.buttons["address"].waitForExistence(timeout: 10))
+        }
     }
 
     private func settings() {

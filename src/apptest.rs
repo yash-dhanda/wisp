@@ -342,6 +342,11 @@ impl Lab {
             lab.say("ren:work:away")?;
             lab.say("ren:tmp2:work")?;
             ensure(lab.app.names() == ["away", "work"] && kept("work") == "second", "after a rename, the renamed profile is gone")?;
+            // Only its letters' case: on this disk the new name is "there" already, and is the same folder.
+            lab.say("ren:work:Work")?;
+            ensure(lab.app.names() == ["Work", "away"] && kept("Work") == "second", &format!("another case gave {:?}", lab.app.names()))?;
+            ensure(lab.say("ren:Work:AWAY").is_err() && lab.app.names() == ["Work", "away"], "a name another profile has in other letters was taken")?;
+            lab.say("ren:Work:work")?;
             lab.say("del:work")?;
             lab.say("del:away")?;
             ensure(lab.app.names().is_empty(), "the deleted profiles are back")
