@@ -426,7 +426,7 @@ impl Lab {
             lab.until("the store to be let go", |_, _| store.load().is_none().then_some(()))?;
             lab.say("open:giver-2")?;
             lab.settled("giver-2")
-        })?;
+        })
     }
 
     fn heard(&mut self, ear: &Ear) -> Check {
