@@ -899,6 +899,13 @@ impl<D: Desk> Sync<'_, D> {
         let Some(text) = account::open_record(&self.data, &r.id, r.version, &sealed) else { return Ok(Some("The server's copy could not be opened, so nothing was taken from it.")) };
         let Some(mark) = record::mark(&text) else { return Ok(Some("The server's copy could not be read, so nothing was taken from it.")) };
         let id = r.id.clone();
+        // As it is now, not as the list was before the download: the user may have signed in meanwhile.
+        let there = id.clone();
+        let now = match mine {
+            Some(_) => self.desk.files(move |f| Ok(f.find(&there).map(|name| f.item(Some(name)))))?,
+            None => None,
+        };
+        let mine = now.as_ref().or(mine);
         let held = Held { version: r.version, mark, waits: mine.is_some_and(|i| i.waits), used: mine.is_some_and(|i| i.used), sealed };
         if id == COMMON {
             self.desk.files(move |f| f.took(&id, &held))?;
@@ -2241,6 +2248,38 @@ mod tests {
         a.meanwhile = Some(("aaa".into(), Box::new(|a: &Device| a.files.discard(Some("zzz")).unwrap())));
         let Ok(End::Replaced(_, left)) = a.sync(&wire, Goal::Look) else { panic!() };
         assert_eq!(names(&left), ["aaa"]);
+    }
+
+    #[test]
+    fn a_sign_in_made_while_the_newer_copy_is_on_its_way_down_is_not_written_over() {
+        /// The user signs in while the profile is being fetched.
+        struct SignsIn<'a> {
+            wire: &'a Fake,
+            files: Files,
+            touched: Arc<Mutex<std::collections::BTreeSet<String>>>,
+        }
+        impl Wire for SignsIn<'_> {
+            fn send(&self, method: &str, path: &str, headers: &[(&str, &str)], body: &[u8], most: usize) -> Say {
+                if method == "GET" && path.starts_with("/records/") {
+                    fs::write(self.files.root.join("work").join(WEB), "mine").unwrap();
+                    self.files.note(Some("work"), "l").unwrap();
+                    self.touched.lock().unwrap().insert("work".to_string());
+                }
+                self.wire.send(method, path, headers, body, most)
+            }
+        }
+        let (wire, data) = (Fake::default(), account::random());
+        let mut a = Device::new("a", data).with(&wire, "active");
+        a.sign_in("work", "1");
+        synced(a.sync(&wire, Goal::Full));
+        let mut b = Device::new("b", data).with(&wire, "active");
+        synced(b.sync(&wire, Goal::Full));
+        b.sign_in("work", "theirs");
+        synced(b.sync(&wire, Goal::Full));
+        wire.set(&a.token, "active");
+        let during = SignsIn { wire: &wire, files: a.files.clone(), touched: a.touched.clone() };
+        synced(a.sync(&during, Goal::Full));
+        assert_eq!(a.all(), pairs(&[("work", "theirs"), ("work-2", "mine")]));
     }
 
     #[test]
