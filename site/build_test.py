@@ -135,9 +135,9 @@ for name, mine in (("no-accounts", ""), ("all-accounts", "wam"), ("all-accounts-
         check(f"{name}: '{row}' is Windows' and Mac's only once their release has it", chips.get(row) == ("w" if windows else "") + ("m" if mac else "") + "a")
     check(f"{name}: Windows and Mac have the per-profile script switch too", chips.get("Off for some profiles") == "wma")
     # What the published Mac app lacks, from its code. A line leaves this list with the release that has it.
-    for row in ("Downloads take the proxy too", "Counts the data", "Choose who looks up names", "Tried before it is saved", "Switch it off for one site", "Tells you about updates"):
+    for row in ("Counts the data", "Choose who looks up names", "Tried before it is saved", "Switch it off for one site", "Tells you about updates"):
         check(f"{name}: '{row}' is not said of the Mac app", row in chips and "m" not in chips[row])
-    for row in ("A proxy for each profile", "Never falls back to your connection", "Share a whole profile by link", "A limit on awake profiles", "Userscripts"):
+    for row in ("Downloads take the proxy too", "A proxy for each profile", "Never falls back to your connection", "Share a whole profile by link", "A limit on awake profiles", "Userscripts"):
         check(f"{name}: '{row}' is said of the Mac app", "m" in chips.get(row, ""))
     check(f"{name}: the function list can be narrowed to each app", re.findall(r'name="on" value="(\w*)"', page) == ["", "w", "m", "a"])
     check(f"{name}: the long blocklist is not said to be the Mac's", "Mac has a shorter list" in text)

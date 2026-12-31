@@ -28,7 +28,7 @@ Import cookies | wma | Paste what a cookie extension exports as JSON, a cookies.
 # Proxy
 A proxy for each profile | wma | HTTP or SOCKS5, with a user name and password if it needs them. Set it when you create the profile or later.
 Never falls back to your connection | wma | If the proxy fails, pages stop loading and wisp says why. Only turning the proxy off in the profile's settings lets it connect directly.
-Downloads take the proxy too | wa | A file comes through the profile's proxy, or not at all.
+Downloads take the proxy too | wma | A file comes through the profile's proxy, or not at all.
 Test it first | wma | One button makes a single request through the proxy and tells you if it works, and what is wrong if it does not.
 Paste the whole proxy | a | Any common form, such as user:pass@host:port, fills in the fields.
 Finds the proxy's type | a | Leave it on Auto and wisp asks the proxy whether it is HTTP or SOCKS5.

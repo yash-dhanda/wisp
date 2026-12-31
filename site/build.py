@@ -75,7 +75,7 @@ def size_label(n):
 # "notes" is this version's entry under "What changed": change it with the version.
 MAC = {"file": "wisp-macos-arm64.zip", "version": "0.4.1", "date": "2027-01-01",
        "notes": """<p><strong>If you use a proxy, please update.</strong> In 0.4.0 and older, a click on an ad link made for Apple's click measurement made macOS ask that site for a key outside the proxy, which showed it your network address. That measurement is now off in a profile with a proxy, and pages there cannot open the share sheet.</p>
-<ul><li>Files a site offers can be saved. They go to your Downloads folder, through the profile's proxy if it has one, and a box shows how far they are.</li>
+<ul><li>Files a site offers can be saved. They go to your Downloads folder, through the profile's proxy if it has one, and the sidebar says when they are saved.</li>
 <li>Userscripts keep the values they save, can use files that come with them (@resource) and have their menu. One broken script no longer stops the others, and scripts install from GitHub too.</li>
 <li>A page's questions and messages now show in the sidebar. Before, nothing showed and every question was answered no.</li>
 <li>The sidebar loads no page but its own, such as one from a link dropped on it.</li>
