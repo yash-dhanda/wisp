@@ -91,7 +91,7 @@ struct IncomingView: View {
             } else {
                 Label("You will be signed in as the person who sent this. They can see what you do in these accounts, so do not enter your own passwords or cards there.", systemImage: "exclamationmark.triangle.fill")
                     .foregroundStyle(.red)
-                Text("\(got.cookies.count) \(got.cookies.count == 1 ? "cookie" : "cookies") for \(sites.count) \(sites.count == 1 ? "site" : "sites"): "
+                Text("\(got.cookies.count) \(got.cookies.count == 1 ? "cookie" : "cookies"), \(sites.count) \(sites.count == 1 ? "site" : "sites"): "
                     + sites.prefix(8).joined(separator: ", ") + (sites.count > 8 ? " and \(sites.count - 8) more" : ""))
             }
             if !got.history.isEmpty { Text("\(got.history.count) \(got.history.count == 1 ? "page" : "pages") of history") }
