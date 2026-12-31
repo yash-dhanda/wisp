@@ -515,9 +515,18 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
         val at = site.trim().let { if ("://" in it) it else "https://$it" }.takeIf { '.' in hostOf(it).orEmpty() }
         val list = parseCookieText(text, at, System.currentTimeMillis() / 1000)
         if (list.isEmpty()) return "wisp found no cookies in that. It reads the JSON a cookie extension exports, a cookies.txt file, or name=value pairs with the site filled in."
+        // A backup reads logins that are still waiting from their record, so they go in first and the new cookies join them there.
+        if (account.pending(name)) {
+            account.place(name) {
+                if (account.pending(name)) say("Could not put $name's logins in place, so no cookies were added.")
+                else if (profiles.exists(name)) importCookies(name, text, site)?.let(::say)
+            }
+            return null
+        }
         val cm = try { ProfileStore.getInstance().getOrCreateProfile(profiles.engineId(name)).cookieManager } catch (e: Throwable) { return "Could not open the profile: ${e.message}" }
         account.touched(name)
         ProfileData.putCookies(cm, list) { n ->
+            account.touched(name) // a backup that ran meanwhile did not have them
             live[name]?.page?.view?.reload()
             say(if (n == list.size) "Added ${plural(n, "cookie")} to $name." else "Added $n of ${plural(list.size, "cookie")} to $name. WebView refused the others.")
         }

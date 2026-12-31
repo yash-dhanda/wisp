@@ -387,6 +387,46 @@ class AccountTest {
         cleanUp()
     }
 
+    @Test fun cookiesImportedIntoAProfileNeverOpenedAreBackedUp() {
+        ready()
+        main { hub.account.api = server }
+        val user = someone("i")
+        neverOpened(user)
+        assertNull(main { hub.importCookies("work", "added=1", "example.com") })
+        waitFor("the imported cookie") { main { cookieManager("work").getCookie("$site/") }.orEmpty().contains("added=1") }
+        sync()
+        val check = Device(user)
+        check.logIn()
+        assertEquals(setOf("sid=kept", "added=1"), cookies(check.read(check.named("work"))).toSet())
+        check.call("POST", "/release")
+        loggedIn { hub.account.logIn(user, password) }
+        cleanUp()
+    }
+
+    @Test fun aLastProfileDeletedElsewhereLeavesTheBookmarks() {
+        ready()
+        Clash().use { clash ->
+            main { hub.account.api = clash.api }
+            val user = someone("m")
+            neverOpened(user)
+            val page = "$site/kept"
+            main { hub.applyShared(AccountRecord.Shared(listOf(Bookmark(page, "Kept")), null, "duckduckgo"), false) }
+            sync()
+            val shared = File(hub.profiles.root, ".account_version").readText()
+            clash.list = """{"records":[{"id":"${text("work", "id")}","version":${text("work", "version")!!.toLong() + 1},"gone":true},{"id":"${AccountRecord.SHARED_ID}","version":$shared}]}"""
+            sync()
+            clash.list = null
+            assertEquals(emptyList<String>(), hub.profiles.names())
+            assertEquals(listOf(page), main { hub.state.value.bookmarks.map { it.url } })
+            val check = Device(user)
+            check.logIn()
+            assertEquals(listOf(listOf(page, "Kept")), check.read(AccountRecord.SHARED_ID)["bookmarks"])
+            check.call("POST", "/release")
+            loggedIn { hub.account.logIn(user, password) }
+            cleanUp()
+        }
+    }
+
     private fun text(name: String, f: String) = hub.profiles.fileOf(name, "account_$f").takeIf { it.isFile }?.readText()
 
     @Test fun aRecoveryCodeNotYetSavedIsShownAgainAfterARestart() {

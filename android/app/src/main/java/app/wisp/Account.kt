@@ -487,7 +487,7 @@ class Account(private val app: Application, private val context: Context, privat
             if (e.version <= (here?.let { n -> text(n, "version")?.toLong() } ?: 0)) continue
             if (e.gone) {
                 // Deleted elsewhere. What was signed in to here since the last backup stays, as a profile of its own.
-                if (here != null) { if (signedInSince(here, null)) onMain { unlink(here!!) } else onMain { hub.forgetAccountProfiles(listOf(here!!)) } }
+                if (here != null) { if (signedInSince(here, null)) onMain { unlink(here!!) } else onMain { hub.forgetAccountProfiles(listOf(here!!), keepShared = true) } } // the bookmarks are not this profile's
                 continue
             }
             val sealed = request("GET", "/records/${e.id}")
