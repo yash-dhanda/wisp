@@ -213,6 +213,7 @@ It behaves like a Mac app:
 
 - The Edit menu makes Cmd+C, Cmd+V, Cmd+X, Cmd+A, Cmd+Z work in pages and in the sidebar.
 - Cmd+Q and Cmd+W save each profile's page before closing, so each one reopens at the page it was on.
+  While a file is downloading the first one only says so; press it again within 10 seconds to quit.
 - Two-finger swipe on the trackpad goes back and forward.
 - The window has the Mac look: traffic lights in the sidebar, light or dark following System Settings.
 

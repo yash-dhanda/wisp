@@ -523,6 +523,9 @@ struct App {
     /// to sleep for that.
     pressure: bool,
     eased_at: Option<Instant>,
+    /// When the user was told that closing wisp would cut a download off.
+    #[cfg(target_os = "macos")]
+    warned: Option<Instant>,
     wisp_kb: u64,
     avg_kb: u64,
     measured_at: Instant,
@@ -665,6 +668,8 @@ impl App {
             free_kb: 0,
             pressure: false,
             eased_at: None,
+            #[cfg(target_os = "macos")]
+            warned: None,
             wisp_kb: 0,
             avg_kb: 0,
             measured_at: Instant::now(),
@@ -1243,6 +1248,20 @@ impl App {
             self.close(name);
         }
         self.queue.retain(|n| self.pinned.contains(n));
+    }
+
+    /// Whether the window may close now. A download would be lost with it: the first time wisp says so instead,
+    /// and closes when asked again within 10 seconds. Not asked on a log out or the Dock's Quit.
+    #[cfg(target_os = "macos")]
+    fn may_close(&mut self) -> bool {
+        let files = mac::downloads::running();
+        if files.is_empty() || self.warned.is_some_and(|t| t.elapsed() < Duration::from_secs(10)) {
+            return true;
+        }
+        self.warned = Some(Instant::now());
+        let text = if let [file] = &files[..] { format!("{file} is still downloading. Quit again now to stop it.") } else { format!("{} files are still downloading. Quit again now to stop them.", files.len()) };
+        self.sync(&text);
+        false
     }
 
     fn close_all(&mut self) {
@@ -2721,6 +2740,10 @@ fn main() -> Res {
             #[cfg(not(target_os = "macos"))]
             Event::WindowEvent { event: WindowEvent::ThemeChanged(theme), .. } => paint_ground(&app.host.window, theme),
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
+                #[cfg(target_os = "macos")]
+                if bench.is_none() && !app.may_close() {
+                    return;
+                }
                 if bench.is_none() {
                     app.save_awake(); // which profiles to wake next start
                     if app.account_quit() {
