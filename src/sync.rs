@@ -970,9 +970,14 @@ impl<D: Desk> Sync<'_, D> {
     /// `theirs`: what comes, and what is signed in like that already is nothing to keep. A change of
     /// settings alone does not set it apart: a proxy given here stays on the profile (`Files::receive`).
     fn set_apart(&mut self, item: Option<&Item>, theirs: Option<&str>) -> Result<bool, Fault> {
-        let Some(item) = item.filter(|i| i.name.is_some() && i.version > 0 && (i.logins || i.awake)) else { return Ok(false) };
+        // One with version 0 was never backed up, but maybe for an answer that got lost.
+        let Some(item) = item.filter(|i| i.name.is_some() && (i.version == 0 || i.logins || i.awake)) else { return Ok(false) };
         let signed_in = |text: &str| Shared::from_json(text).map(|s| (s.cookies, s.storage));
-        if let Ok((text, _)) = self.now(item, true)? {
+        if let Ok((text, mark)) = self.now(item, true)? {
+            // It did arrive, and nothing was done here since.
+            if item.version == 0 && item.sending.as_ref().is_some_and(|(_, tried)| tried[..] == [mark]) {
+                return Ok(false);
+            }
             let (name, data, id) = (item.name.clone(), self.data, item.id.clone());
             let base = self.desk.files(move |f| Ok(f.held(name.as_deref()).and_then(|h| account::open_record(&data, &id, h.version, &h.sealed))))?;
             let mine = signed_in(&text);
@@ -2400,6 +2405,56 @@ mod tests {
 
     /// A device that was replaced keeps what it never backed up. Logged in here again, that must not be
     /// overwritten by what the account has meanwhile, and must not overwrite it: both stay.
+    /// The server takes what is sent, and the answer never arrives.
+    struct Unheard<'a>(&'a Fake);
+
+    impl Wire for Unheard<'_> {
+        fn send(&self, method: &str, path: &str, headers: &[(&str, &str)], body: &[u8], most: usize) -> Say {
+            let said = self.0.send(method, path, headers, body, most);
+            if method == "PUT" { Err("The server did not answer in time.".into()) } else { said }
+        }
+    }
+
+    /// "work" was sent as "w1" and nobody heard the answer. `since`: signed in again after that. Then
+    /// another device had the account and did `there`, and this one is logged in again.
+    fn unheard_then_elsewhere(since: Option<&str>, there: impl Fn(&mut Device, &Fake)) -> Vec<(String, String)> {
+        let (wire, data) = (Fake::default(), account::random());
+        let mut a = Device::new("a", data).with(&wire, "active");
+        a.sign_in("work", "w1");
+        assert!(a.sync(&Unheard(&wire), Goal::Quiet).is_err());
+        if let Some(value) = since {
+            a.sign_in("work", value);
+        }
+        wire.set(&a.token, "replaced");
+        let mut b = Device::new("b", data).with(&wire, "active");
+        synced(b.sync(&wire, Goal::Full));
+        there(&mut b, &wire);
+        wire.set(&b.token, "replaced");
+        wire.set(&a.token, "active");
+        synced(a.sync(&wire, Goal::Full));
+        a.all()
+    }
+
+    fn deletes(b: &mut Device, wire: &Fake) {
+        b.files.deleting("work").unwrap();
+        b.remove("work".into()).unwrap();
+        synced(b.sync(wire, Goal::Full));
+    }
+
+    fn signs_in(b: &mut Device, wire: &Fake) {
+        b.sign_in("work", "b1");
+        synced(b.sync(wire, Goal::Full));
+    }
+
+    #[test]
+    fn a_sign_in_after_a_lost_first_answer_outlives_what_happens_elsewhere() {
+        assert_eq!(unheard_then_elsewhere(Some("w2"), deletes), pairs(&[("work", "w2")]), "deleted elsewhere");
+        assert_eq!(unheard_then_elsewhere(Some("w2"), signs_in), pairs(&[("work", "b1"), ("work-2", "w2")]), "newer elsewhere");
+        // Nothing since what was sent: that did arrive, and what was done with it elsewhere counts.
+        assert_eq!(unheard_then_elsewhere(None, deletes), pairs(&[]));
+        assert_eq!(unheard_then_elsewhere(None, signs_in), pairs(&[("work", "b1")]));
+    }
+
     #[test]
     fn what_was_never_backed_up_stays_beside_the_accounts_newer_copy() {
         let (wire, data) = (Fake::default(), account::random());
