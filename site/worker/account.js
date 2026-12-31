@@ -43,11 +43,11 @@ export class Account extends DurableObject {
     const session = await hash(token);
     if (this.account()) return no("That username is taken.", 409, { code: "taken" });
     this.ctx.storage.transactionSync(() => {
-      this.sql.exec("CREATE TABLE IF NOT EXISTS account (auth TEXT, recovery TEXT, wrapped TEXT, wrapped_recovery TEXT, fails INTEGER, locked INTEGER)");
+      this.sql.exec("CREATE TABLE IF NOT EXISTS account (auth TEXT, recovery TEXT, wrapped TEXT, wrapped_recovery TEXT, fails INTEGER, locked INTEGER, in_fails INTEGER, in_locked INTEGER)");
       this.sql.exec("CREATE TABLE IF NOT EXISTS session (id TEXT PRIMARY KEY, state TEXT, device TEXT, at INTEGER)");
       this.sql.exec("CREATE TABLE IF NOT EXISTS record (id TEXT PRIMARY KEY, version INTEGER, size INTEGER, at INTEGER, gone INTEGER)");
       this.sql.exec("CREATE TABLE IF NOT EXISTS part (id TEXT, n INTEGER, bytes BLOB, PRIMARY KEY (id, n))");
-      this.sql.exec("INSERT INTO account VALUES (?, ?, ?, ?, 0, 0)", a, r, wrapped, wrapped_recovery);
+      this.sql.exec("INSERT INTO account VALUES (?, ?, ?, ?, 0, 0, 0, 0)", a, r, wrapped, wrapped_recovery);
       this.sql.exec("INSERT INTO session VALUES (?, 'active', ?, ?)", session, device, Date.now());
     });
     return ok({ session: token }, 201);
@@ -56,21 +56,23 @@ export class Account extends DurableObject {
   /**
    * Whether `secret` is the account's `column`. Null when it is; else the answer to give. Wrong passwords are counted.
    * Recovery codes are not, and no lock stops them: nobody can guess 160 random bits, and it is the owner's way in while
-   * a stranger's wrong passwords keep the account locked.
+   * a stranger's wrong passwords keep the account locked. `inside`: asked by the one device, which has a count and a
+   * lock of its own, so that a stranger's wrong passwords do not stop it from changing the password.
    */
-  async refuse(column, secret, what) {
+  async refuse(column, secret, what, inside = false) {
+    const [count, lock] = inside ? ["in_fails", "in_locked"] : ["fails", "locked"];
     const given = await hash(secret);
     const acc = this.account();
     if (!acc) return wrong(what);
     if (column === "recovery") return same(acc.recovery, given) ? null : wrong(what);
-    if (acc.locked > Date.now()) return no("Too many wrong tries. Wait 15 minutes.", 429);
+    if (acc[lock] > Date.now()) return no("Too many wrong tries. Wait 15 minutes.", 429);
     if (same(acc[column], given)) {
-      if (acc.fails) this.sql.exec("UPDATE account SET fails = 0");
+      if (acc[count]) this.sql.exec(`UPDATE account SET ${count} = 0`);
       return null;
     }
-    const fails = acc.fails + 1;
-    if (fails >= TRIES) this.sql.exec("UPDATE account SET fails = 0, locked = ?", Date.now() + LOCK_MS);
-    else this.sql.exec("UPDATE account SET fails = ?", fails);
+    const fails = acc[count] + 1;
+    if (fails >= TRIES) this.sql.exec(`UPDATE account SET ${count} = 0, ${lock} = ?`, Date.now() + LOCK_MS);
+    else this.sql.exec(`UPDATE account SET ${count} = ?`, fails);
     return wrong(what);
   }
 
@@ -87,7 +89,7 @@ export class Account extends DurableObject {
     const [a, next] = [await hash(auth), await newSession()];
     const refused = await this.refuse("recovery", recovery_auth, "recovery code");
     if (refused) return refused;
-    this.sql.exec("UPDATE account SET auth = ?, wrapped = ?, fails = 0, locked = 0", a, wrapped);
+    this.sql.exec("UPDATE account SET auth = ?, wrapped = ?, fails = 0, locked = 0, in_fails = 0, in_locked = 0", a, wrapped);
     this.shutOut();
     return this.enter(next, device);
   }
@@ -162,7 +164,7 @@ export class Account extends DurableObject {
     if (!works) return no("You logged in on another device.", 403, { state, other });
     if (method === "POST" && path === "/password") {
       const a = await hash(body.auth);
-      const refused = await this.refuse("auth", body.old_auth, "password");
+      const refused = await this.refuse("auth", body.old_auth, "password", true);
       if (refused) return refused;
       this.sql.exec("UPDATE account SET auth = ?, wrapped = ?", a, body.wrapped);
       this.shutOut(id);
@@ -221,7 +223,7 @@ export class Account extends DurableObject {
     const s = await this.session(token);
     if (!s) return unknown();
     if (s.state !== "active") return no("You logged in on another device.", 403, { state: s.state });
-    const refused = await this.refuse("auth", auth, "password");
+    const refused = await this.refuse("auth", auth, "password", true);
     if (refused) return refused;
     await this.ctx.storage.deleteAll();
     return ok();

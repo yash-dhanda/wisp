@@ -109,6 +109,23 @@ const checks = {
     assert.equal((await post("/login", { user: a.user, auth: a.body.auth, device: "x" }))[0], 429, "the right one has to wait too");
     assert.equal(await a.one.state(), "active");
   },
+  async "a stranger's wrong passwords do not stop the device in use from changing the password"() {
+    const a = await made();
+    for (let i = 0; i < 10; i++) await post("/login", { user: a.user, auth: b64rand(), device: "x" });
+    assert.equal((await change(a, a.one))[0], 200, "devices that are logged in are not affected");
+    assert.equal((await post("/login", { user: a.user, auth: renewed(a).auth, device: "x" }))[0], 429, "the lock on logging in stays");
+    const b = await made();
+    for (let i = 0; i < 10; i++) await post("/login", { user: b.user, auth: b64rand(), device: "x" });
+    assert.equal((await b.one.do("DELETE", "", JSON.stringify({ auth: b.body.auth })))[0], 200, "nor from deleting the account");
+  },
+  async "a stolen session gets ten guesses at the password too, and they lock no login"() {
+    const a = await made(), n = renewed(a);
+    const guess = (old_auth) => a.one.do("POST", "/password", JSON.stringify({ old_auth, auth: n.auth, wrapped: n.wrapped }));
+    for (let i = 0; i < 10; i++) assert.equal((await guess(b64rand()))[0], 403);
+    assert.equal((await guess(a.body.auth))[0], 429);
+    assert.equal((await a.one.do("DELETE", "", JSON.stringify({ auth: a.body.auth })))[0], 429);
+    assert.equal((await post("/login", { user: a.user, auth: a.body.auth, device: "x" }))[0], 200);
+  },
   async "log out, then log in: at once"() {
     const a = await made();
     assert.equal((await a.one.do("POST", "/release"))[0], 200);

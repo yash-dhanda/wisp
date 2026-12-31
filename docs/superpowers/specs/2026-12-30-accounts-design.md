@@ -149,7 +149,9 @@ version 1 of an id the server never had (a "no" for one it was sending means tha
 A new password, by `/password` or `/recover`, shuts out every other session: it hears `replaced`, and every `PUT` of its gets 409
 `{version: 0}` ("not saved"), so it keeps what the server does not have.
 
-Ten wrong passwords or codes lock login for 15 minutes; devices that are logged in are not affected. Requests without a session are limited
+Ten wrong passwords or codes lock login for 15 minutes; devices that are logged in are not affected: changing the password
+and deleting the account count their wrong passwords apart, ten and 15 minutes of their own. A device that was replaced or
+shut out has a request allowance apart from the one device's. Requests without a session are limited
 per address (10 a minute, 3 new accounts).
 
 ## The device's side of a backup
