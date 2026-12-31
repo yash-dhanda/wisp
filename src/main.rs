@@ -752,7 +752,7 @@ impl App {
         let tenths = if step == 0 { 10.0 } else { (p.zoom * 10.0).round() + f64::from(step) };
         p.zoom = (tenths / 10.0).clamp(Self::ZOOM_MIN, Self::ZOOM_MAX);
         p.view.zoom(p.zoom)?;
-        let _ = fs::write(file, format!("{:.1}", p.zoom));
+        let _ = network::write_atomic(&file, format!("{:.1}", p.zoom).as_bytes(), false);
         self.touch(asker, "s");
         Ok(())
     }
@@ -1210,7 +1210,7 @@ impl App {
         if let Some(p) = self.live.remove(name) {
             // Only web addresses: a page that has not got far enough to have one keeps the last.
             if let Some(url) = p.address().filter(|u| u.starts_with("http")) {
-                let _ = fs::write(self.root.join(name).join("last_url"), url);
+                let _ = network::write_atomic(&self.root.join(name).join("last_url"), url.as_bytes(), false); // on a full disk the last one stays
             }
             drop(p); // the webview goes first, then its cache
             self.slept(name);
@@ -1332,7 +1332,7 @@ impl App {
             .map(|(n, _)| n.as_str())
             .chain(self.queue.iter().filter(|n| !self.live.contains_key(*n)).map(String::as_str))
             .collect();
-        let _ = fs::write(self.root.join(".awake"), names.join("\n"));
+        let _ = network::write_atomic(&self.root.join(".awake"), names.join("\n").as_bytes(), false);
     }
 
     /// Wake queued profiles in the background: at most `pool::MAX_LOADING` loading at once, and
@@ -1583,7 +1583,7 @@ impl App {
         let dir = self.root.join(name);
         let mut sites = Self::ads_on(&dir);
         if show { sites.insert(site) } else { sites.remove(&site) };
-        fs::write(dir.join(Self::ADS_ON), sites.iter().map(String::as_str).collect::<Vec<_>>().join("\n"))?;
+        network::write_atomic(&dir.join(Self::ADS_ON), sites.iter().map(String::as_str).collect::<Vec<_>>().join("\n").as_bytes(), false)?;
         self.touch(name, "s");
         let Some(p) = self.live.get(name) else { return Ok(()) };
         adblock::set_ads_on(&p.view, sites);

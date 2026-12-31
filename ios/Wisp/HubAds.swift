@@ -42,6 +42,7 @@ extension Hub {
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         ads.startsAgain(webView)
         ads.shows(webView, webView.url?.absoluteString)
+        arrived(webView)
     }
 }
 

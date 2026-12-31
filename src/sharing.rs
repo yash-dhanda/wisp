@@ -945,7 +945,7 @@ impl App {
         let id = self.share_turn();
         // An awake profile's address is newer than the one in its folder.
         if let Some(url) = self.live.get(name).and_then(super::Profile::address).filter(|u| u.starts_with("http")) {
-            let _ = fs::write(self.root.join(name).join("last_url"), url);
+            let _ = network::write_atomic(&self.root.join(name).join("last_url"), url.as_bytes(), false);
         }
         if !choice.logins {
             return self.share_send(id, name, &choice, Vec::new(), Vec::new(), &[]);

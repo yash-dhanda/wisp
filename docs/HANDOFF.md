@@ -19,6 +19,13 @@ Written 2026-12-30 by the session on the Windows PC `YASH`. Read this whole file
   listeners. Under load that happened in 11 of 15 tries; the proxied profile on its own listeners leaked in 0 of 15.
   Every round now has its own. Released 0.3.2's code passes the same checks (3 runs, and 2 under load).
 
+- **The address of a page** (2027-01-01): `WKWebView.URL` is already that of a page on its way, which a page can keep
+  there for as long as it likes. Use `Profile::page` (there now) or `Profile::address` (also one the user asked for);
+  on iPhone `address(_:)` and `shownAddress(_:)`. Not looked at on Linux.
+- **One folder, two names**: on a disk that takes "Work" for "work", `App::known` finds the profile that is meant. It
+  must not use `names()`, which clears away folders under names just deleted.
+- For the PC to try: a profile named `con` or `nul`, also one that comes from another device's account.
+
 ## Codex handoff, 2026-12-31
 
 The macOS, iPhone and Worker changes are on `next`. The previous session’s `p6-*` worktrees were read in place.

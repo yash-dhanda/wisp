@@ -2,12 +2,13 @@ import Foundation
 import Network
 
 /// Serves a small page on this device for any path: its title is "Page <path>". /signin and /signout set and drop a
-/// cookie with no end date.
+/// cookie with no end date. /never is not answered.
 final class PageServer {
     private let listener: NWListener
     private let lock = NSLock()
     private var last = ""
     private var firsts: [String: String] = [:]
+    private var silent: [NWConnection] = []
     /// The Cookie header of the latest request, and of the first one for each path.
     var lastCookies: String {
         get { lock.withLock { last } }
@@ -27,6 +28,10 @@ final class PageServer {
                     .map { String($0.dropFirst(7)).trimmingCharacters(in: .whitespaces) } ?? ""
                 if let self, !path.hasPrefix("/favicon"), !path.hasPrefix("/apple-touch") {
                     self.lock.withLock { self.last = cookies; if self.firsts[path] == nil { self.firsts[path] = cookies } }
+                }
+                if path == "/never" { // no answer, until the server goes
+                    self?.lock.withLock { self?.silent.append(c) }
+                    return
                 }
                 let body = "<!doctype html><title>Page \(path.dropFirst())</title><p>\(path)"
                 var set = ""

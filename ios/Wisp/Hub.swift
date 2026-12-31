@@ -52,6 +52,7 @@ final class Hub: NSObject, ObservableObject {
         var seen: String?   // the address last put in history
         var filling = false // its logins from the account are on their way into its store: nothing may load yet
         var wanted: URL?    // the address asked for meanwhile
+        var asked: URL?     // the address wisp or the user asked for, until a page comes: shown meanwhile
         init(view: WKWebView, used: Int) { self.view = view; self.used = used }
     }
 
@@ -253,11 +254,11 @@ final class Hub: NSObject, ObservableObject {
         let load: () -> Void = { [weak self] in
             guard let self else { return }
             guard let cookies = self.waiting.removeValue(forKey: name) else {
-                view.load(URLRequest(url: l.wanted ?? url))
+                self.load(l.wanted ?? url, in: l)
                 return
             }
             self.put(cookies, into: store, of: name) { [weak self] in
-                if self?.live[name] === l { view.load(URLRequest(url: l.wanted ?? url)) }
+                if self?.live[name] === l { self?.load(l.wanted ?? url, in: l) }
             }
         }
         afterCookies(name, l, store) { [weak self] in self?.fill(name, l, then: load) }
@@ -279,7 +280,7 @@ final class Hub: NSObject, ObservableObject {
     /// The page stays until its snapshot is taken (a closed page cannot be captured).
     func sleep(_ name: String, snapshot wanted: Bool = true) {
         guard let l = live[name] else { return }
-        if let u = l.view.url?.absoluteString { profiles.setLastUrl(name, u) }
+        if let u = shownAddress(l) { profiles.setLastUrl(name, u) }
         let finish: () -> Void = { [weak self] in
             guard let self, self.live[name] === l else { return } // already dropped, or woken again
             self.drop(name)
@@ -440,6 +441,20 @@ final class Hub: NSObject, ObservableObject {
     private func address(_ view: WKWebView) -> String? {
         let url = view.backForwardList.currentItem?.url.absoluteString
         return url?.hasPrefix("http") == true ? url : nil
+    }
+
+    /// The same, or the address on its way if the user asked for it. The view's own `url` is also that of a page the
+    /// page there asked for. One that never gets an answer would leave the page under another site's address.
+    private func shownAddress(_ l: Live) -> String? {
+        if let asked = l.asked, l.view.url == asked { return asked.absoluteString }
+        return address(l.view)
+    }
+
+    /// A page has come and takes the place of the one before.
+    func arrived(_ view: WKWebView) {
+        guard let name = owner[ObjectIdentifier(view)], let l = live[name] else { return }
+        l.asked = nil
+        changed(view)
     }
 
     private func titled(_ view: WKWebView) {
@@ -663,7 +678,14 @@ final class Hub: NSObject, ObservableObject {
         guard let s = addressOf(input), let url = URL(string: s) else { return }
         if let a = active, let l = live[a], l.filling { l.wanted = url; return }
         if let a = active { live[a]?.seen = nil } // asked for by hand: list it, even straight after forgetting it
-        current()?.load(URLRequest(url: url))
+        if let a = active, let l = live[a] { load(url, in: l) }
+    }
+
+    /// Go to `url` for wisp or the user, not for the page.
+    private func load(_ url: URL, in l: Live) {
+        l.view.load(URLRequest(url: url))
+        l.asked = l.view.url
+        changed(l.view)
     }
     func reload() { current()?.reload() }
     func back() { current()?.goBack() }
@@ -789,7 +811,7 @@ final class Hub: NSObject, ObservableObject {
 
     private func changed(_ view: WKWebView) {
         if let name = owner[ObjectIdentifier(view)] {
-            if let u = view.url?.absoluteString, u != profiles.lastUrl(name) { profiles.setLastUrl(name, u); account?.touch(name) }
+            if let u = live[name].flatMap(shownAddress), u != profiles.lastUrl(name) { profiles.setLastUrl(name, u); account?.touch(name) }
             if !view.isLoading, let url = address(view), live[name]?.seen != url {
                 live[name]?.seen = url
                 setHistory(name) { visit($0, url, view.title ?? "") }
@@ -810,7 +832,7 @@ final class Hub: NSObject, ObservableObject {
             recent: live.sorted { $0.value.used > $1.value.used }.map(\.key),
             active: active,
             previous: previous,
-            sites: live.compactMapValues { $0.view.url?.absoluteString },
+            sites: live.compactMapValues(shownAddress),
             loading: Set(live.filter { $0.value.view.isLoading || $0.value.filling }.keys),
             pinned: pinned,
             lite: lite,

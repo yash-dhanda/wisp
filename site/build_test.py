@@ -176,5 +176,27 @@ for css in [build.SITE / "static" / "site.css", build.SITE / "page.html", build.
         hue, light, sat = colorsys.rgb_to_hls(*(int(h[i:i + 2], 16) / 255 for i in (0, 2, 4)))
         check(f"{css.name}: #{h} is violet", not (250 <= hue * 360 <= 320 and sat > 0.2))
 
+# Who goes through the page with Tab must see where they are, and where the search box is: 3 to 1 at least.
+css = (build.SITE / "static" / "site.css").read_text()
+colour = dict(re.findall(r"--(\w+): (#[0-9a-f]{6});", css))
+
+
+def contrast(a, b):
+    def light(h):
+        parts = [int(h[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+        return sum(w * (c / 12.92 if c <= .04045 else ((c + .055) / 1.055) ** 2.4) for w, c in zip((.2126, .7152, .0722), parts))
+    hi, lo = sorted((light(a), light(b)), reverse=True)
+    return (hi + .05) / (lo + .05)
+
+
+for place, grounds in {".day-body": ("paper", "fog", "mist"), ".read": ("paper", "fog"), ".film": ("ink",), "footer": ("marsh",)}.items():
+    ring = re.search(re.escape(place) + r"[^{}]*\{ --ring: var\(--(\w+)\)", css)
+    for ground in grounds:
+        check(f"the focus ring is seen on {ground} in {place}", ring and contrast(colour[ring[1]], colour[ground]) >= 3)
+check("the ring is what focus shows", ":focus-visible { outline: 3px solid var(--ring" in css)
+border = re.search(r"input\[type=search\] \{[^}]*border: 1px solid (#[0-9a-f]{6})", css)
+check("the search box's example text is readable", "::placeholder { color: var(--moss); opacity: 1; }" in css and contrast(colour["moss"], colour["paper"]) >= 4.5)
+check("the search box has a border that is seen", border and min(contrast(border[1], colour[g]) for g in ("paper", "fog")) >= 3)
+
 print("\n".join("FAIL " + f for f in failed) or "site: all checks passed")
 sys.exit(1 if failed else 0)
