@@ -41,11 +41,18 @@ final class Sharing: ObservableObject {
 
     private let hub: Hub
     private var run: Task<Void, Never>?
-    private var round = 0 // a closed sheet must not be filled in by work that was still running
+    // A closed sheet must not be filled in by work that was still running. One count for each sheet: a link can
+    // arrive while links are being made.
+    private var round = 0, taking = 0
     /// What cancels each link on screen: the profile, the link's id and its token, and the proxy it went up through.
     private var revoke: [(profile: String, id: String, token: String, went: ProxySpec)] = []
-    private var waitingLinks: [ShareLinkParts] = []
-    private var via: String? // the profile the links were found in
+    /// A link to be opened, and the profile it was found in.
+    private struct Waiting {
+        let link: ShareLinkParts
+        let via: String?
+        let went: ProxySpec
+    }
+    private var waitingLinks: [Waiting] = []
 
     init(hub: Hub) { self.hub = hub }
 
@@ -228,10 +235,20 @@ final class Sharing: ObservableObject {
     func offer(_ text: String, from: String?) -> Bool {
         let links = parseLinks(text)
         guard !links.isEmpty else { return false }
-        round += 1
-        waitingLinks = links
-        via = from
-        incoming = In(number: 1, total: links.count)
+        // Its proxy as it is now, for when the profile is gone or renamed by the time the link is opened. One that
+        // cannot be read leads nowhere, not direct.
+        let went = from.map { (try? hub.proxies.load($0)) ?? ProxySpec(kind: .http, host: "127.0.0.1", port: 9) } ?? ProxySpec()
+        let found = links.map { Waiting(link: $0, via: from, went: went) }
+        // A page can send itself to a share link at any time. A link is used up by opening it, so the one on screen
+        // may hold the only copy there is: whatever comes now waits its turn.
+        if incoming != nil {
+            waitingLinks += found.filter { new in !waitingLinks.contains { $0.link.id == new.link.id } }
+            incoming?.total = waitingLinks.count
+            return true
+        }
+        taking += 1
+        waitingLinks = found
+        incoming = In(number: 1, total: found.count)
         return true
     }
 
@@ -239,14 +256,15 @@ final class Sharing: ObservableObject {
     @discardableResult
     func fetch() -> Task<Void, Never>? {
         guard let i = incoming, !i.busy, i.got == nil, waitingLinks.indices.contains(i.number - 1) else { return nil }
-        let link = waitingLinks[i.number - 1], me = round
+        let waiting = waitingLinks[i.number - 1], me = taking
+        let link = waiting.link, via = waiting.via
         incoming?.busy = true
         incoming?.problem = nil
         return Task {
             var got: SharedProfile?
             var problem: String?
             do {
-                let session = try session(through: via)
+                let session = try session(through: via, else: waiting.went)
                 defer { session.finishTasksAndInvalidate() }
                 var request = URLRequest(url: api.appendingPathComponent(link.id).appendingPathComponent("take"))
                 request.httpMethod = "POST"
@@ -254,7 +272,7 @@ final class Sharing: ObservableObject {
             } catch {
                 problem = explain(error, via)
             }
-            guard me == round, incoming?.number == i.number else { return }
+            guard me == taking, incoming?.number == i.number else { return }
             incoming?.busy = false
             incoming?.got = got
             incoming?.problem = problem
@@ -266,16 +284,16 @@ final class Sharing: ObservableObject {
     func accept() -> Task<Void, Never>? {
         guard let i = incoming, !i.busy, let got = i.got else { return nil }
         incoming?.busy = true
-        let me = round
+        let me = taking
         return Task {
             do {
                 let name = try await hub.adopt(got)
                 hub.say(got.locked && got.proxy.kind == .none
                     ? "Added \(name). It loads nothing until you set a proxy for it, or choose None."
                     : "Added \(name).")
-                if me == round && incoming?.number == i.number { skip() }
+                if me == taking && incoming?.number == i.number { skip() }
             } catch {
-                guard me == round else { return }
+                guard me == taking else { return }
                 incoming?.busy = false
                 incoming?.problem = "Could not add it: \(error.localizedDescription)"
             }
@@ -284,10 +302,9 @@ final class Sharing: ObservableObject {
 
     /// Drop every link still waiting.
     func dismiss() {
-        round += 1
+        taking += 1
         incoming = nil
         waitingLinks = []
-        via = nil
     }
 
     /// Leave this one and go on to the next link, if there is one.

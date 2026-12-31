@@ -150,4 +150,51 @@ final class SharingTests: XCTestCase {
         XCTAssertNil(sharing.incoming)
         XCTAssertFalse(sharing.offer("https://example.com/", from: nil))
     }
+
+    func testALinkThatArrivesWhileLinksAreBeingMadeDoesNotStopThem() async throws {
+        try await profile("a")
+        server.refuseNext(3)
+        sharing.start(["a"])
+        let run = sharing.make(ShareChoice())
+        try await wait("the wait for the server") { sharing.out?.busy?.hasPrefix("Waiting") == true }
+        XCTAssertTrue(sharing.offer(shareLink(id: "abcdefghijklmnopqrstuv", key: newShareKey()), from: nil))
+        sharing.dismiss()
+        await run?.value
+        XCTAssertNil(sharing.out?.busy, "the share screen must not be left busy for ever")
+        XCTAssertNotNil(sharing.out?.links.first?.link)
+    }
+
+    func testAnotherLinkDoesNotThrowAwayAProfileThatWasFetched() async throws {
+        try await profile("a", signedIn: "from-a")
+        await make(["a"])
+        let link = try XCTUnwrap(sharing.out?.links.first?.link)
+        XCTAssertTrue(sharing.offer(link, from: nil))
+        await sharing.fetch()?.value
+        XCTAssertNotNil(sharing.incoming?.got)
+
+        // A page can send itself to a share link at any time. The fetched copy is the only one there is.
+        XCTAssertTrue(sharing.offer(shareLink(id: "abcdefghijklmnopqrstuv", key: newShareKey()), from: nil))
+        XCTAssertEqual(sharing.incoming?.got?.cookies.map(\.value), ["from-a"])
+        XCTAssertEqual(sharing.incoming?.number, 1)
+        XCTAssertEqual(sharing.incoming?.total, 2, "the new one waits its turn")
+        sharing.skip()
+        XCTAssertEqual(sharing.incoming?.number, 2)
+        XCTAssertNil(sharing.incoming?.got)
+    }
+
+    func testALinkFromAProxiedProfileIsNotFetchedDirectWhenThatProfileIsGone() async throws {
+        sharing.api = URL(string: "http://\(ProcessInfo.processInfo.hostName):\(server.port)/api/share")!
+        try await profile("plain")
+        await make(["plain"])
+        let link = try XCTUnwrap(sharing.out?.links.first?.link, "without a proxy this must work, or the check proves nothing")
+        sharing.close()
+
+        try await profile("proxied")
+        try hub.proxies.save("proxied", ProxySpec(kind: .http, host: "127.0.0.1", port: 1))
+        XCTAssertTrue(sharing.offer(link, from: "proxied"))
+        hub.delete("proxied") // an account can take it away, or give it another name, while the question is up
+        await sharing.fetch()?.value
+        XCTAssertNil(sharing.incoming?.got)
+        XCTAssertEqual(server.count, 1, "nothing reached the server")
+    }
 }

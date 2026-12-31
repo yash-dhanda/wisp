@@ -32,10 +32,15 @@ struct SharedProfile: Equatable, CustomStringConvertible, CustomDebugStringConve
     var description: String { "SharedProfile(\(name), \(cookies.count) cookies)" }
     var debugDescription: String { description }
 
-    /// The sites it signs you in to, for the receiver to read before saying yes: domains with a cookie, most cookies first.
+    /// The sites it signs you in to, for the receiver to read before saying yes: domains with a cookie, most cookies
+    /// first, then those that only keep something in site storage, where many sites put the login.
     func sites() -> [String] {
         var count: [String: Int] = [:]
-        for c in cookies { count[c.domain.hasPrefix("www.") ? String(c.domain.dropFirst(4)) : c.domain, default: 0] += 1 }
+        func bare(_ host: String) -> String { host.hasPrefix("www.") ? String(host.dropFirst(4)) : host }
+        for c in cookies { count[bare(c.domain), default: 0] += 1 }
+        for (origin, items) in storage where !items.isEmpty {
+            if let host = URLComponents(string: origin)?.host { count[bare(host), default: 0] += 0 }
+        }
         return count.sorted { ($1.value, $0.key) < ($0.value, $1.key) }.map(\.key)
     }
 

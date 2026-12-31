@@ -111,4 +111,10 @@ final class ShareTests: XCTestCase {
     func testTheSitesItSignsInTo() {
         XCTAssertEqual(Self.sample.sites(), ["example.com", "other.org"])
     }
+
+    func testSitesThatOnlyKeepALoginInStorageAreListedToo() {
+        let p = SharedProfile(name: "a", cookies: [WebCookie(name: "s", value: "1", domain: "example.com", hostOnly: true)],
+                              storage: ["https://www.example.com": ["k": "v"], "https://discord.com": ["token": "t"], "https://empty.org": [:]])
+        XCTAssertEqual(p.sites(), ["example.com", "discord.com"])
+    }
 }
