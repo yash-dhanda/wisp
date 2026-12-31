@@ -69,6 +69,7 @@ class ToolsTest {
     private fun quiet(p: String, what: String) { SystemClock.sleep(500); val before = main { title(p) }; SystemClock.sleep(4_500); assertEquals(what, before, main { title(p) }) }
 
     @Test fun nothingRunsUntilTheButtonIsClickedAndOnlyThere() {
+        needsThisPhone()
         open("b", "$base/x")
         open("a", "$base/x")
         quiet("a", "without a click")
@@ -97,13 +98,15 @@ class ToolsTest {
     }
 
     @Test fun aListedWebsiteRunsItInEveryProfileUntilRemovedOrSwitchedOff() {
-        open("a", "http://www.localhost:${server.localPort}/x")
-        open("b", "$base/x")
-        assertEquals(null, main { hub.addScriptSite("https://localhost/some/page") })
-        waitFor("presses with www") { presses("a") >= 1 }
-        assertTrue(main { hub.profiles.scriptSites() } == listOf("localhost"))
+        needsThisPhone()
+        val here = Stage.own
+        open("a", "$base/x")
+        open("b", "$other/x")
+        assertEquals(null, main { hub.addScriptSite("$base/some/page") })
+        waitFor("presses on the listed website") { presses("a") >= 1 }
+        assertEquals(listOf(here), main { hub.profiles.scriptSites() })
         assertEquals("a website that is not listed", 0, presses("b"))
-        main { hub.open("b"); hub.go("$other/x") }
+        main { hub.open("b"); hub.go("$base/y") }
         waitFor("presses in the second profile") { presses("b") >= 1 }
         main { hub.setScriptButton(false) }
         quiet("a", "switched off"); quiet("b", "switched off")
@@ -111,8 +114,18 @@ class ToolsTest {
         assertEquals(false, main { Hub(app, Profiles(folder), Rules(""), keeper = false).state.value.scriptButton })
         main { hub.setScriptButton(true) }
         waitFor("presses again") { presses("a") >= 1 && presses("b") >= 1 }
-        main { hub.removeScriptSite("localhost") }
+        main { hub.removeScriptSite(here) }
         quiet("a", "removed from the list")
+    }
+
+    /** A second website here is a page on this phone itself: once a test has had a proxy, those no longer load. Run this class on its own too. */
+    private fun needsThisPhone() = assumeTrue("a proxy was used in this run", !Wall.up)
+
+    @Test fun aListedWebsiteIsTheSameWithWww() {
+        needsThisPhone()
+        assertEquals(null, main { hub.addScriptSite("https://a.localhost/some/page") })
+        open("a", "http://www.a.localhost:${server.localPort}/x")
+        waitFor("presses with www") { presses("a") >= 1 }
     }
 
     @Test fun theConsoleShowsWhatThePageSaysAndRunsALine() {

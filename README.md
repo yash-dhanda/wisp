@@ -452,6 +452,15 @@ encrypted, as a proxy bills them) as they pass through wisp's local helper, so i
 a proxy, their downloads too. "Count data for every profile" in the menu sends the others through the helper
 too; a download in one of those is made by Android's download manager and is not counted.
 
+Console: "Console" in the menu opens a panel under the page with what the page logs and its errors, and a line to run
+code in it. Drag its top bar to size it.
+
+Script button (the triangle by the address): it does nothing until you tap it or add a website. Where it runs, it
+enables and presses the first button of the page every 2 seconds, also Buy, Send or Delete, in the top page only. A tap
+runs it in that profile while it stays on that website; tap again to stop. "Script button…" under Settings lists
+websites where it always runs, in every profile (kept on the phone, not in the account), and takes the button away. The
+screens where you make an account or log in ask whether you want it.
+
 Ads: "Block ads and trackers" in the menu shows how many requests of the page were stopped and switches blocking
 off for that site in that profile.
 
@@ -475,9 +484,11 @@ The web engine is the system Android System WebView (or Chrome). Keep it updated
 an old WebView is the first thing to check if a site misbehaves. Separate profiles need an Android
 System WebView that supports them: if wisp says so, update it from the Play Store.
 
-Build it yourself with `scripts/build-android.sh` (JDK 21 and the Android SDK; signing key and
-password come from `~/.config/wisp/signing.env`, outside the repo). It writes
-`dist/wisp-android.apk`. Make a key once and put its details in that file:
+Build it yourself with `scripts/build-android.sh` (JDK 17 or newer and the Android SDK; signing key and
+password come from `~/.config/wisp/signing.env`, outside the repo, or, without that file, the key is
+`~/.config/wisp/wisp.keystore` and the script asks for the password). It writes `dist/wisp-android.apk` only if the APK is
+signed with wisp's own certificate (in the script: change `CERT` for a key of your own). Make a key once and put its
+details in that file:
 
 ```
 keytool -genkeypair -v -keystore ~/.config/wisp/wisp.keystore -alias wisp \
