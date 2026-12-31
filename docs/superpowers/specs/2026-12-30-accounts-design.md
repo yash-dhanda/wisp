@@ -2,7 +2,8 @@
 
 Yash's decisions, 2026-12-30: everyone needs an account; username, password and a recovery code, no email; all profiles
 belong to the account and arrive signed in on a new device; one device at a time; sync at login, at logout and with a Sync
-button; people who use wisp today are asked to make an account and their profiles move into it; a warning says that sharing
+button (changed 2026-12-31: **profiles stay on the device until they are backed up**, so that 800 accounts fit Cloudflare's
+free daily traffic); people who use wisp today are asked to make an account and their profiles move into it; a warning says that sharing
 the account hands over every profile. The server keeps the profiles; pages still open on the device.
 
 ## What the user sees
@@ -20,24 +21,38 @@ until the server has it.
 **The warning**, on both screens, not hidden behind a link: "Anyone who logs in to this account gets all your profiles, already
 signed in to your sites. Do not share it." To hand over one profile, use Share.
 
-**Settings, Account:** username, this device's name, when it last synced, Sync now, Change password, Log out, Delete account.
+**Settings, Account:** username, this device's name, when it was last backed up, Back up, Change password, Log out, Delete account.
 
-**Log out:** syncs, then removes the profiles from this device. If the sync fails: "These profiles have changes that are not
+**Back up.** wisp backs up only when something changed: at the Back up button, when the user closes or leaves wisp (iPhone:
+going to the background; Mac and Windows: quit), and at login and logout. Nothing runs on a timer, and nothing when a profile
+goes to sleep. Settings shows when the last backup was, and names what is not backed up: "until then it is only on this device".
+
+**Log out:** backs up, then removes the profiles from this device. If the backup fails: "These profiles have changes that are not
 saved: ..." with Try again, Log out anyway, Cancel.
 
 **Delete account** erases it from the server and leaves the profiles on this device, which then asks to make an account again.
 
-**Logging in elsewhere** logs this device out. The new one says "Getting the latest from <device>…" for up to 40 seconds, with
-"Don't wait". The old one says "You logged in on <device>, so your profiles moved there." with Log in.
+**Logging in elsewhere** takes over at once and gets the last backup. The login screen says: press Back up on your other device
+first. The old device learns it when wisp is next opened or comes to the front there (one `GET /state`), says "You logged in on
+<device>, so your profiles moved there.", and:
+
+- removes the profiles that are in the account unchanged;
+- keeps, and names, those changed since the last backup (compared by content, open pages too);
+- adds to the account those never backed up (new record ids only: it cannot overwrite anything).
+
+When the user logs in there again, a profile that was signed in since its last backup and now differs from the account's newer
+copy is kept beside it under another name (`work-2`); the account's copy keeps the name. If the device had given it a proxy, both
+are locked to need one. One deleted elsewhere meanwhile is kept and is new to the account again. Bookmarks added or removed since
+the last backup are applied on top of the account's.
 
 **Forgotten password** (Yash, 2026-12-31): the recovery code and a new password log this device in **at once**. It does not wait
 for the other device, which is shut out: it saves nothing more, and keeps what the account does not have. The screen says that
-the other device's unsent changes may be lost.
+what the other device had not backed up is not in the account.
 
 **What does not travel**, said on the login and logout screens in one line: downloads, and sites that keep their login in
 IndexedDB (WhatsApp Web, for one); they ask to sign in again. Sites may also ask when a login appears on another kind of device.
 
-**No network, server down:** a device that is logged in keeps working and syncs later. Only making an account and logging in
+**No network, server down:** a device that is logged in keeps working and backs up later. Only making an account and logging in
 need the server.
 
 ## Never lose or leak profiles
@@ -48,8 +63,8 @@ need the server.
 - Before removing, a replaced device sends profiles the server has never had (new record ids). The server takes those.
 - A profile that could not be sent (over 6 MB) is not removed silently: it is named, and log out needs a second yes.
 - "Sent" means the server answered 200 with `{"version": <the one sent>}` for this content, or already has it. A 200 with anything else, such as
-  a Wi-Fi login page, is not an answer: every reply that is not a record's bytes must be a JSON object with what the table below promises. A 409 is not sent: the next sync settles it, and until then
-  the profile counts as not saved, for logging out and for handing over. One that is still not sent when the device is replaced stays.
+  a Wi-Fi login page, is not an answer: every reply that is not a record's bytes must be a JSON object with what the table below promises. A 409 is not sent: the next backup settles it, and until then
+  the profile counts as not saved. One that is still not sent when the device is replaced stays.
 - `account_id` and version belong to one `data` key, not to a username: an account can be deleted and its name taken again. When a login or
   a new account brings another `data` key, every profile here is new to it: a new id, version 0. So is a profile whose id is missing from
   `GET /records`, which lists deleted ones too.
@@ -119,9 +134,8 @@ binary values in it base64url without padding; a record's body is the sealed byt
 | `POST /login` | user, auth, device | 200 `{session, wrapped, state, other}`; 403 `code:"wrong"`; 429 |
 | `POST /recover/open` | user, recovery_auth | 200 `{wrapped_recovery}`; 403 `code:"wrong"` |
 | `POST /recover` | user, recovery_auth, auth, wrapped, device | as login, but always `active`; the password is now the new one and every other session is shut out |
-| `GET /state` | | 200 `{state, other}` |
-| `POST /now` | | the waiting device takes over without waiting; as state |
-| `POST /release` | | 200; this device is done: it logged out or handed over |
+| `GET /state` | | 200 `{state, other}`; writes nothing |
+| `POST /release` | | 200; this device logged out |
 | `POST /password` | old_auth, auth, wrapped | 200; 403 `code:"wrong"` |
 | `GET /records` | | 200 `{records:[{id, version, size, at, gone}]}` |
 | `GET /records/<id>` | | the bytes, `X-Wisp-Version` |
@@ -129,33 +143,35 @@ binary values in it base64url without padding; a record's body is the sealed byt
 | `DELETE /records/<id>` | `X-Wisp-Version` as above | 200; the record stays listed as gone |
 | `DELETE /` | auth | 200; everything is erased at once |
 
-**States of a session.** `active`: the one device. `waiting`: logged in, but the other device was seen in the last 45 seconds and
-is still sending; it becomes active when that one releases, 40 seconds after login, or with `/now`. `handover`: the active
-device's state while another waits; it still may write; it must send its changes and `/release` at once. `replaced`: another
-device took over; `other` says which and when. Unknown sessions get 401. While waiting, records can be neither read nor written.
-A replaced session may only `GET /state` and `PUT` version 1 of an id the server never had.
+**States of a session.** `active`: the one device. A login makes its session `active` at once. `replaced`: another device
+logged in since; `other` says which and when. Unknown sessions get 401. A replaced session may only `GET /state` and `PUT`
+version 1 of an id the server never had (a "no" for one it was sending means that it arrived: nobody else writes its ids).
 A new password, by `/password` or `/recover`, shuts out every other session: it hears `replaced`, and every `PUT` of its gets 409
 `{version: 0}` ("not saved"), so it keeps what the server does not have.
 
 Ten wrong passwords or codes lock login for 15 minutes; devices that are logged in are not affected. Requests without a session are limited
 per address (10 a minute, 3 new accounts).
 
-## The device's side of a sync
+## The device's side of a backup
 
-Per profile it keeps: `account_id`, the version it has, and a hash of the content at that version. Order of a sync:
+Per profile it keeps: `account_id`, the version it has, and a hash of the content at that version.
 
-1. `GET /state`. replaced: see above. handover: do 2 and 3 for what changed here, then `/release`, then treat it as replaced.
-2. `GET /records`. For each one with a higher version than here: fetch, check, put in place. A gone one removes the profile here.
-   The server's version wins; a changed local profile whose content equals the server's just takes the version (a lost answer).
+A look (wisp opened or brought to the front): `GET /state`, nothing else. replaced: see above.
+
+A backup, in this order:
+
+1. `GET /state`.
+2. `GET /records`. For each one with a higher version than here: fetch, check, put in place (kept beside, as above, if this one was
+   signed in since its last backup). A gone one removes the profile here, unless it was signed in since. A changed local profile
+   whose content equals the server's just takes the version (a lost answer).
 3. Send every profile whose content hash differs, new ones as version 1, deleted ones as DELETE.
 
-When: at login, at logout, on Sync, every 3 minutes while something changed, when a profile goes to sleep, when the app goes to the
-background or quits (as far as the system allows). While in use, `GET /state` every 30 seconds. After failures wait longer each time, 5
-minutes at most.
+After a failed backup nothing is retried by itself; the next button press, close or leave does it. A login's first download is
+retried until it is through, waiting longer each time, 5 minutes at most. A failed look is retried the same way.
 
-Reading a profile's storage can open hidden pages, so the quiet sync reads only profiles used since the last one. A fetched
+Reading a profile's storage can open hidden pages, so a backup reads only profiles used since the last one and those that are open. A fetched
 profile is put into its web view the first time it is opened; until then the sealed record waits in its folder, so logging in with
-hundreds of profiles is quick. A sync never closes or reloads the page on screen, unless its profile was changed elsewhere.
+hundreds of profiles is quick. A backup never closes or reloads the page on screen, unless its profile was changed elsewhere.
 
 The session and `data` are kept like the platform's other secrets (Keychain on iPhone and Mac, Keystore on Android, DPAPI on Windows),
 on this device only, never in a backup.

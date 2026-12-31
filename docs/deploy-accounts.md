@@ -13,11 +13,26 @@ Nothing here has been run against Cloudflare. It was tried with `wrangler` 4.177
   past them Durable Object requests fail, **share links too**
   ([pricing](https://developers.cloudflare.com/durable-objects/platform/pricing/)):
   - 5 GB stored in all. An account may hold 300 MB, so about 16 full accounts fill it.
-  - 100,000 requests and 100,000 rows written a day. An open app asks every 30 seconds and that writes a row: 2,880 of each a
-    day, so about 34 devices open all day use it up (an estimate from the code, not measured).
+  - 100,000 requests and 100,000 rows written a day. Nothing runs on a timer: see "What the apps ask for" below.
 - **Who may sign up.** Anyone who can reach the address can make an account (3 a minute per address).
 - **iPhone file.** If `dist/wisp-ios.ipa` exists, `site/build.py` puts it on the public website.
 - **Order.** Deploy this before releasing any app that needs an account.
+
+## What the apps ask for
+
+Counted on the local server, 20 profiles of 60 KB in the account. "Object requests" are calls of the `Account` object,
+which Cloudflare counts on its own; a save makes two (one before the body is read).
+
+| What happens | Requests | Object requests | Rows written |
+|---|---|---|---|
+| wisp is opened or comes to the front | 1 | 1 | 0 |
+| A backup with one changed profile | 3 | 4 | 5 |
+| Each further changed profile, deleted profile or changed bookmarks | +1 | +2 (delete: +1) | +4 new, +5 changed; a 6 MB one 15 |
+| A backup from a phone with nothing changed and no page open | 0 | 0 | 0 |
+
+So a device that is opened 10 times and backs up 5 times with 3 changed profiles each makes about 50 object requests and 75
+rows a day, and **800 such accounts stay just inside 100,000 of each** (125 per account). Rows read (about 10 a request, plus
+one per profile listed) are far from their limit of 5,000,000.
 
 ## Cloudflare settings
 

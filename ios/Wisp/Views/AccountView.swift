@@ -257,7 +257,7 @@ private struct RecoverView: View {
             }
             Section { NewPasswordFields(password: $password, again: $again) } footer: { Text("\(AccountKeeper.passwordMin) characters or more. The recovery code stays the same.") }
             Section {
-                Text("Your other device is logged out at once, without being asked for its last changes. Whatever it has not sent yet may be lost.")
+                Text("Your other device is logged out at once. What it has not backed up is not in your account.")
                     .accessibilityIdentifier("recoverLoses")
             }
             Go(title: "Change Password and Log In", busy: busy, problem: problem, action: go)

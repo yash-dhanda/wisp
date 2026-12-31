@@ -88,8 +88,9 @@ Share server check: `node site/worker/test.mjs https://browser.yashnas.xyz`.
 
 ## Accounts (being built since 2026-12-30)
 
-Yash decided: an account for everyone (username, password, recovery code), all profiles in it, one device at a time, sync at
-login, logout and with a button. Design and protocol: `docs/superpowers/specs/2026-12-30-accounts-design.md`. Server:
+Yash decided: an account for everyone (username, password, recovery code), all profiles in it, one device at a time. Since
+2026-12-31 **profiles stay on the device until they are backed up** (button, closing or leaving wisp, login, logout; no
+timers), and a login takes over at once with the last backup. Design and protocol: `docs/superpowers/specs/2026-12-30-accounts-design.md`. Server:
 `site/worker/account.js`, **not deployed**; run it here with `site/worker/dev.sh`, check it with
 `node site/worker/account-test.mjs`. Deploying it, and releasing apps that need it, wait for Yash's yes, server first.
 
@@ -158,6 +159,24 @@ Next, in this order:
 4. After the Worker is deployed, put the accounts build on Yash's iPhone.
 
 `ios/screens.sh` uses the iPhone 15, 16, 17, 17 Pro and 17 Pro Max simulators and removes wisp from them first; use others meanwhile.
+
+### What Android must change to match (backup instead of sync)
+
+The Android app on `next` still speaks the old protocol and does not work with the server as it is now. The rules are in the
+design spec; `ios/Wisp/AccountKeeper.swift` and `src/sync.rs` show them done.
+
+- Session states are only `active` and `replaced`. Remove `waiting`, `handover`, `POST /now`, the 40-second wait and "Don't wait".
+  A login is `active` at once. An answer with another state is unreadable: change nothing.
+- Remove the 30-second check, the 3-minute sync and the sync when a profile sleeps. Back up only if something changed: at the
+  button (now "Back up"), when the app goes to the background, at login and logout. `GET /state` once each time the app is opened
+  or comes to the front.
+- When replaced: remove only profiles in the account unchanged (compare content, open pages too); keep and name the others; send
+  never-backed-up ones as version 1. A 403 for one that was being sent means that it arrived.
+- Before the account's newer copy replaces a profile, or a deletion elsewhere removes it: if it was signed in (cookies or site
+  storage differ from the last backup) keep it under a new id and name. If it had a proxy, lock the account's copy too.
+- Bookmarks added or removed since the last backup are applied on top of the account's.
+- Screens: last backup; what is not backed up, "only on this device"; on the login screen "Press Back Up on your other device
+  first"; on the recovery screen that what the other device had not backed up is not in the account.
 
 ## Rules Yash set (keep them)
 
