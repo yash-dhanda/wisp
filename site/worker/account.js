@@ -56,12 +56,15 @@ export class Account extends DurableObject {
   /**
    * Whether `secret` is the account's `column`. Null when it is; else the answer to give. Wrong passwords are counted.
    * Recovery codes are not, and no lock stops them: nobody can guess 160 random bits, and it is the owner's way in while
-   * a stranger's wrong passwords keep the account locked. `inside`: asked by the one device, which has a count and a
-   * lock of its own, so that a stranger's wrong passwords do not stop it from changing the password.
+   * a stranger's wrong passwords keep the account locked. `inside`: the session of the one device, which has a count and
+   * a lock of its own, so that a stranger's wrong passwords do not stop it from changing the password. Another request
+   * may come in while the secret is hashed, so whether it is still the one device is asked after that.
    */
-  async refuse(column, secret, what, inside = false) {
+  async refuse(column, secret, what, inside) {
     const [count, lock] = inside ? ["in_fails", "in_locked"] : ["fails", "locked"];
     const given = await hash(secret);
+    const out = inside && this.notTheOne(inside);
+    if (out) return out;
     const acc = this.account();
     if (!acc) return wrong(what);
     if (column === "recovery") return same(acc.recovery, given) ? null : wrong(what);
@@ -74,6 +77,13 @@ export class Account extends DurableObject {
     if (fails >= TRIES) this.sql.exec(`UPDATE account SET ${count} = 0, ${lock} = ?`, Date.now() + LOCK_MS);
     else this.sql.exec(`UPDATE account SET ${count} = ?`, fails);
     return wrong(what);
+  }
+
+  /** Null while `id` is the session of the one device, else the answer to give. Read without a wait: nothing comes between this and what follows. */
+  notTheOne(id) {
+    if (!this.account() || !this.sql.exec("SELECT 1 FROM session WHERE id = ?", id).toArray().length) return unknown();
+    const { state, other } = this.describe(id);
+    return state === "active" ? null : no("You logged in on another device.", 403, { state, other });
   }
 
   async login({ auth, device }) {
@@ -164,7 +174,7 @@ export class Account extends DurableObject {
     if (!works) return no("You logged in on another device.", 403, { state, other });
     if (method === "POST" && path === "/password") {
       const a = await hash(body.auth);
-      const refused = await this.refuse("auth", body.old_auth, "password", true);
+      const refused = await this.refuse("auth", body.old_auth, "password", id);
       if (refused) return refused;
       this.sql.exec("UPDATE account SET auth = ?, wrapped = ?", a, body.wrapped);
       this.shutOut(id);
@@ -181,18 +191,34 @@ export class Account extends DurableObject {
 
   record(id) { return this.sql.exec("SELECT * FROM record WHERE id = ?", id).toArray()[0]; }
 
+  /**
+   * How many records are not deleted, and their bytes: kept in a row of its own, for adding them up reads every record.
+   * An account without the row yet is added up once. Whatever changes `record` changes this with it, in one transaction.
+   */
+  total() {
+    this.sql.exec("CREATE TABLE IF NOT EXISTS total (n INTEGER, size INTEGER)");
+    const kept = this.sql.exec("SELECT n, size FROM total").toArray()[0];
+    if (kept) return kept;
+    this.sql.exec("INSERT INTO total SELECT COUNT(*), COALESCE(SUM(size), 0) FROM record WHERE gone = 0");
+    return this.sql.exec("SELECT n, size FROM total").one();
+  }
+
+  /** `n` records and `size` bytes more than before, or fewer. */
+  count(n, size) { this.sql.exec("UPDATE total SET n = n + ?, size = size + ?", n, size); }
+
   /** A new version of a record: exactly one more than the last. A replaced device may only add what was never here. */
   put(id, version, bytes, works) {
     const old = this.record(id);
     if (!works && old) return no("You logged in on another device.", 403, { state: "replaced" });
     if (version !== (old?.version ?? 0) + 1) return no("Another version was saved first.", 409, { version: old?.version ?? 0 });
-    const sum = this.sql.exec("SELECT COUNT(*) AS n, COALESCE(SUM(size), 0) AS size FROM record WHERE gone = 0 AND id != ?", id).one();
-    if (sum.n >= MAX_RECORDS) return no(`An account holds ${MAX_RECORDS} profiles at most.`, 413, { code: "full" });
-    if (sum.size + bytes.byteLength > MAX_ACCOUNT) return no("This account is full (300 MB).", 413, { code: "full" });
+    const sum = this.total(), had = old && !old.gone ? 1 : 0, freed = had ? old.size : 0; // what this one takes the place of
+    if (sum.n - had >= MAX_RECORDS) return no(`An account holds ${MAX_RECORDS} profiles at most.`, 413, { code: "full" });
+    if (sum.size - freed + bytes.byteLength > MAX_ACCOUNT) return no("This account is full (300 MB).", 413, { code: "full" });
     this.ctx.storage.transactionSync(() => {
       this.sql.exec("DELETE FROM part WHERE id = ?", id);
       for (let n = 0; n * CHUNK < bytes.byteLength; n++) this.sql.exec("INSERT INTO part VALUES (?, ?, ?)", id, n, bytes.slice(n * CHUNK, (n + 1) * CHUNK));
       this.sql.exec("INSERT OR REPLACE INTO record VALUES (?, ?, ?, ?, 0)", id, version, bytes.byteLength, Date.now());
+      this.count(1 - had, bytes.byteLength - freed);
     });
     return ok({ version });
   }
@@ -211,7 +237,9 @@ export class Account extends DurableObject {
     if (!old) return no("Not found", 404);
     if (old.gone) return ok({ version: old.version });
     if (version !== old.version + 1) return no("Another version was saved first.", 409, { version: old.version });
+    this.total(); // first: an account without one yet is added up with this record still in it
     this.ctx.storage.transactionSync(() => {
+      this.count(-1, -old.size);
       this.sql.exec("DELETE FROM part WHERE id = ?", id);
       this.sql.exec("UPDATE record SET version = ?, size = 0, at = ?, gone = 1 WHERE id = ?", version, Date.now(), id);
     });
@@ -223,7 +251,7 @@ export class Account extends DurableObject {
     const s = await this.session(token);
     if (!s) return unknown();
     if (s.state !== "active") return no("You logged in on another device.", 403, { state: s.state });
-    const refused = await this.refuse("auth", auth, "password", true);
+    const refused = await this.refuse("auth", auth, "password", s.id);
     if (refused) return refused;
     await this.ctx.storage.deleteAll();
     return ok();
