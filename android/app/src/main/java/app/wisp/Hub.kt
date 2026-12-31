@@ -139,6 +139,10 @@ data class HubState(
     val update: String? = null,
     val updating: Boolean = false,
     val updateChecks: Boolean = true,
+    /** Whether the script button is there, the websites it always runs on, and whether it runs on the page on screen. */
+    val scriptButton: Boolean = true,
+    val scriptSites: List<String> = emptyList(),
+    val scriptRunning: Boolean = false,
     /** The Share sheet, and a shared profile that someone sent. */
     val shareOut: ShareOut? = null,
     val shareIn: ShareIn? = null,
@@ -229,6 +233,16 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
     private var scriptBusy: String? = null
     private var offerGen = 0
     private var fullscreenOn = false
+    // ---- the script button and the console (state) ----
+    private var buttonOn = profiles.setting("script_button") != 0L
+    private var buttonSites = profiles.scriptSites()
+    /** Per profile: what a click of the button chose, and on which website. Gone when the profile leaves it. */
+    private val clicked = HashMap<String, Pair<String, Boolean>>()
+    private val _consoleSeq = MutableStateFlow(0L)
+    /** Changes when a console has a new line. */
+    val consoleSeq: StateFlow<Long> = _consoleSeq
+    private var consoleQueued = false
+    private val consoleTick = Runnable { consoleQueued = false; _consoleSeq.value++ }
     internal var updateSite = UPDATE_SITE
     private var release: Release? = null
     private var dismissedUpdate: String? = null
@@ -349,6 +363,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
 
     private fun drop(name: String) {
         val l = live.remove(name) ?: return
+        clicked.remove(name)
         guarded("flushValues") { l.page.bridge?.flush() }
         guarded("removeView") { (l.page.view.parent as? ViewGroup)?.removeView(l.page.view) }
         l.page.view.destroy() // first: a dead WebView must never be left alive by a later failure
@@ -864,6 +879,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
     }
     override fun onUrl(profile: String, url: String) {
         if (url.startsWith("http") && lastUrls[profile] != url) { lastUrls[profile] = url; profiles.setLastUrl(profile, url); loginsChanged(profile) }
+        syncButton(profile)
         publish()
     }
     override fun onProgress(profile: String, percent: Int) { live[profile]?.progress = percent; if (profile == active) publish() }
@@ -962,6 +978,78 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
         owners[id] = profile
         loginAnswered = true
         return id to f.token
+    }
+
+    // ---- the script button ----
+
+    private fun websiteOf(name: String) = live[name]?.page?.url?.takeIf { it.startsWith("http") }?.let(::hostOf)?.let(::bareHost)
+
+    private fun runsButton(name: String): Boolean {
+        val host = websiteOf(name) ?: return false
+        return buttonOn && (clicked[name]?.takeIf { it.first == host }?.second ?: (host in buttonSites))
+    }
+
+    /** Start or stop the script in `name`'s page, as the button and the list say now. */
+    private fun syncButton(name: String) {
+        val page = live[name]?.page ?: return
+        val host = websiteOf(name)
+        if (clicked[name]?.first != host) clicked.remove(name)
+        guarded("script button") { page.view.evaluateJavascript(if (host != null && runsButton(name)) scriptStartJs(host, page.buttonKey) else scriptStopJs(page.buttonKey), null) }
+    }
+
+    /** A click of the button: the page on screen, in this profile only, while it stays on this website. */
+    fun toggleScriptButton() {
+        val name = active ?: return
+        val host = websiteOf(name) ?: return
+        if (!buttonOn) return
+        clicked[name] = host to !runsButton(name)
+        syncButton(name)
+        publish()
+    }
+
+    fun setScriptButton(on: Boolean) {
+        profiles.setSetting("script_button", if (on) null else 0)
+        buttonOn = on
+        clicked.clear()
+        live.keys.toList().forEach(::syncButton)
+        publish()
+    }
+
+    /** Add the website of a pasted link to the list. Returns why not, or null. */
+    fun addScriptSite(typed: String): String? {
+        val host = listedHost(typed) ?: return "That is not a website address."
+        saveScriptSites((buttonSites + host).distinct().sorted(), host)
+        return null
+    }
+
+    fun removeScriptSite(host: String) = saveScriptSites(buttonSites - host, host)
+
+    private fun saveScriptSites(next: List<String>, changed: String) {
+        runCatching { profiles.saveScriptSites(next) }.onFailure { message = "Could not save the list: ${it.message}"; return publish() }
+        buttonSites = next
+        for (n in live.keys.toList()) { if (clicked[n]?.first == changed) clicked.remove(n); syncButton(n) }
+        publish()
+    }
+
+    // ---- the console ----
+
+    override fun onConsole(profile: String, kind: String, text: String) {
+        val page = live[profile]?.page ?: return
+        page.console.add(kind, text)
+        // A page can write thousands of lines a second: the screen hears of them ten times a second.
+        if (!consoleQueued) { consoleQueued = true; main.postDelayed(consoleTick, 100) }
+    }
+
+    fun consoleLines(name: String): List<ConsoleLine> = live[name]?.page?.console?.all().orEmpty()
+    fun clearConsole() { live[active]?.page?.console?.clear(); _consoleSeq.value++ }
+
+    /** Run what was typed in the page on screen, as its own code. An error in it arrives as a line of the console. */
+    fun runInConsole(code: String) {
+        val name = active ?: return
+        val page = live[name]?.page ?: return
+        if (code.isBlank()) return
+        onConsole(name, "in", code)
+        page.view.evaluateJavascript(code) { value -> if (value != null && value != "null") onConsole(name, "out", value) }
     }
 
     override fun onScriptText(profile: String, url: String, text: String) {
@@ -1511,6 +1599,9 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
             pullRefresh = pullOn(),
             scripts = scripts.list().map { ScriptInfo(it.id, it.meta.name, it.meta.version, it.meta.description, it.enabled, it.off, scriptUrl(it) != null) },
             offer = offer, commands = commands,
+            scriptButton = buttonOn,
+            scriptSites = buttonSites,
+            scriptRunning = active?.let { runsButton(it) } ?: false,
             scriptBusy = scriptBusy,
             update = release?.version?.takeIf { it != dismissedUpdate && updatesOn() },
             updating = updating,

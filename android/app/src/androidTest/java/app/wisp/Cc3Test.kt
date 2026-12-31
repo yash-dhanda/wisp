@@ -155,4 +155,25 @@ class Cc3Test {
         val withLogin = all.filter { it.head.header("Proxy-Authorization") != null }
         assertTrue("requests: ${all.map { "#${it.socket} ${it.head.first} auth=${it.head.header("Proxy-Authorization")?.take(14)}" }}", withLogin.isEmpty())
     }
+
+    /** The same with an address that never answers: the page keeps running over it and can change its title while it is pending. */
+    @Test fun e_aPendingAddressThatNeverAnswersIsNotNamed() {
+        val silent = Server { Thread.sleep(60_000); "" }
+        val evil = Server { ok("<title>evil</title><h1 id=x>EVIL PAGE</h1><script>setTimeout(()=>{location='http://localhost:${silent.port}/never';" +
+            "setTimeout(()=>{document.title='still evil';history.replaceState(null,'','/moved')},1500)},1500)</script>") }
+        val hub = hubAt("silent")
+        main { hub.profiles.create("n"); hub.profiles.setLastUrl("n", "http://$own:${evil.port}/evil"); hub.open("n") }
+        waitFor("the second address to be asked") { silent.saw("/never").isNotEmpty() }
+        SystemClock.sleep(4_000)
+        main { hub.publish() }
+        val shown = main { hub.state.value.sites["n"].orEmpty() }
+        val onScreen = js(hub, "n", "location.host+location.pathname+' '+document.getElementById('x').textContent")
+        val history = main { hub.profiles.history("n") }
+        val kept = main { hub.profiles.lastUrl("n").orEmpty() }
+        main { hub.sleep("n"); hub.delete("n") }
+        val says = "page on screen: $onScreen; history: $history; kept: $kept; address bar: $shown"
+        assertEquals(says, own, hostOf(shown))
+        assertEquals(says, own, hostOf(kept))
+        assertTrue(says, history.all { hostOf(it.url) == own })
+    }
 }

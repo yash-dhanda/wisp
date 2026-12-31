@@ -53,6 +53,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.wisp.Hub
 import app.wisp.HubState
+import app.wisp.SCRIPT_BUTTON_ABOUT
 import app.wisp.dnsLabel
 import app.wisp.formatBytes
 import app.wisp.hostOf
@@ -61,7 +62,7 @@ import kotlinx.coroutines.launch
 /** The button at the end of the bar and the sheet it opens: this page, this profile, wisp, and a second page with wisp's settings. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun Menu(hub: Hub, s: HubState, onFind: () -> Unit, onBattery: () -> Unit, onShare: () -> Unit, onElsewhere: () -> Unit, onDownloads: () -> Unit, onPrint: () -> Unit, onDefault: () -> Unit) {
+fun Menu(hub: Hub, s: HubState, onFind: () -> Unit, onConsole: () -> Unit, onBattery: () -> Unit, onShare: () -> Unit, onElsewhere: () -> Unit, onDownloads: () -> Unit, onPrint: () -> Unit, onDefault: () -> Unit) {
     var open by remember { mutableStateOf(false) }
     LaunchedEffect(open) { if (open) hub.readScriptMenu() }
     var settings by remember { mutableStateOf(false) }
@@ -73,6 +74,7 @@ fun Menu(hub: Hub, s: HubState, onFind: () -> Unit, onBattery: () -> Unit, onSha
     var pagesOpen by remember { mutableStateOf(false) }
     var dnsOpen by remember { mutableStateOf(false) }
     var accountOpen by remember { mutableStateOf(false) }
+    var sitesOpen by remember { mutableStateOf(false) }
     val active = s.active
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
@@ -91,7 +93,7 @@ fun Menu(hub: Hub, s: HubState, onFind: () -> Unit, onBattery: () -> Unit, onSha
                     IconButton(onClick = { settings = false }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back to the menu") }
                     Text("Settings", style = MaterialTheme.typography.titleLarge, modifier = Modifier.semantics { heading() })
                 }
-                Settings(hub, s, onBattery = then(onBattery), onDefault = then(onDefault), onDns = then { dnsOpen = true }, onAccount = then { accountOpen = true })
+                Settings(hub, s, onBattery = then(onBattery), onDefault = then(onDefault), onDns = then { dnsOpen = true }, onAccount = then { accountOpen = true }, onSites = then { sitesOpen = true })
             } else {
                 val here = active?.let { s.sites[it] }?.takeIf { it.startsWith("http") }
                 if (active != null) Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -125,6 +127,7 @@ fun Menu(hub: Hub, s: HubState, onFind: () -> Unit, onBattery: () -> Unit, onSha
                     if (here != null) Toggle("Block ads and trackers", if (!s.adsBlocked) "Off on this site" else if (s.stopped == 1) "1 stopped on this page" else "${s.stopped} stopped on this page", s.adsBlocked) { hub.setAdsBlocked(active, it) }
                     Line("Open in another profile", null, enabled = here != null, onClick = then(onElsewhere))
                     Line("Print or save as PDF", null, enabled = here != null, onClick = then(onPrint))
+                    Line("Console", "What this page logs, and a line of code to run in it", more = false, onClick = then(onConsole))
                     if (here != null && here == s.home) Line("New profiles start on search", "They start on this page now", more = false, onClick = then { hub.setHome(null) })
                     else Line("New profiles start on this page", null, enabled = here != null, more = false, onClick = then { hub.setHome(here) })
                 }
@@ -141,6 +144,7 @@ fun Menu(hub: Hub, s: HubState, onFind: () -> Unit, onBattery: () -> Unit, onSha
     }
     if (accountOpen) AccountDialog(hub, s.account) { accountOpen = false }
     if (pagesOpen) PagesScreen(hub, s) { pagesOpen = false }
+    if (sitesOpen) ScriptSitesDialog(hub, s.scriptSites) { sitesOpen = false }
     if (dnsOpen) DnsDialog(hub, s.dns) { dnsOpen = false }
     if (scriptsOpen) ScriptsScreen(hub, s) { scriptsOpen = false }
     if (dataOpen && active != null) DataDialog(hub, s, active) { dataOpen = false }
@@ -151,11 +155,13 @@ fun Menu(hub: Hub, s: HubState, onFind: () -> Unit, onBattery: () -> Unit, onSha
 
 /** What holds for all profiles. Changes show at once and the sheet stays open. */
 @Composable
-private fun Settings(hub: Hub, s: HubState, onBattery: () -> Unit, onDefault: () -> Unit, onDns: () -> Unit, onAccount: () -> Unit) {
+private fun Settings(hub: Hub, s: HubState, onBattery: () -> Unit, onDefault: () -> Unit, onDns: () -> Unit, onAccount: () -> Unit, onSites: () -> Unit) {
     if (s.account.active) Line("Account: ${s.account.user}", "Back up, password, log out", onClick = onAccount)
     Line("Make wisp the default browser", "Links from other apps then ask which profile to open them in", onClick = onDefault)
     Toggle("Search with Google", "Off: DuckDuckGo", s.google) { hub.setGoogle(it) }
     Line("DNS: ${dnsLabel(s.dns)}", "Who finds the address of a site, for profiles without a proxy", onClick = onDns)
+    Toggle("Script button", SCRIPT_BUTTON_ABOUT, s.scriptButton) { hub.setScriptButton(it) }
+    if (s.scriptButton) Line("Websites where it always runs", if (s.scriptSites.isEmpty()) "None" else s.scriptSites.joinToString(), onClick = onSites)
     Toggle("Pull down to refresh", "At the top of a page", s.pullRefresh) { hub.setPull(it) }
     Toggle("Count data for every profile", "Profiles with a proxy are always counted", s.countAll) { hub.setCountAll(it) }
     Toggle("Check for updates", "wisp asks browser.yashnas.xyz directly, not through a profile's proxy", s.updateChecks) { hub.setUpdateChecks(it) }
@@ -199,7 +205,7 @@ private fun Line(title: String, about: String?, enabled: Boolean = true, warn: B
 }
 
 @Composable
-private fun Toggle(title: String, about: String, on: Boolean, onChange: (Boolean) -> Unit) {
+internal fun Toggle(title: String, about: String, on: Boolean, onChange: (Boolean) -> Unit) {
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).toggleable(on, role = Role.Switch, onValueChange = onChange).heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,

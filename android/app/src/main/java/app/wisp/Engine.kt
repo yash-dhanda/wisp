@@ -18,6 +18,7 @@ import android.webkit.SslErrorHandler
 import android.webkit.ValueCallback
 import android.webkit.JsPromptResult
 import android.webkit.JsResult
+import android.webkit.ConsoleMessage
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -70,6 +71,8 @@ interface PageEvents {
     fun onLoadError(profile: String, description: String)
     /** A page whose address ends in .user.js finished loading; `text` is what it shows. The Hub offers to install it. */
     fun onScriptText(profile: String, url: String, text: String)
+    /** A line the page (or a frame of it) wrote to its console. `kind` as in [ConsoleLine]. */
+    fun onConsole(profile: String, kind: String, text: String)
 }
 
 /** One profile's page. `url` and `lite` are read by the request filter on WebView's own thread. */
@@ -89,6 +92,9 @@ class Page(val view: WebView) {
     var bridgeName: String? = null
     /** What wisp shows the scripts' menu commands to. */
     var menuKey = ""
+    /** Where the script button's timer is kept in the page: named at random. */
+    val buttonKey = "w" + java.util.UUID.randomUUID().toString().replace("-", "").take(14)
+    val console = ConsoleLog()
     val scriptHandles = mutableListOf<ScriptHandler>()
     // Pull to refresh must stay out of a pinch and out of a zoomed-in page. Main thread only.
     var pinching = false
@@ -365,6 +371,13 @@ object Engine {
             }
         }
         view.webChromeClient = object : WebChromeClient() {
+            // Kept for wisp's console, and not passed on to the phone's log.
+            override fun onConsoleMessage(m: ConsoleMessage): Boolean {
+                val kind = when (m.messageLevel()) { ConsoleMessage.MessageLevel.ERROR -> "error"; ConsoleMessage.MessageLevel.WARNING -> "warn"; else -> "log" }
+                val at = m.sourceId().orEmpty().let { if (it.isEmpty()) "" else "  (${it.substringBefore('?').substringAfterLast('/').ifEmpty { it }.take(80)}:${m.lineNumber()})" }
+                guarded("onConsole") { events.onConsole(profile, kind, m.message().orEmpty() + at) }
+                return true
+            }
             override fun onShowFileChooser(v: WebView, cb: ValueCallback<Array<Uri>>, params: FileChooserParams) =
                 events.onFileChooser(profile, cb, params)
 
