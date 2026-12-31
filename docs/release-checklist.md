@@ -31,18 +31,21 @@ Nothing is deployed or published without your yes. Each numbered step below is a
 ### Android
 In this order. Nothing here is published until step 7.
 
-1. **The signing key.** It has not been found since the Linux laptop was moved to Windows (HANDOFF, Open points). Without
-   it the update does not install over the released app, and people would have to uninstall, which deletes their profiles.
-   Do not release before this is settled.
+1. **The signing key.** The old one was not found; a new one was made (HANDOFF, Open points). The update does **not**
+   install over 0.3.1 or older: people have to uninstall, which deletes their profiles. The release notes say so. Read
+   that paragraph and decide before releasing.
 2. The account server the app talks to is the one that is deployed (step 1 of "What you approve").
-3. Raise `versionName` from 0.3.1 (released) to 0.4.0 and `versionCode` from 17 to 18 in `android/app/build.gradle.kts`.
+3. `versionName` 0.4.0 and `versionCode` 18 are in `android/app/build.gradle.kts` (done).
 4. Unit tests (`testReleaseUnitTest`) and device tests on Android 14 and on Android 16. `MeetTest` with
    `wisp --apptest iphone` on a computer: one account both ways.
-5. Build the signed file with `scripts/build-android.sh` (`dist/wisp-android.apk`); note its sha256. `scripts/test-android.sh`
+5. Build the signed file with `scripts/build-android.sh` (`dist/wisp-android.apk`); it asks for the key's password, prints
+   the certificate and copies the file only if it is wisp's. On the Windows PC, in Git Bash, in the repo:
+   `JAVA_HOME=C:/Users/yashl/android-tools/jdk/jdk-17.0.21.1+2 ANDROID_HOME=C:/Users/yashl/android-tools/sdk scripts/build-android.sh`.
+   Note its sha256. `scripts/test-android.sh`
    also starts the signed, shrunk app on an emulator.
-6. **On a real phone**, with a test account, the signed file installed over 0.3.1 that has a signed-in profile and a proxied
-   one: it asks for an account, both profiles move in still signed in, the proxied one shows the proxy's address, and with
-   the proxy stopped its page fails. Sleep all profiles, sign in nowhere new, change a bookmark, leave wisp at once, wait a
+6. **On a real phone**, with a test account: on 0.3.1 with a signed-in profile and a proxied one, share both to yourself,
+   uninstall, install the signed file, make the account and open the links (not tried yet). Both arrive signed in, the
+   proxied one shows the proxy's address, and with the proxy stopped its page fails. Sleep all profiles, sign in nowhere new, change a bookmark, leave wisp at once, wait a
    minute: the other device has the change (Android may freeze an app with nothing awake before the backup ends).
 7. Release with tag `android-0.4.0`, asset `wisp-android.apk`, the text under `---` in
    [drafts/release-notes-android.md](drafts/release-notes-android.md). Then build and deploy the website (step 4 above),
