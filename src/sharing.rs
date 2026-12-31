@@ -718,7 +718,7 @@ impl App {
         let js = if round.writing {
             let items: Vec<String> = items.iter().map(|(k, v)| format!("[{},{}]", js_string(k), js_string(v))).collect();
             // Only on the site it belongs to, whatever page came up.
-            format!("(o=>{{let r='ok';try{{if(location.origin==={})for(const [k,v] of o)localStorage.setItem(k,v)}}catch(e){{r='full'}}return JSON.stringify([location.origin,r])}})([{}])", js_string(origin), items.join(","))
+            format!("(o=>{{let r='ok';try{{if(location.origin==={}){{localStorage.clear();for(const [k,v] of o)localStorage.setItem(k,v)}}}}catch(e){{r='full'}}return JSON.stringify([location.origin,r])}})([{}])", js_string(origin), items.join(","))
         } else {
             READ_SITE.to_string()
         };
@@ -788,6 +788,9 @@ impl App {
                 // It may have been in this folder before: a login it has left since must not come back.
                 #[cfg(windows)]
                 let _ = crate::win::drop_cookies(&porter.view);
+                // Nor what a site has deleted from its storage since. Refused, each site is still emptied as it is written.
+                #[cfg(windows)]
+                let _ = crate::win::drop_saved(&porter.view, SITE_LIMIT);
                 cookies.retain(|c| c.expires == 0 || c.expires > now());
                 let refused = cookies.len() - put_cookies(&porter.view, &cookies)?;
                 self.begin(id, &name, porter, got, true, Then::Moved { wake, seen, lost: missed, refused, to })

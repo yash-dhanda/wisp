@@ -820,6 +820,34 @@ impl Lab {
                 }
             }
             ensure(wrong.is_empty(), &wrong.join("; "))
+        })?;
+        // On Windows it goes back to a folder it was in before.
+        self.check("what a site deleted while the proxy was on does not come back when it is taken off", |lab| {
+            let (port, _got) = kept_open().map_err(|e| e.to_string())?;
+            let proxy = relay::upstream(Kind::Http, port, "alice", "s3cret");
+            let at = lab.site.base();
+            lab.say("newprofile:left\tnone\t\t\t\t")?;
+            lab.say(&format!("go:{at}/saved"))?;
+            lab.idle(1000);
+            lab.settled("left")?;
+            for (js, to) in [
+                ("localStorage.setItem('login','old');localStorage.setItem('k','one');document.cookie='sid=1; path=/; max-age=3600'", format!("http\t127.0.0.1\t{}\talice\ts3cret", proxy.port)),
+                ("localStorage.removeItem('login');localStorage.setItem('k','two')", "none\t\t\t\t".to_string()),
+            ] {
+                lab.act(|app| app.live.get("left").map(|p| p.view.evaluate_script(js)))?;
+                lab.idle(1500);
+                lab.say(&format!("netset:left\t{to}"))?;
+                lab.until("the profile to be back", |app, _| (app.live.contains_key("left") && !app.sharing.busy()).then_some(()))?;
+                lab.settled("left")?;
+            }
+            let (tx, rx) = std::sync::mpsc::channel();
+            lab.act(|app| app.read_logins("left", tx).map_err(|e| e.to_string()))??;
+            let now = lab.until("what it has saved", |_, _| rx.try_recv().ok())?;
+            let crate::syncing::Read::Now(now) = now else { return Err("what it has saved could not be read".into()) };
+            let saved = now.logins.ok_or("no logins were read")?.storage;
+            let items = saved.iter().find(|(o, _)| *o == at).map(|(_, items)| items.clone()).unwrap_or_default();
+            ensure(items == [("k".to_string(), "two".to_string())], &format!("it has {items:?}"))?;
+            lab.say("del:left")
         })
     }
 }

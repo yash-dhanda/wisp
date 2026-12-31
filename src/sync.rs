@@ -2123,6 +2123,17 @@ mod tests {
         }
     }
 
+    /// The list is as it should be, and only the download is an older copy.
+    #[test]
+    fn an_older_copy_of_the_bookmarks_that_comes_as_the_newest_is_refused() {
+        let wire = Fake::default();
+        let (mut a, (_, bytes, _)) = saved_twice(&wire);
+        let had = a.files.item(None).version;
+        wire.kept.lock().unwrap().records.insert(COMMON.into(), (had + 1, bytes, false));
+        named(a.sync(&wire, Goal::Full));
+        assert_eq!((marks(&a), a.files.item(None).version), (vec!["new".to_string()], had));
+    }
+
     #[test]
     fn a_server_that_is_right_again_is_believed_again() {
         let wire = Fake::default();

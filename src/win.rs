@@ -413,6 +413,26 @@ pub fn drop_cookies(view: &wry::WebView) -> windows_core::Result<()> {
     unsafe { view.webview().cast::<ICoreWebView2_2>()?.CookieManager()?.DeleteAllCookies() }
 }
 
+/// Remove what every site has in local storage in this webview's profile, and wait until it is gone.
+pub fn drop_saved(view: &wry::WebView, limit: std::time::Duration) -> Result<(), String> {
+    use webview2_com::{ClearBrowsingDataCompletedHandler, Microsoft::Web::WebView2::Win32::*};
+    use windows_core::Interface;
+    use wry::WebViewExtWindows;
+    let (tx, rx) = std::sync::mpsc::channel();
+    // SAFETY: COM calls on the thread that made the webview.
+    let ask = || unsafe {
+        view.webview().cast::<ICoreWebView2_13>()?.Profile()?.cast::<ICoreWebView2Profile2>()?.ClearBrowsingData(
+            COREWEBVIEW2_BROWSING_DATA_KINDS_LOCAL_STORAGE,
+            &ClearBrowsingDataCompletedHandler::create(Box::new(move |done| {
+                let _ = tx.send(done);
+                Ok(())
+            })),
+        )
+    };
+    ask().map_err(|e| e.to_string())?;
+    wait(&rx, limit).ok_or("the browser did not answer")?.map_err(|e| e.to_string())
+}
+
 /// Put one cookie into this webview's profile.
 pub fn set_cookie(view: &wry::WebView, c: &crate::share::Cookie) -> windows_core::Result<()> {
     use webview2_com::Microsoft::Web::WebView2::Win32::*;
