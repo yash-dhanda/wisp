@@ -472,6 +472,31 @@ pub fn proxy_login(view: &wry::WebView, proxy: &Proxy) -> windows_core::Result<(
     unsafe { view.webview().cast::<ICoreWebView2_10>()?.add_BasicAuthenticationRequested(&handler, &mut token) }
 }
 
+/// How many addresses `no_other_apps` has kept from another app, for `--apptest`.
+pub static HELD: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Keep a proxied profile's page from handing an address to another app (`mailto:`, `microsoft-edge:`,
+/// an app's own scheme), which would connect its own way. WebView2 asks about it here for the page
+/// and its frames, before its own "open this app?" box and also where the user once ticked "always
+/// allow": cancelled, nothing is shown and nothing opens, as on macOS. New windows need nothing here,
+/// wry refuses them all. An error means this WebView2 runtime cannot raise the event (older than
+/// 1.0.1823.32), so the profile must not open.
+pub fn no_other_apps(view: &wry::WebView) -> windows_core::Result<()> {
+    use webview2_com::{LaunchingExternalUriSchemeEventHandler, Microsoft::Web::WebView2::Win32::ICoreWebView2_18};
+    use windows_core::Interface;
+    use wry::WebViewExtWindows;
+    let handler = LaunchingExternalUriSchemeEventHandler::create(Box::new(|_, args| {
+        let Some(args) = args else { return Ok(()) };
+        // SAFETY: a setter of the event's own args, on the thread that made the webview.
+        unsafe { args.SetCancel(true)? };
+        HELD.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
+    }));
+    let mut token = 0;
+    // SAFETY: COM call on the thread that made the webview, as wry makes them.
+    unsafe { view.webview().cast::<ICoreWebView2_18>()?.add_LaunchingExternalUriScheme(&handler, &mut token) }
+}
+
 /// Remove a deleted profile's site data now, and again at the next start: the shared browser
 /// process may still hold the profile and write files back after a removal that looked done.
 /// `data` is the profile's `DATA_FILE` as read, one folder per line. Only a profile folder inside

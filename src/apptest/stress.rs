@@ -260,7 +260,7 @@ impl Lab {
         let start = Instant::now();
         let done = self.act(|app| app.account_quit())?;
         ensure(!done, "it did not wait for the changes")?;
-        self.within(LONG, "wisp to end", |app, _| app.account.quit_now().then_some(()))?;
+        self.within(LONG, "wisp to end", |app, _| app.account.quit_now(app.sharing.moves()).then_some(()))?;
         let (took, left) = (start.elapsed().as_secs_f32(), self.app.account.files.unsaved().len());
         ensure(took < 12.0, &format!("the quit took {took:.1} s"))?;
         println!("ok  a quit with {all} changed profiles takes {took:.1} s and leaves {left} for later");

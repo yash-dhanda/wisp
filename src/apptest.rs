@@ -295,6 +295,9 @@ impl Lab {
             lab.shows("X.view", "got")?;
             lab.holds("$('x-got').innerText.includes('127.0.0.1') && $('x-got').innerText.includes('giver')")?;
             ensure(lab.app.names() == ["giver"], "added before the user said so")?;
+            let id = crate::share::parse_link(&link).ok_or("missing link")?.0;
+            ensure(lab.site.shares.lock().unwrap().contains_key(&id), "preview spent the link")?;
+
             let from = lab.site.seen().len();
             lab.click("$('x-accept').click()")?;
             lab.shows("X.view", "done")?;
@@ -388,6 +391,8 @@ impl Lab {
             lab.click("shareClose()")?;
             lab.click(&format!("$('o-add').click(); $('x-paste').value='giver: {}\\ngiver-2: {}'; $('x-paste-go').click()", links[0], links[1]))?;
             lab.shows("X.view + ' ' + $('x-count').textContent", "ask Link 1 of 2")?;
+            lab.act(|app| app.share_offer(&links[1]))?;
+            lab.shows("X.view + ' ' + $('x-count').textContent", "ask Link 1 of 2")?;
             lab.idle(300);
             ensure(links.iter().all(|l| open(lab, l).is_some()), "a link was fetched before the user said so")?;
             lab.click("$('x-ask-view').querySelector('[data-x=\"close\"]').click()")?;
@@ -477,6 +482,36 @@ impl Lab {
         })
     }
 
+    /// Another app would connect its own way, so a proxied page's address for one goes nowhere: asked
+    /// by the page, by its `window.open` and by a frame. Each as if the user had clicked, or the browser
+    /// itself drops all but the first. Should this fail, the browser's "open this app?" box stays up.
+    #[cfg(windows)]
+    fn no_other_apps(&mut self, name: &str) -> Check {
+        use std::sync::atomic::Ordering::SeqCst;
+        use webview2_com::CallDevToolsProtocolMethodCompletedHandler;
+        use windows_core::HSTRING;
+        use wry::WebViewExtWindows;
+        let ways = [
+            ("page", "location.href='mailto:a@example.com'"),
+            ("window.open", "window.open('mailto:b@example.com')"),
+            ("frame", "const f=document.createElement('iframe');document.body.append(f);f.contentWindow.eval('location.href=`mailto:c@example.com`')"),
+        ];
+        for (way, code) in ways {
+            self.check(&format!("a {name} profile's {way} opens no other app"), |lab| {
+                let before = crate::win::HELD.load(SeqCst);
+                let ask = format!(r#"{{"expression":"{code}","userGesture":true}}"#);
+                lab.act(|app| {
+                    let done = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_, _| Ok(())));
+                    // SAFETY: COM call on the thread that made the webview, with strings that outlive it.
+                    unsafe { app.live[name].view.webview().CallDevToolsProtocolMethod(&HSTRING::from("Runtime.evaluate"), &HSTRING::from(ask.as_str()), &done) }
+                        .map_err(|e| e.to_string())
+                })??;
+                lab.until("the launch to be cancelled", |_, _| (crate::win::HELD.load(SeqCst) > before).then_some(()))
+            })?;
+        }
+        Ok(())
+    }
+
     fn silent(&mut self, name: &str) -> Check {
         self.check(&format!("a page behind a {name} proxy sends no UDP past it"), |lab| {
             // An ear of its own: a profile closed just now can still be heard retrying at another one.
@@ -540,6 +575,8 @@ impl Lab {
             if cfg!(windows) && ear.is_some() {
                 self.silent(name)?;
             }
+            #[cfg(windows)]
+            self.no_other_apps(name)?;
             if cfg!(windows) {
                 self.check(&format!("a page behind a {name} proxy reaches this PC only through it"), |lab| {
                     let from = lab.site.seen().len();
@@ -894,6 +931,9 @@ impl Lab {
             lab.holds("$('a-err').textContent.includes('not the same')")?;
             lab.click(&format!("$('a-new-pass').value=$('a-new-pass2').value='{password}'; $('a-make-go').click()"))?;
             lab.holds("$('a-new-pass').value === '' && $('a-new-pass2').value === ''")?;
+            lab.within(Duration::from_secs(60), "the recovery code from the server", |app, _| {
+                app.account_state().contains("\"gate\":\"code\"").then_some(())
+            })?;
             lab.shows("[A.view, $('a-code-go').disabled].join()", "code,true")?;
             code = lab.js("return $('a-code').textContent")?;
             ensure(crate::account::recovery_read(&code).is_some(), "that is no recovery code")?;
@@ -963,7 +1003,7 @@ impl Lab {
             #[cfg(target_os = "macos")]
             let now = {
                 ensure(lab.act(|_| crate::mac::quit::ask())? == crate::mac::quit::LATER, "Quit from the Dock would end wisp with that unsent")?;
-                lab.until("the Quit to reach wisp", |app, _| app.by_dock.then(|| app.account.quit_now()))?
+                lab.until("the Quit to reach wisp", |app, _| app.by_dock.then(|| app.account.quit_now(app.sharing.moves())))?
             };
             #[cfg(not(target_os = "macos"))]
             let now = lab.act(|app| {
@@ -971,7 +1011,7 @@ impl Lab {
                 app.account_quit()
             })?;
             ensure(!now, "it did not wait for the last change")?;
-            lab.within(Duration::from_secs(12), "wisp to end", |app, _| app.account.quit_now().then_some(()))?;
+            lab.within(Duration::from_secs(12), "wisp to end", |app, _| app.account.quit_now(app.sharing.moves()).then_some(()))?;
             ensure(lab.app.account.files.unsaved().is_empty(), &format!("not sent: {:?}", lab.app.account.files.unsaved()))?;
             lab.act(App::close_all)?;
             lab.idle(300);
@@ -1399,7 +1439,7 @@ fn answer(mut s: TcpStream, seen: &Mutex<Vec<(String, String)>>, shares: &Mutex<
             }
         }
         let mut shares = shares.lock().unwrap();
-        let id = rest.trim_start_matches('/').trim_end_matches("/take").to_string();
+        let (id, action) = rest.trim_start_matches('/').split_once('/').unwrap_or((rest.trim_start_matches('/'), ""));
         let gone = br#"{"error":"This link was opened already, cancelled, or has run out, so the profile is gone."}"#.to_vec();
         match method {
             "POST" if rest.is_empty() && (limit.refuses()) => {
@@ -1412,11 +1452,16 @@ fn answer(mut s: TcpStream, seen: &Mutex<Vec<(String, String)>>, shares: &Mutex<
                 shares.insert(id, got[end..].to_vec());
                 status = "201 Created";
             }
-            "POST" => match shares.remove(&id) {
-                Some(sealed) => body = sealed,
+            "POST" if action == "reserve" => match shares.get(id) {
+                Some(sealed) => body = sealed.clone(),
                 None => (status, body) = ("404 Not Found", gone),
             },
-            _ if header("x-wisp-revoke") == format!("r{id}") => drop(shares.remove(&id)),
+            "POST" if action == "finish" => {
+                shares.remove(id);
+                body = br#"{"taken":true}"#.to_vec();
+            }
+            "POST" if action == "release" => body = br#"{"released":true}"#.to_vec(),
+            _ if header("x-wisp-revoke") == format!("r{id}") => drop(shares.remove(id)),
             _ => (status, body) = ("403 Forbidden", gone),
         }
     } else {

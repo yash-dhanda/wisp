@@ -106,6 +106,12 @@ impl Hub {
     }
 }
 
+/// The "Check for updates" setting for the sidebar; left out where wisp cannot check, which
+/// keeps its row hidden.
+fn updates_extra(on: bool) -> String {
+    if update::supported() { format!("updates:{on},") } else { String::new() }
+}
+
 /// Start the background update check: now, then every 12 hours, while the setting is on.
 pub fn spawn_update_checks(tx: tao::event_loop::EventLoopProxy<Msg>, on: Arc<AtomicBool>) {
     if !update::supported() {
@@ -170,9 +176,9 @@ impl App {
         #[cfg(not(windows))]
         let dns = "";
         format!(
-            "pull:{},updates:{},update:{},busy:{}{dns}",
+            "pull:{},{}update:{},busy:{}{dns}",
             self.hub.pull,
-            self.hub.check_updates.load(Ordering::Relaxed),
+            updates_extra(self.hub.check_updates.load(Ordering::Relaxed)),
             us::js_string(self.hub.update_shown()),
             us::js_string(&self.hub.busy)
         )
@@ -535,5 +541,21 @@ impl App {
     /// The update check found `version`.
     pub fn hub_update_found(&mut self, version: String) {
         self.hub.update = Some(version);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_update_setting_is_offered_only_where_wisp_can_check() {
+        for on in [true, false] {
+            let want = if cfg!(windows) { format!("updates:{on},") } else { String::new() };
+            assert_eq!(super::updates_extra(on), want);
+        }
+        // The sidebar keeps the row away until a state names the setting.
+        let ui = include_str!("ui.html");
+        let row = ui.split_once(r#"<div id="o-upd-box" hidden>"#).expect("the row's box").1;
+        let row = row.split_once("</div>").unwrap().0;
+        assert!(row.contains(r#"id="o-upd""#) && row.contains(r#"id="o-upd-note""#));
     }
 }

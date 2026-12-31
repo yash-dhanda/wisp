@@ -14,7 +14,7 @@
 
 use super::{App, Msg, Res};
 use crate::{
-    http, json, network,
+    account, http, json, network,
     record::Logins,
     syncing::Read,
     share::{self, Cookie, Shared, Storage},
@@ -67,7 +67,15 @@ pub enum Answer {
     Waiting,
     /// The links that could not be cancelled, and why.
     Cancelled(Vec<Made>, Option<String>),
-    Got(Result<Box<Shared>, String>),
+    Got(Claim, Result<Box<Shared>, String>),
+    Finished(Result<(), String>),
+}
+
+#[derive(Clone)]
+pub struct Claim {
+    link: String,
+    token: String,
+    route: network::Proxy,
 }
 
 pub struct Uploaded {
@@ -235,6 +243,10 @@ pub struct Sharing {
     links: VecDeque<(String, [u8; 32])>,
     at: (usize, usize),
     got: Option<Box<Shared>>,
+    claim: Option<Claim>,
+    incoming_route: network::Proxy,
+    /// A profile written to disk whose link still needs confirmation.
+    imported: Option<(String, String)>,
     /// Cookies of profiles that are asleep, on Windows and Linux. Empty on macOS.
     pub session: HashMap<String, Kept>,
     /// The server to use instead of `API` (self-test only).
@@ -270,6 +282,14 @@ impl Sharing {
         self.job.as_ref().map(|j| j.limit)
     }
 
+    /// Whether the porter brings a profile's logins from one place to another.
+    pub fn moves(&self) -> bool {
+        #[cfg(any(windows, target_os = "macos"))]
+        return self.job.as_ref().is_some_and(|j| matches!(j.then, Then::Move { .. } | Then::Moved { .. }));
+        #[cfg(not(any(windows, target_os = "macos")))]
+        false
+    }
+
     /// Whether the porter is at work.
     pub fn busy(&self) -> bool {
         self.job.is_some()
@@ -277,7 +297,8 @@ impl Sharing {
 
     /// Whether `name`'s site data is being moved right now, so it must not open yet.
     pub fn moving(&self, name: &str) -> bool {
-        self.job.as_ref().is_some_and(|j| j.name == name && !matches!(j.then, Then::Send { .. } | Then::Read { .. }))
+        self.imported.as_ref().is_some_and(|(n, _)| n == name)
+            || self.job.as_ref().is_some_and(|j| j.name == name && !matches!(j.then, Then::Send { .. } | Then::Read { .. }))
     }
 
     /// Whether the porter is at `name` with a job that goes on by that name. One that reads for the
@@ -374,14 +395,30 @@ fn way_back(dir: &Path, went: &network::Proxy) -> Result<network::Proxy, String>
     }
 }
 
-/// Fetches the sealed profile, which deletes it from the server, and opens it.
-fn take(api: &str, id: &str, key: &[u8; 32]) -> Result<Box<Shared>, String> {
-    // wisp's own request, like the update check: no profile is involved yet, so it goes straight out.
-    let r = http::send(&network::Proxy::default(), &http::Request { method: "POST", url: &format!("{api}/{id}/take"), headers: &[], body: b"", most: share::MAX_BYTES + 1024 })?;
-    if r.status != 200 {
-        return Err(answer(r).err().unwrap_or_else(|| "The server's answer made no sense.".to_string()));
+impl Claim {
+    fn ask(&self, api: &str, action: &str) -> Result<http::Reply, String> {
+        http::send(&self.route, &http::Request {
+            method: "POST", url: &format!("{api}/{}/{action}", self.link),
+            headers: &[("X-Wisp-Claim", &self.token)], body: b"", most: share::MAX_BYTES + 1024,
+        })
     }
-    Shared::open(&r.body, key).map(Box::new)
+
+    fn reserve(&self, api: &str, key: &[u8; 32]) -> Result<Box<Shared>, String> {
+        let response = self.ask(api, "reserve")?;
+        if response.status != 200 {
+            return Err(answer(response).err().unwrap_or_else(|| "The server's answer made no sense.".to_string()));
+        }
+        Shared::open(&response.body, key).map(Box::new)
+    }
+
+    fn finish(&self, api: &str) -> Result<(), String> {
+        let body = answer(self.ask(api, "finish")?)?;
+        if body.get("taken") == Some(&json::Json::Bool(true)) { Ok(()) } else { Err("The server did not confirm the link was used.".into()) }
+    }
+
+    fn release(self, api: String) {
+        std::thread::spawn(move || { let _ = self.ask(&api, "release"); });
+    }
 }
 
 /// The sites whose storage is worth a look: where the profile is, every site with a cookie, and
@@ -716,9 +753,8 @@ impl App {
                 if !missed.is_empty() {
                     note.push_str(&format!(" What {} had saved could not be put in place.", some_sites(&missed)));
                 }
-                self.share_ui("sharein", &[("done", js_string(&note))]);
-                // One whose proxy stayed behind cannot open yet; the note says so.
-                if self.net.contains_key(&name) || !network::locked(&self.root.join(&name)) { self.open(&name, None) } else { Ok(()) }
+                self.sharing.imported = Some((name, note));
+                self.share_finish()
             }
             Then::Read { cookies, reply } => {
                 self.account_say(&name, Some(Logins { cookies, storage: got, asked }), &reply);
@@ -760,6 +796,7 @@ impl App {
                 }
                 #[cfg(windows)]
                 let _ = to;
+                end_move(&self.root.join(&name)); // all of it is where the setting looks
                 match (wake, seen) {
                     (true, true) => self.open(&name, None)?,
                     (true, false) => self.load(&name, None)?,
@@ -806,6 +843,7 @@ impl App {
         self.yield_read();
         self.share_stop();
         self.sharing.queue.clear();
+        self.share_release();
         (self.sharing.link, self.sharing.got) = (None, None);
         self.sharing.links.clear();
     }
@@ -908,7 +946,7 @@ impl App {
         if !choice.logins {
             return self.share_send(id, name, &choice, Vec::new(), Vec::new(), &[]);
         }
-        if self.waits(name) {
+        if self.waits(name) || self.unmoved(name) {
             return Err(format!("Open {name} once first: its logins are not in place yet.").into());
         }
         let count = self.share_count(name);
@@ -1045,7 +1083,7 @@ impl App {
                     self.share_ui("shareout", &[("error", js_string(&format!("Could not cancel {why}")))]);
                 }
             },
-            Answer::Got(got) if current => match got {
+            Answer::Got(claim, got) if current => match got {
                 Ok(got) => {
                     self.sharing.link = None;
                     let sites: Vec<String> = got.sites().iter().take(200).map(|s| js_string(s)).collect();
@@ -1058,29 +1096,49 @@ impl App {
                         got.locked
                     );
                     self.sharing.got = Some(got);
+                    self.sharing.claim = Some(claim);
                     self.share_ui("sharein", &[("got", facts)]);
                 }
                 Err(why) => {
-                    self.sharing.link = None;
+                    claim.release(self.sharing.api());
                     self.share_ui("sharein", &[("error", js_string(&why))]);
                 }
             },
-            Answer::Waiting | Answer::Cancelled(..) | Answer::Got(_) => {}
+            Answer::Got(claim, _) => claim.release(self.sharing.api()),
+            Answer::Finished(Ok(())) if current => {
+                self.sharing.claim = None;
+                self.sharing.got = None;
+                if let Some((name, note)) = self.sharing.imported.take() {
+                    self.share_ui("sharein", &[("done", js_string(&note))]);
+                    if self.net.contains_key(&name) || !network::locked(&self.root.join(&name)) { self.open(&name, None)?; }
+                }
+            }
+            Answer::Finished(Err(why)) if current => {
+                self.share_ui("sharein", &[("error", js_string(&why))]);
+            }
+            Answer::Waiting | Answer::Cancelled(..) | Answer::Finished(_) => {}
         }
         Ok(())
     }
 
     // ---- taking one in ----
 
-    /// Share links were pasted or one was clicked. Nothing is fetched yet: opening one uses it up, so
-    /// the user is asked first, about one at a time. False when there is no link in `text`.
+    /// Ask before fetching a pasted or clicked link. False when there is no link in the text.
     pub fn share_offer(&mut self, text: &str) -> bool {
+        self.share_offer_through(text, network::Proxy::default())
+    }
+
+    pub fn share_offer_through(&mut self, text: &str, route: network::Proxy) -> bool {
         let links = share::parse_links(text);
         if links.is_empty() {
             return false;
         }
         // A page cannot break off profiles that are being sent.
+        if self.sharing.link.is_some() || self.sharing.got.is_some() {
+            return true; // the open prompt stays with the link the user saw
+        }
         if self.sharing.out.is_none() {
+            self.sharing.incoming_route = route;
             self.sharing.at = (0, links.len());
             self.sharing.links = links.into();
             self.share_present();
@@ -1091,6 +1149,7 @@ impl App {
     /// Ask about the next link, or say that there is none left.
     fn share_present(&mut self) {
         self.share_turn();
+        self.share_release();
         self.sharing.got = None;
         self.sharing.link = self.sharing.links.pop_front();
         if self.sharing.link.is_none() {
@@ -1101,34 +1160,62 @@ impl App {
         self.share_ui("sharein", &[("ask", "true".to_string()), ("number", number.to_string()), ("total", total.to_string())]);
     }
 
+    fn share_release(&mut self) {
+        if let Some(claim) = self.sharing.claim.take() {
+            if self.sharing.imported.take().is_none() { claim.release(self.sharing.api()); }
+        }
+    }
+
     fn share_take(&mut self) -> Res {
-        let (link_id, key) = self.sharing.link.clone().ok_or("There is no link to open.")?;
+        let (link, key) = self.sharing.link.clone().ok_or("There is no link to open.")?;
         let id = self.share_turn();
+        let claim = Claim {
+            link, token: account::random::<16>().iter().map(|byte| format!("{byte:02x}")).collect(),
+            route: self.sharing.incoming_route.clone(),
+        };
         self.share_busy("sharein", "Opening…");
         let (tx, api) = (self.proxy.clone(), self.sharing.api());
         std::thread::spawn(move || {
-            let _ = tx.send_event(Msg::Share(id, Answer::Got(take(&api, &link_id, &key))));
+            let got = claim.reserve(&api, &key);
+            if tx.send_event(Msg::Share(id, Answer::Got(claim.clone(), got))).is_err() { claim.release(api); }
+        });
+        Ok(())
+    }
+
+    fn share_finish(&mut self) -> Res {
+        let claim = self.sharing.claim.clone().ok_or("There is no open link to finish.")?;
+        let id = self.share_turn();
+        let (tx, api) = (self.proxy.clone(), self.sharing.api());
+        self.share_busy("sharein", "Confirming…");
+        std::thread::spawn(move || {
+            let result = claim.finish(&api);
+            let _ = tx.send_event(Msg::Share(id, Answer::Finished(result)));
         });
         Ok(())
     }
 
     /// The user said add it. Its logins are in place before any page of it loads.
     fn share_accept(&mut self) -> Res {
+        if self.sharing.imported.is_some() { return self.share_finish(); }
         self.yield_read();
         if self.sharing.job.is_some() {
             return Err("wisp is still busy with another profile. Try again in a moment.".into());
         }
-        let got = self.sharing.got.take().ok_or("There is no profile to add.")?;
+        let got = self.sharing.got.clone().ok_or("There is no profile to add.")?;
         self.share_busy("sharein", &format!("Adding {}…", got.name));
         let name = self.share_adopt(&got)?;
-        let id = self.share_turn();
-        let porter = self.porter(&name, id, got.locked)?;
-        let kept = put_cookies(&porter.view, &got.cookies)?;
-        let mut note = format!("Added {name} with {kept} of {}. Sites that keep the login elsewhere will ask you to sign in.", plural(got.cookies.len(), "cookie"));
-        if got.locked && !got.proxy.is_on() {
-            note.push_str(" Its owner uses a proxy that did not come along, so it opens nothing until you set one in its Network settings, or choose None there.");
-        }
-        self.begin(id, &name, porter, got.storage, true, Then::Settle { note })
+        let result = (|| {
+            let id = self.share_turn();
+            let porter = self.porter(&name, id, got.locked)?;
+            let kept = put_cookies(&porter.view, &got.cookies)?;
+            let mut note = format!("Added {name} with {kept} of {}. Sites that keep the login elsewhere will ask you to sign in.", plural(got.cookies.len(), "cookie"));
+            if got.locked && !got.proxy.is_on() {
+                note.push_str(" Its owner uses a proxy that did not come along, so it opens nothing until you set one in its Network settings, or choose None there.");
+            }
+            self.begin(id, &name, porter, got.storage, true, Then::Settle { note })
+        })();
+        if result.is_err() && self.sharing.imported.is_none() { let _ = self.remove(&name); }
+        result
     }
 
     /// The new profile's folder, with everything but its site data.
@@ -1195,7 +1282,7 @@ impl App {
                 kept
             }
             // Its logins still wait in its record. They come first.
-            None if self.waits(name) => return Err(format!("Open {name} once first: its logins are not in place yet.").into()),
+            None if self.waits(name) || self.unmoved(name) => return Err(format!("Open {name} once first: its logins are not in place yet.").into()),
             None => {
                 self.yield_read();
                 if self.sharing.job.is_some() {
@@ -1251,6 +1338,7 @@ impl App {
             }
             "share_drop" => {
                 self.share_turn();
+                self.share_release();
                 (self.sharing.link, self.sharing.got) = (None, None);
                 self.sharing.links.clear();
                 ("sharein", Ok(()))
@@ -1279,6 +1367,54 @@ pub fn may_move(moves: bool, busy: bool) -> Res {
     Ok(())
 }
 
+/// (Windows) What a change of a profile's network settings has to do with its logins.
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Debug, PartialEq, Eq)]
+pub enum Plan {
+    /// They are where the new setting looks for them.
+    Stay,
+    /// Bring them over from the folder of the profiles with a proxy (`from`) or without.
+    Move { from: bool },
+    /// A move that did not end is called off: the setting is that of the side that still has them.
+    Back,
+}
+
+/// `pending`: the side that has the logins of a move that did not end. `was`, `now`: whether the
+/// setting before and after has a proxy. `used`: whether there is anything to move at all.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn plan(pending: Option<bool>, was: bool, now: bool, used: bool) -> Plan {
+    let from = pending.unwrap_or(was);
+    match used {
+        true if from != now => Plan::Move { from },
+        true if pending.is_some() => Plan::Back,
+        _ => Plan::Stay,
+    }
+}
+
+/// (Windows) In a profile's folder while its logins are on the way to the other WebView2 folder, and
+/// after that move was cut short or failed: which side still has all of them. Until it is gone the
+/// profile does not open, is not read for the account and is not moved from the other side.
+const PENDING_MOVE: &str = "proxy_move";
+
+pub fn pending_move(dir: &Path) -> Option<bool> {
+    fs::read_to_string(dir.join(PENDING_MOVE)).ok().map(|side| side == "proxied")
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn mark_move(dir: &Path, from: bool) -> std::io::Result<()> {
+    network::write_atomic(&dir.join(PENDING_MOVE), if from { b"proxied" } else { b"direct" }, false)
+}
+
+pub fn end_move(dir: &Path) {
+    let _ = fs::remove_file(dir.join(PENDING_MOVE));
+}
+
+/// Whether wisp, told to quit, may end: what it sends is sent (`idle`) and no logins are half way
+/// between two places (`moving`), or the time for that is over (`late`).
+pub fn may_quit(late: bool, idle: bool, moving: bool) -> bool {
+    late || idle && !moving
+}
+
 /// Whether a command that failed takes the porter's job `id` with it. `before` and `now` are the turns
 /// from before and after the command.
 fn goes_with_it(id: u64, before: u64, now: u64) -> bool {
@@ -1305,6 +1441,44 @@ mod tests {
         let new_store = Fake::default();
         assert_eq!(put_cookies(&new_store, &many).unwrap(), many.len(), "all that were put in are there");
         assert_eq!(cookies(&new_store).unwrap().len(), many.len(), "a move reads them all");
+    }
+
+    #[test]
+    fn a_move_that_did_not_end_is_never_turned_round_from_the_empty_side() {
+        // No move pending: as ever.
+        assert_eq!(plan(None, false, true, true), Plan::Move { from: false });
+        assert_eq!(plan(None, true, false, true), Plan::Move { from: true });
+        assert_eq!(plan(None, true, true, true), Plan::Stay);
+        assert_eq!(plan(None, false, true, false), Plan::Stay, "a profile never used has nothing to move");
+        // Direct to proxied did not end: the logins are still on the direct side. Switching back moves nothing.
+        assert_eq!(plan(Some(false), true, false, true), Plan::Back);
+        assert_eq!(plan(Some(true), false, true, true), Plan::Back);
+        // Saved again, or another proxy: from the side that has them, not from the one the setting names.
+        assert_eq!(plan(Some(false), true, true, true), Plan::Move { from: false });
+        assert_eq!(plan(Some(true), false, false, true), Plan::Move { from: true });
+    }
+
+    #[test]
+    fn a_pending_move_is_on_disk_until_it_ends() {
+        let dir = std::env::temp_dir().join(format!("wisp-pending-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        assert_eq!(pending_move(&dir), None);
+        for from in [false, true] {
+            mark_move(&dir, from).unwrap();
+            assert_eq!(pending_move(&dir), Some(from));
+        }
+        end_move(&dir);
+        assert_eq!(pending_move(&dir), None);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn quit_waits_for_logins_on_the_move() {
+        assert!(may_quit(false, true, false));
+        assert!(!may_quit(false, true, true), "a move is under way");
+        assert!(!may_quit(false, false, false), "still sending");
+        assert!(may_quit(true, false, true), "but not for ever");
     }
 
     #[test]

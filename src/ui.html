@@ -349,7 +349,7 @@
   .chk { display: flex; align-items: center; gap: 8px; cursor: pointer; }
   .chk input { margin: 0; width: 16px; height: 16px; accent-color: var(--accent); }
   .opts .btn { align-self: flex-start; height: 26px; padding: 0 10px; }
-  #o-dns-box:not([hidden]) { display: flex; flex-direction: column; gap: 6px; }
+  #o-dns-box:not([hidden]), #o-upd-box:not([hidden]) { display: flex; flex-direction: column; gap: 6px; }
   #o-dns, #o-dns-url { flex: 1; min-width: 0; height: 26px; padding: 0 6px; font: inherit; color: var(--text); background: var(--layer-focus); border: 0; border-radius: var(--r); box-shadow: var(--field); }
   #o-dns option { background: var(--ground); color: var(--text); }
   #o-dns-form:not([hidden]) { display: flex; gap: 6px; }
@@ -485,8 +485,10 @@
   <p id="full" hidden></p>
   <div class="opts">
     <label class="chk" title="Scrolling or dragging down at the top of a page reloads it, like Chrome. Changes apply at once."><input type="checkbox" id="o-pull"> Pull to refresh</label>
-    <label class="chk" title="wisp itself asks browser.yashnas.xyz, directly and not through any profile's proxy, whether a newer version exists. Nothing else is sent."><input type="checkbox" id="o-upd"> Check for updates</label>
-    <p class="note" id="o-upd-note">Update checks are wisp's own traffic: they go direct to browser.yashnas.xyz, never through a profile's proxy.</p>
+    <div id="o-upd-box" hidden>
+      <label class="chk" title="wisp itself asks browser.yashnas.xyz, directly and not through any profile's proxy, whether a newer version exists. Nothing else is sent."><input type="checkbox" id="o-upd"> Check for updates</label>
+      <p class="note" id="o-upd-note">Update checks are wisp's own traffic: they go direct to browser.yashnas.xyz, never through a profile's proxy.</p>
+    </div>
     <div id="o-dns-box" hidden>
       <label class="chk" title="Who finds the addresses of sites, for profiles without a proxy. A proxy does that for its own profiles.">DNS
         <select id="o-dns">
@@ -853,7 +855,7 @@
     </form>
 
     <div class="stack" id="x-ask-view" hidden>
-      <p class="note">Someone sent you a wisp profile. The link works once: opening it here uses it up. You see what is inside before anything is added.</p>
+      <p class="note">Someone sent you a wisp profile. See what is inside before adding it. Adding this profile uses the link.</p>
       <div class="btns">
         <button type="button" class="btn" data-x="close">Not now</button>
         <button type="button" class="btn primary" id="x-take">Open</button>
@@ -974,7 +976,7 @@
   }
 
   // Last state pushed by Rust, plus what is being edited locally.
-  let S = { all: [], live: [], active: '', address: '', max: 0, pinned: [], lite: [], loading: [], sites: {}, ads: {}, proxied: {}, wispMB: 0, freeMB: 0, floorMB: 0, pressure: false, pull: true, updates: true, update: '', busy: '' };
+  let S = { all: [], live: [], active: '', address: '', max: 0, pinned: [], lite: [], loading: [], sites: {}, ads: {}, proxied: {}, wispMB: 0, freeMB: 0, floorMB: 0, pressure: false, pull: true, updates: null, update: '', busy: '' };
   let P = new Set(), L = new Set(), LD = new Set();
   let renaming = null, draft = '', confirming = null, drawn = null, want = null, building = false;
   let rows = new Map(), visible = [], hiName = null; // the drawn rows, in order, and the switcher's highlight
@@ -1322,10 +1324,12 @@
   // password box survive the frequent state updates.
   const STORED = '\u0001'; // as a password: keep the one that is stored
   const KINDS = ['none', 'http', 'socks5'];
+  // macOS fetches a certificate's missing issuer itself, past the proxy (see the README).
+  const ISSUER = MAC() ? ' Except: a site can make macOS fetch a certificate\u2019s missing issuer over your own connection.' : '';
   const WHERE = {
     none: 'Traffic from this profile goes straight out, with no proxy.',
-    http: 'Everything this profile loads goes through this HTTP proxy. Other profiles keep their own network.',
-    socks5: 'Everything this profile loads goes through this SOCKS5 proxy. Other profiles keep their own network.',
+    http: 'Everything this profile loads goes through this HTTP proxy. Other profiles keep their own network.' + ISSUER,
+    socks5: 'Everything this profile loads goes through this SOCKS5 proxy. Other profiles keep their own network.' + ISSUER,
   };
   const D = { open: false, mode: 'new', name: '', kind: 'none', hasPass: false, touched: false, loaded: true, busy: false,
               testId: '', stale: false, from: null, key: '', last: null, back: null, testBack: null, timers: {} };
@@ -1603,7 +1607,8 @@
   const SC = { open: false, view: 'list', list: [], profile: '', pend: null, from: null, waiting: false };
   function hub() {
     $('o-pull').checked = S.pull;
-    $('o-upd').checked = S.updates;
+    $('o-upd-box').hidden = S.updates === null;
+    $('o-upd').checked = S.updates === true;
     $('upd').hidden = !S.update;
     $('upd-text').textContent = S.update ? 'Update available: ' + S.update : '';
     if (SC.open) scriptbusy(S.busy);
@@ -1920,7 +1925,7 @@
       shareView('got');
       $('x-got').replaceChildren(...one('Profile', g.name),
         ...(g.sites.length ? [el('dt', { textContent: 'Signs you in to (' + g.cookies + ' cookies)' }), el('dd', {}, el('ul', {}, ...g.sites.map(t => el('li', { textContent: t }))))] : one('Logins', 'none')),
-        ...one('Proxy', g.proxy ? g.proxy + '. Everything you do in this profile goes through it, and its owner can see which sites you visit.' : g.locked ? 'Its owner uses one that did not come along. Set one before you open it.' : ''));
+        ...one('Proxy', g.proxy ? g.proxy + '. The proxy operator can see which sites you visit.' : g.locked ? 'Its owner uses one that did not come along. Set one before you open it.' : ''));
     }
     if (s.done) { shareView('done'); $('x-done').textContent = s.done; $('x-next').hidden = !(X.number < X.total); }
     if (s.error) { shareBusy(''); shareErr(s.error); }
@@ -1984,6 +1989,14 @@
     if (v === 'wait') {
       const [what, done, all] = s.step;
       const failed = s.problem && !s.syncing;
+      if (s.gate === 'wait') {
+        $('a-title').textContent = 'Finishing logout';
+        $('a-wait-line').hidden = true;
+        $('a-wait-note').textContent = s.problem || 'Removing profiles from this device…';
+        $('a-skip').hidden = true;
+        $('a-again').hidden = !failed;
+        return;
+      }
       $('a-wait-line').hidden = !!failed;
       $('a-wait-text').textContent = what === 'Getting' ? 'Getting your profiles: ' + done + ' of ' + all : 'Getting your profiles…';
       $('a-wait-note').textContent = failed ? 'That did not work yet: ' + s.problem + ' wisp tries again by itself.' : 'Each is ready to open once it is here. Its logins are put in place when you first open it.';
@@ -2163,7 +2176,7 @@
           pinned: names(x.pinned), lite: names(x.lite), loading: names(x.loading), sites, ads, proxied,
           prev: typeof x.prev === 'string' ? x.prev : '',
           wispMB: num(x.wispMB), freeMB: num(x.freeMB), floorMB: num(x.floorMB), pressure: x.pressure === true,
-          pull: x.pull !== false, updates: x.updates !== false, update: typeof x.update === 'string' ? x.update : '',
+          pull: x.pull !== false, updates: typeof x.updates === 'boolean' ? x.updates : null, update: typeof x.update === 'string' ? x.update : '',
           dns: Array.isArray(x.dns) && x.dns.length === 3 && typeof x.dns[0] === 'string' ? x.dns : null, busy: typeof x.busy === 'string' ? x.busy : '' };
     P = new Set(S.pinned); L = new Set(S.lite); LD = new Set(S.loading);
     hub();

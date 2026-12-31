@@ -22,10 +22,16 @@ use tao::{
     window::WindowBuilder,
 };
 
+#[cfg(target_os = "macos")]
+#[path = "leaktest.rs"]
+pub mod leaks;
+
 /// Run every check in a throwaway profile folder under the temp dir, printing `ok  <check>` for
 /// each one that passes. Stops at the first failure and returns it as "<check>: <why>". The
 /// window and the folder are gone when this returns, pass or fail.
-pub fn run() -> Result<(), String> {
+pub fn run(only: &str) -> Result<(), String> {
+    #[cfg(not(target_os = "macos"))]
+    let _ = only;
     // Before App::new compiles the block list: puts localhost on it, so the ad-block check has a
     // blocked host the local site can serve.
     crate::rules::SELFTEST.store(true, Ordering::Relaxed);
@@ -43,6 +49,9 @@ pub fn run() -> Result<(), String> {
     let result = turn(|| match App::new(Host::new(window), event_loop.create_proxy(), root.clone()) {
         Ok(mut app) => {
             app.account.free = true;
+            #[cfg(target_os = "macos")]
+            let result = if only == "leaks" { settle(800); leaks::checks(&mut app) } else { checks(&mut app, &site, &root) };
+            #[cfg(not(target_os = "macos"))]
             let result = checks(&mut app, &site, &root);
             turn(|| app.close_all());
             settle(300); // let WebKit let go of the closed webviews
@@ -81,6 +90,8 @@ fn checks(app: &mut App, site: &Site, root: &Path) -> Result<(), String> {
     check("a proxy given to a used profile is not got round by a connection still open", || open_connection_past_the_proxy(app))?;
     #[cfg(target_os = "macos")]
     check("a proxy given to a used profile holds also when wisp ends while its logins move", || proxy_while_moving(app, root))?;
+    #[cfg(target_os = "macos")]
+    leaks::checks(app)?;
 
     check("three profiles load", || {
         // Only the cap decides who sleeps here, not the free-RAM floor of whatever machine runs this.
@@ -576,6 +587,14 @@ fn wait(site: &Site, what: &str, done: impl Fn() -> bool) -> Result<(), String> 
 fn settle(ms: u64) {
     let end = Instant::now() + Duration::from_millis(ms);
     while Instant::now() < end {
+        pump();
+    }
+}
+
+/// Run the main loop until `done` holds.
+#[cfg(target_os = "macos")]
+fn wait_until(mut done: impl FnMut() -> bool) {
+    while !done() {
         pump();
     }
 }

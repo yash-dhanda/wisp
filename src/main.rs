@@ -239,7 +239,7 @@ enum Msg {
     /// The background check found a newer wisp: its version.
     Update(String),
     /// A page linked to a shared profile: the address (see `sharing`).
-    Offer(String),
+    Offer(String, network::Proxy),
     /// The webview that moves site data is on a page, or its page answered: (which job, address or answer).
     PorterAt(u64, String),
     PorterSaid(u64, String),
@@ -758,6 +758,10 @@ impl App {
 
     /// Show `name`, waking it first if it is asleep (see `load`). Creates the profile if new.
     fn open(&mut self, name: &str, url: Option<&str>) -> Res {
+        #[cfg(windows)]
+        if self.unmoved(name) && !self.sharing.moving(name) && self.may_use() {
+            return self.finish_move(name, true);
+        }
         if !self.live.contains_key(name) {
             self.eased_at = None; // one more awake: under pressure, another makes way for it
             // From another device, and never opened here: its logins are put in place first.
@@ -770,6 +774,21 @@ impl App {
         self.show(name)?;
         self.evict();
         Ok(())
+    }
+
+    /// (Windows) Whether a change of `name`'s proxy left its logins in the other WebView2 folder.
+    fn unmoved(&self, name: &str) -> bool {
+        let dir = self.root.join(name);
+        cfg!(windows) && sharing::pending_move(&dir).is_some_and(|from| from != network::locked(&dir))
+    }
+
+    /// (Windows) Bring them over, then wake the profile, and show it if `seen`.
+    #[cfg(windows)]
+    fn finish_move(&mut self, name: &str, seen: bool) -> Res {
+        let Some(from) = sharing::pending_move(&self.root.join(name)) else { return Ok(()) };
+        self.yield_read();
+        sharing::may_move(true, self.sharing.busy())?;
+        self.share_move(name, from, true, seen, None)
     }
 
     /// Wake `name` without showing it: its page loads hidden, at `url`, else where it was last,
@@ -790,6 +809,10 @@ impl App {
         }
         if self.waits(name) {
             return self.place(name, false, url);
+        }
+        #[cfg(windows)]
+        if self.unmoved(name) {
+            return self.finish_move(name, false);
         }
         self.ghosts.retain(|(ghost, _)| ghost != name); // the name is a real profile again
         let dir = self.root.join(name);
@@ -827,6 +850,7 @@ impl App {
         let kept = self.sharing.session.contains_key(name);
         let builder = WebViewBuilder::new_with_web_context(&mut ctx);
         // macOS: nor before a proxied profile's page has had its ways around the proxy closed.
+        let share_route = net.clone();
         let later = kept || cfg!(target_os = "macos") && net.is_on();
         let builder = if later { builder } else { builder.with_url(url) }
             .with_visible(false)
@@ -841,7 +865,7 @@ impl App {
             .with_navigation_handler(move |url| {
                 // A shared profile is for wisp to open, not for this profile.
                 if share::parse_link(&url).is_some() {
-                    let _ = links.send_event(Msg::Offer(url));
+                    let _ = links.send_event(Msg::Offer(url, share_route.clone()));
                     return false;
                 }
                 if userscripts::is_install_url(&url) && !*reading.lock().unwrap() {
@@ -931,6 +955,12 @@ impl App {
             Ok(())
         }
         .map_err(|e| format!("The proxy login could not be set up ({e})."))?;
+        #[cfg(windows)]
+        if net.is_on() {
+            win::no_other_apps(&view).map_err(|e| {
+                format!("Proxy: wisp cannot keep this page from opening other apps ({e}). Update Microsoft Edge WebView2 Runtime.")
+            })?;
+        }
         adblock::apply(&view);
         #[cfg(windows)]
         adblock::set_ads_on(&view, Self::ads_on(&dir));
@@ -1161,7 +1191,7 @@ impl App {
             if self.live.contains_key(&name) || !self.root.join(&name).is_dir() {
                 continue; // woken by hand meanwhile, or deleted
             }
-            if self.waits(&name) && self.sharing.busy() {
+            if (self.waits(&name) || self.unmoved(&name)) && self.sharing.busy() {
                 self.queue.push_front(name); // its turn comes when the one before has its logins
                 return Ok(());
             }
@@ -1674,11 +1704,14 @@ impl App {
                 if self.sharing.moving(&name) {
                     return Err(format!("{name}'s logins are still being put in place. One moment.").into());
                 }
+                // Windows: a profile that gets a proxy, or loses it, moves to another WebView2 folder.
                 #[cfg(windows)]
                 let was = network::locked(&dir);
+                #[cfg(windows)]
+                let plan = sharing::plan(sharing::pending_move(&dir), was, net.is_on(), dir.join(win::DATA_FILE).exists());
                 // Windows: the porter has one job at a time. Before anything changes.
                 #[cfg(windows)]
-                if was != net.is_on() && dir.join(win::DATA_FILE).exists() {
+                if matches!(plan, sharing::Plan::Move { .. }) {
                     self.yield_read();
                     sharing::may_move(true, self.sharing.busy())?;
                 }
@@ -1686,7 +1719,7 @@ impl App {
                 // from the page they are in use on. If that fails, nothing has changed yet.
                 #[cfg(windows)]
                 let list = match self.live.get(&name) {
-                    Some(p) if was != net.is_on() && dir.join(win::DATA_FILE).exists() => {
+                    Some(p) if matches!(plan, sharing::Plan::Move { .. }) => {
                         let list = sharing::cookies(&p.view);
                         Some(list.map_err(|e| format!("Nothing was changed: {name} did not hand over its logins ({e}). Put it to sleep and try again."))?)
                     }
@@ -1712,13 +1745,17 @@ impl App {
                     self.touch(&name, "s");
                     return self.share_move(&name, false, wake, seen, Some(net));
                 }
+                // Windows: on disk before the setting changes, so that a move cut short is finished later.
+                #[cfg(windows)]
+                if let sharing::Plan::Move { from } = plan {
+                    sharing::mark_move(&dir, from)?;
+                }
                 network::save(&dir, &net)?; // a password of `network::KEEP` leaves the stored one
                 self.remember_net(&name);
                 self.touch(&name, "s");
-                // Windows: a profile that gets a proxy, or loses it, moves to another WebView2
-                // folder. Its logins go along. Saved first, so it cannot open the old way again.
+                // Windows: the logins go along. Saved first, so it cannot open the old way again.
                 #[cfg(windows)]
-                if was != net.is_on() && dir.join(win::DATA_FILE).exists() {
+                if let sharing::Plan::Move { from } = plan {
                     let (wake, seen) = (self.live.contains_key(&name), self.active.as_deref() == Some(name.as_str()));
                     self.shut(&name);
                     if let Some(list) = list {
@@ -1729,7 +1766,11 @@ impl App {
                     {
                         relay.dismiss(&name);
                     }
-                    return self.share_move(&name, was, wake, seen, None);
+                    return self.share_move(&name, from, wake, seen, None);
+                }
+                #[cfg(windows)]
+                if plan == sharing::Plan::Back {
+                    sharing::end_move(&dir);
                 }
                 // A proxy changed on a live store only reaches new connections: sleep, then wake.
                 if self.live.contains_key(&name) {
@@ -1890,9 +1931,9 @@ impl App {
             Msg::NetTest(id, result) => return self.net_result(&id, &result),
             Msg::Install(profile, url) => self.hub_install_link(&profile, &url),
             Msg::Read(profile, kind, raw) => self.hub_read(&profile, kind, &raw),
-            Msg::Offer(url) => {
+            Msg::Offer(url, route) => {
                 if self.may_use() {
-                    self.share_offer(&url);
+                    self.share_offer_through(&url, route);
                 }
                 return;
             }
@@ -2357,8 +2398,8 @@ fn main() -> Res {
         // Runs here rather than under `cargo test`: AppKit needs the main thread, which libtest
         // never gives a test.
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        ["--selftest"] => {
-            if let Err(failed) = selftest::run() {
+        ["--selftest"] | ["--selftest", "leaks"] => {
+            if let Err(failed) = selftest::run(args.get(1).map_or("", String::as_str)) {
                 println!("FAIL {failed}");
                 std::process::exit(1);
             }
@@ -2367,6 +2408,15 @@ fn main() -> Res {
         #[cfg(any(windows, target_os = "macos"))]
         ["--apptest"] | ["--apptest", "second-lock" | "proxy-change" | "accounts" | "iphone" | "stress"] => {
             if let Err(failed) = apptest::run(args.get(1).map_or("", String::as_str)) {
+                println!("FAIL {failed}");
+                std::process::exit(1);
+            }
+            return Ok(());
+        }
+        // The second wisp of the leak checks' restart.
+        #[cfg(target_os = "macos")]
+        ["--selftest", "leaks-child", root] => {
+            if let Err(failed) = selftest::leaks::child(Path::new(root)) {
                 println!("FAIL {failed}");
                 std::process::exit(1);
             }
@@ -2483,7 +2533,7 @@ fn main() -> Res {
             }
             _ => {}
         }
-        if app.account.quit_now() {
+        if app.account.quit_now(app.sharing.moves()) {
             #[cfg(target_os = "macos")]
             mac::quit::keep_stores(app.live.values().map(|p| &p.view));
             app.close_all();
@@ -2620,7 +2670,7 @@ mod tests {
     #[ignore = "opens a real window. Linux (needs a display): cargo test --release -- --ignored. \
                 macOS cannot host it in libtest (AppKit needs the main thread): cargo run --release -- --selftest"]
     fn real_window_pool_restore_isolation_and_ad_block() {
-        if let Err(failed) = super::selftest::run() {
+        if let Err(failed) = super::selftest::run("") {
             panic!("FAIL {failed}");
         }
     }

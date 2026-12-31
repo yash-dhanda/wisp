@@ -15,7 +15,7 @@ use crate::{
     network,
     record::{self, Logins},
     share::Shared,
-    sharing::{Then, put_cookies},
+    sharing::{self, Then, put_cookies},
     sync::{About, Desk, End, Files, Goal, Held, Item, Now, Place, SHARED, Sync, Trouble},
     userscripts::js_string,
     vault::{Secrets, Vault},
@@ -157,7 +157,8 @@ impl Syncing {
             return "";
         }
         match self.about.place {
-            Place::Out | Place::Moved | Place::Leaving => "start",
+            Place::Out | Place::Moved => "start",
+            Place::Leaving => "wait",
             _ if self.leave != Leave::No => "leave",
             _ if self.secrets.recovery.is_some() => "code",
             _ if self.skip => "",
@@ -175,8 +176,8 @@ impl Syncing {
     }
 
     /// The user quit and nothing more is sent.
-    pub fn quit_now(&self) -> bool {
-        self.quit.is_some_and(|end| Instant::now() >= end || (self.running.is_none() && self.next.is_none()))
+    pub fn quit_now(&self, moving: bool) -> bool {
+        self.quit.is_some_and(|end| sharing::may_quit(Instant::now() >= end, self.running.is_none() && self.next.is_none(), moving))
     }
 
     /// What changed and is only on this device: named, as far as it has a name. One that is only open
@@ -635,6 +636,11 @@ impl App {
             let _ = reply.send(Read::Failed);
             return;
         }
+        // Half of its logins are in another place: reading it now would save that as all it has.
+        if logins && self.unmoved(name) {
+            let _ = reply.send(Read::Failed);
+            return;
+        }
         if logins && self.sharing.busy() {
             let _ = reply.send(Read::Busy);
             return;
@@ -738,6 +744,7 @@ impl App {
             self.sharing.session.remove(name);
         }
         self.account.files.placing(name)?;
+        sharing::end_move(&dir); // what waits in the record replaces whatever was on the move
         let id = self.sharing.quiet_id();
         let porter = self.porter(name, id, network::locked(&dir))?;
         put_cookies(&porter.view, &got.cookies)?;
@@ -793,7 +800,10 @@ impl App {
             }
         }
         match self.account.about.place {
-            Place::Leaving => self.account_out(),
+            Place::Leaving => {
+                self.account.problem.clear();
+                self.account_out();
+            }
             Place::Moved => self.account_drop_key(),
             _ => {}
         }
@@ -940,8 +950,20 @@ impl App {
         }
     }
 
-    /// The window is closing. True: nothing is left to send. Else `Syncing::quit_now` says when.
+    /// The window is closing. True: wisp may end now. Else `Syncing::quit_now` says when.
     pub fn account_quit(&mut self) -> bool {
+        let sent = self.account_send_last();
+        if sent && self.sharing.moves() && self.account.quit.is_none() {
+            // Logins on the way to their new place get their time too.
+            self.account.quit = Some(Instant::now() + QUIT);
+            self.host.window.set_visible(false);
+            return false;
+        }
+        sent
+    }
+
+    /// True: nothing is left to send.
+    fn account_send_last(&mut self) -> bool {
         let a = &self.account;
         if a.free || a.quit.is_some() || !a.gate().is_empty() || a.about.place != Place::Here || a.logged_out {
             return true;
@@ -1003,6 +1025,10 @@ impl App {
     }
 
     fn account_do(&mut self, cmd: &str, arg: &str) -> Res {
+        if self.account.about.place == Place::Leaving {
+            if cmd == "acct_sync" { self.account_empty(); }
+            return Ok(());
+        }
         // Their values are typed by the user, so they come as a JSON list.
         let typed: Vec<String> = json::parse(arg).and_then(|j| Some(j.arr()?.iter().filter_map(|v| v.str().map(str::to_string)).collect())).unwrap_or_default();
         let gate = self.account.gate();
@@ -1210,12 +1236,12 @@ mod tests {
     fn wisp_is_usable_only_when_someone_is_logged_in_and_all_is_here() {
         let (_dir, mut s) = device();
         assert_eq!(s.gate(), "start");
-        for place in [Place::Moved, Place::Leaving] {
-            s.about.place = place;
-            s.skip = true;
-            assert_eq!(s.gate(), "start");
-            s.skip = false;
-        }
+        s.about.place = Place::Moved;
+        s.skip = true;
+        assert_eq!(s.gate(), "start");
+        s.about.place = Place::Leaving;
+        assert_eq!(s.gate(), "wait", "a confirmed logout must finish before another login");
+        s.skip = false;
         s.about = About { place: Place::Here, first: true, ..About::default() };
         assert_eq!(s.gate(), "pull");
         s.skip = true;
