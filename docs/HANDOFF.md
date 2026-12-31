@@ -20,7 +20,7 @@ The Worker and the apps still need release approval and live-platform checks.
 - **Desktop accounts and sharing.** A confirmed logout finishes on restart before another account signs in.
   The full-account message stays distinct from the record-size error. New desktop and iPhone clients reserve a
   share during preview, then finish the redemption after adding it. Desktop ignores new offers while it has one
-  awaiting confirmation. The Worker keeps the older take endpoint for shipped clients. A stopped app’s
+  awaiting confirmation. Opening a link from a proxied desktop page or address bar keeps the claim requests on its proxy. The Worker keeps the older take endpoint for shipped clients. A stopped app’s
   unfinished reservation expires after five minutes.
 - **Windows.** The proxy-change porter queues its work and records incomplete moves for restart. A proxied
   WebView2 page cannot hand a link to another app. Windows runtime verification remains on the PC.
@@ -32,18 +32,22 @@ The Worker and the apps still need release approval and live-platform checks.
 
 | Area | Result |
 |---|---|
-| Rust and Windows | 280 unit tests passed, 3 ignored. Windows MSVC `cargo check --all-targets` passed. The Mac desktop app test passed 42 checks, the second-lock run passed 5, and the live proxy-change check passed. |
+| Rust and Windows | 280 unit tests passed, 3 ignored. Windows MSVC `cargo check --all-targets` passed. The Mac desktop app test passed 42 checks, the bundled self-test passed 42, the second-lock run passed 5, and the live proxy-change check passed. The final share-route regression passed and Windows cross-checking passed again. |
 | Desktop proxy routes | Six macOS listener checks passed, including a dead proxy, downloads, page close and delete, sleep and wake, service workers and restart. Separate listener names prevented pending mDNS from one run being counted in another. |
 | iPhone account and import | The full suite ran 439 tests with 40 skips and 3 failures. Both data-helper failures and the device-identity failure passed in focused reruns after fixture and timing changes. The offline sign-in with a local proxy, bookmark removal and interrupted login regressions passed. The Mac-to-iPhone round trip and all 3 iPhone-to-Worker tests passed locally. |
 | iPhone proxy routes | Two initial helper checks heard the Mac test's multicast DNS names. Both passed with names scoped to the iPhone test page. The other 29 tests in that leak run passed and the two HTTP/3 cases passed separately. Six focused checks passed for mid-page proxy failure, restore and data-helper behavior. WebKit did not expose service workers in the iPhone test configuration. |
 | Worker and website | Account integration and unit checks passed locally. Share checks passed with limits enabled and explicitly reported the skip when the local Worker had no limits. Site generation and tests passed. Wrangler 4.177.0 dry run listed both Durable Objects, five rate limits and static assets at 26.21 KiB (7.53 KiB gzip). |
 
-**Still open.** Real Windows and iPhone runtime checks, Linux build, production Worker migration, and releases. The Mac has no
-Linux target or WebKitGTK build environment. The Apple certificate-issuer fetch outside a profile's proxy remains documented.
-Ordinary DNS, real-device proxy health and a live exit-address lookup remain unverified. The five-model screen walks, bundled
-macOS self-test and 221-profile desktop stress retry were still running when these results were first recorded.
-The earlier stress run timed out while completing a backup after a quit. The earlier bundle run timed out in its
-same-store proxy-change fixture, which now exercises the app's store move.
+**Still open.** Real Windows and iPhone runtime checks, the Linux build, production Worker migration, and releases. The Mac has
+no Linux target or WebKitGTK build environment. The Apple certificate-issuer fetch outside a profile's proxy remains documented.
+Ordinary DNS, real-device proxy health, and a live exit-address lookup remain unverified.
+
+- The 221-profile desktop stress retry passed seven checks, including four interrupted backups and a restart. It timed out
+  waiting for all profiles to arrive after the second device took over. The earlier run timed out finishing a backup after quit.
+  Takeover at this volume remains unverified.
+- The broad five-model screen run was stopped during wrap-up. The focused Identity and Userscripts walk ran on five
+  simulator models and reported that the test's Browser picker label could not be tapped. The focused WebKit identity and
+  userscript tests passed. The screen suite has no clean pass for this handoff.
 
 ## The new split (Yash, 2026-12-30)
 
