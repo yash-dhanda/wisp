@@ -155,9 +155,18 @@ c3697626ec039d615443df23bfb808c15c338831fd0a29d4dc2df83259428d26. Website warnin
 The bundle's `Info.plist` now allows it for web pages only; `--selftest` passes from the bundle (36) and checks that a proxied
 profile's plain http page is asked of the proxy and never fetched directly. Run `--selftest` from the bundle before a release.
 
-**Seen on the Mac, not proven:** macOS may fetch a certificate's missing issuer outside the proxy (it refused to on this Mac
-because the address was local; proving it needs a public server). One iPhone test
-(`AccountPagesTests...ThroughItsProxy`) times out when the Mac's `.local` name does not resolve to 127.0.0.1.
+**Mac and iPhone: a site can learn a proxied profile's own address through its certificate (proven, not fixable in wisp).**
+If a server sends a certificate without its issuer and names an address for it (AIA "CA Issuers"), Apple's `trustd` fetches
+that address itself, outside the profile's proxy, before wisp is asked anything. The certificate need not be valid, and any
+image or frame on a page can do it. Seen on macOS 27.3 and on an iPhone simulator: `trustd` opened a direct connection to the
+documentation address 192.0.2.x:80 while the proxy saw only the page; the same page without the issuer address made none.
+Cancelling the challenge, `SecTrustSetNetworkFetchAllowed(false)` and WebKit's fast-trust setting did not stop it. `trustd`
+refuses local addresses and ports other than 80 seemed refused too, so use an outside-looking address on port 80 to repeat
+it. **Mac 0.3.1 and 0.3.2 have it** (and every build so far). A real iPhone was not tried. Only a system-wide VPN covers it.
+Windows and Android: not checked.
+
+One iPhone test (`AccountPagesTests...ThroughItsProxy`) times out when the Mac's `.local` name does not resolve to
+127.0.0.1.
 
 **Found and not changed:** a quit has 10 s, enough for about 250 changed profiles (the rest go at the next backup); if wisp is
 killed during "Log out anyway", the unsaved profiles stay and would join the next account that logs in; a profile refused

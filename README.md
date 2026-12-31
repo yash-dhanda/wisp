@@ -160,6 +160,10 @@ no Search, Look Up, Translate, Share or Apple Intelligence items, Services get n
 opens another app, since each of those can connect outside the proxy. wisp uses WebKit's own switches for WebRTC,
 WebTransport and app links, which are not public API.
 
+One way round the proxy is left open, and wisp cannot close it: a site can make macOS itself fetch a certificate's
+missing issuer from an address the site names, and macOS does that over your own connection. A site set up to do this
+learns your network address. A system-wide VPN covers it.
+
 It behaves like a Mac app:
 
 - The Edit menu makes Cmd+C, Cmd+V, Cmd+X, Cmd+A, Cmd+Z work in pages and in the sidebar.
@@ -242,6 +246,8 @@ not at all. Only choosing None lets it go direct again. In a proxied profile:
 - WebRTC and WebTransport are off, because both send UDP around a proxy. Video calls do not work there.
   wisp uses WebKit's own switches, which are not public API, so an App Store build could not do this.
 - Safe Browsing warnings and link previews are off.
+- A site can make iOS itself fetch a certificate's missing issuer from an address the site names, outside the proxy,
+  and so learn your network address. wisp cannot stop this; a system-wide VPN covers it.
 - A link that only another app can open asks first. A tapped link to another site never opens that site's
   app. The long-press menu can still offer "Open in" an app, which then uses the normal connection.
 - Sites still see the iPhone's time zone and language. They do not follow the proxy, unlike Android.
