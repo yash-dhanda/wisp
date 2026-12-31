@@ -399,6 +399,29 @@ impl Lab {
 
     /// Without a proxy: a count of zero means nothing unless this page's packets are seen.
     fn heard(&mut self, ear: &Ear) -> Check {
+        // WebKit writes a new cookie some ten seconds after the site sets it. A store let go before that, with wisp
+        // then quitting, takes the sign-in with it.
+        #[cfg(target_os = "macos")]
+        self.check("a profile put to sleep keeps its data store long enough for its cookies to be written", |lab| {
+            lab.settled("giver-2")?;
+            let store = lab.act(|app| {
+                use wry::WebViewExtMacOS;
+                objc2::rc::autoreleasepool(|_| {
+                    // SAFETY: on the main thread, inside the app's loop.
+                    let store = app.live.get("giver-2").map(|p| unsafe { p.view.webview().configuration().websiteDataStore() });
+                    store.map(|s| objc2::rc::Weak::from_retained(&s))
+                })
+            })?;
+            let store = store.ok_or("giver-2 has no page")?;
+            lab.say("close:giver-2")?;
+            lab.idle(2000);
+            ensure(store.load().is_some(), "it was let go at once")?;
+            // Not for ever: a held store keeps its memory, and a deleted profile's cannot be removed.
+            lab.act(|_| crate::mac::quit::let_go_older(Duration::ZERO))?;
+            lab.until("the store to be let go", |_, _| store.load().is_none().then_some(()))?;
+            lab.say("open:giver-2")?;
+            lab.settled("giver-2")
+        })?;
         self.check("a page without a proxy is heard sending UDP", |lab| {
             lab.say("newprofile:bare\tnone\t\t\t\t")?;
             lab.udp(ear, "bare")?;

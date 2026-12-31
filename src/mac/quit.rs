@@ -10,7 +10,11 @@ use objc2::{
     sel,
 };
 use objc2_app_kit::NSApplication;
-use std::cell::RefCell;
+use objc2_web_kit::WKWebsiteDataStore;
+use std::{
+    cell::RefCell,
+    time::{Duration, Instant},
+};
 use tao::event_loop::EventLoopProxy;
 
 /// `NSTerminateLater`: not yet, an answer follows.
@@ -77,13 +81,44 @@ pub fn ask() -> usize {
     }
 }
 
-/// Keep the data stores of these pages until wisp ends. WebKit writes a new cookie some ten seconds after a site
-/// sets it, and a store let go before that takes the sign-in along. Only for quitting: otherwise a store that
-/// outlives its page brings its open connections to a page that may have a new proxy.
-pub fn keep_stores<'a>(views: impl Iterator<Item = &'a wry::WebView>) {
+// WebKit writes a new cookie to disk some ten seconds after a site sets it, and one not yet written is lost when
+// its store is gone and wisp ends. So the store of a profile put to sleep is held a while, and a quit inside that
+// time keeps it to the end. A page with a new proxy never gets a held store: it is given a store of its own.
+thread_local!(static HELD: RefCell<Vec<([u8; 16], Instant, Retained<WKWebsiteDataStore>)>> = const { RefCell::new(Vec::new()) });
+
+/// How long a store is held after its page closed.
+pub const HELD_FOR: Duration = Duration::from_secs(60);
+
+fn store(view: &wry::WebView) -> Retained<WKWebsiteDataStore> {
     use wry::WebViewExtMacOS;
+    // SAFETY: on the main thread, where the app's loop runs.
+    unsafe { view.webview().configuration().websiteDataStore() }
+}
+
+/// The page of the profile whose store is `id` is about to close.
+pub fn hold(id: [u8; 16], view: &wry::WebView) {
+    let_go_older(HELD_FOR);
+    let store = store(view);
+    HELD.with_borrow_mut(|held| {
+        held.retain(|h| h.0 != id);
+        held.push((id, Instant::now(), store));
+    });
+}
+
+/// Let go of the stores held for `age` or longer.
+pub fn let_go_older(age: Duration) {
+    HELD.with_borrow_mut(|held| held.retain(|h| h.1.elapsed() < age));
+}
+
+/// Let go of one store, so that WebKit can remove it.
+pub fn let_go(id: &[u8; 16]) {
+    HELD.with_borrow_mut(|held| held.retain(|h| h.0 != *id));
+}
+
+/// Keep the data stores of these pages, and the held ones, until wisp ends. Only for quitting.
+pub fn keep_stores<'a>(views: impl Iterator<Item = &'a wry::WebView>) {
     for view in views {
-        // SAFETY: on the main thread, where the app's loop runs.
-        std::mem::forget(unsafe { view.webview().configuration().websiteDataStore() });
+        std::mem::forget(store(view));
     }
+    HELD.take().into_iter().for_each(|h| std::mem::forget(h.2));
 }

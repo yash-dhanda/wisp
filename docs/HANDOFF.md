@@ -130,7 +130,8 @@ proxy-change` now reads the storage where it was saved (and also takes the proxy
 They pass on the Mac too.
 
 **Mac, sign-ins:** Quit (Dock or Cmd+Q) now sends the last changes and keeps a fresh sign-in (merged). A profile put to
-sleep seconds before a quit can still lose one.
+sleep seconds before a quit keeps it too: its store is held for a minute (fixed 2026-12-31; checked with a test that the store
+is still there, not by quitting the real app and starting it again).
 
 **Not merged, `accounts/review` (aeedb8e):** server security fixes, `docs/deploy-accounts.md` and the website's accounts
 page. With it merged, `--apptest` times out at "the recovery code opens the account": the server now logs a recovery-code

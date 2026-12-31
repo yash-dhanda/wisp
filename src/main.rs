@@ -974,6 +974,10 @@ impl App {
     fn close(&mut self, name: &str) {
         if let Some(p) = self.live.remove(name) {
             self.keep_session(name, &p.view);
+            #[cfg(target_os = "macos")]
+            if let Ok(id) = store_id(&self.root.join(name)) {
+                mac::quit::hold(id, &p.view);
+            }
             self.live.insert(name.to_string(), p);
         }
         self.shut(name);
@@ -1177,7 +1181,10 @@ impl App {
     /// has room for. Never both at once, so the pool does not wake one only to sleep another.
     fn refresh(&mut self) -> Res {
         #[cfg(target_os = "macos")]
-        self.forget_stores();
+        {
+            mac::quit::let_go_older(mac::quit::HELD_FOR);
+            self.forget_stores();
+        }
         self.measure();
         if self.evict() > 0 {
             return Ok(());
@@ -1463,6 +1470,7 @@ impl App {
         // WebKit lets go of it. Its id is saved first, since the folder goes now.
         #[cfg(target_os = "macos")]
         if let Some(id) = fs::read(dir.join("store_id")).ok().and_then(|id| <[u8; 16]>::try_from(id).ok()) {
+            mac::quit::let_go(&id);
             let mut pending = self.forget.lock().unwrap();
             pending.insert(id, (0, None));
             Self::save_forget(&self.root.join(".forget"), &pending);
@@ -1484,6 +1492,7 @@ impl App {
         let old = fs::read(dir.join("store_id")).ok().and_then(|id| <[u8; 16]>::try_from(id).ok());
         network::new_store_id(&dir)?; // first: should it fail, the store in use must not be removed
         if let Some(id) = old {
+            mac::quit::let_go(&id);
             let mut pending = self.forget.lock().unwrap();
             pending.insert(id, (0, None));
             Self::save_forget(&self.root.join(".forget"), &pending);
