@@ -5,8 +5,7 @@ Nothing is deployed or published without your yes. Each numbered step below is a
 ## What you approve, in order
 
 1. **Deploy the server and website** from `next` ([deploy-accounts.md](deploy-accounts.md); read the asset list in the dry run
-   first). The server is up to date with `next` (second deploy, 2026-12-31); the website files
-   online are still `master`'s, so this deploy brings the new page. The website is safe to build from `next` now: it claims
+   first). Server and website are both `next`'s as of 908bc03 (2026-12-31). The website is safe to build from `next` now: it claims
    accounts only for apps whose released version has them. **Check that `dist/wisp-ios.ipa` does not exist** in the folder
    you build in, unless you mean to publish the iPhone app.
 2. **Hand test** (below), with a test account.
@@ -39,15 +38,15 @@ Nothing is deployed or published without your yes. Each numbered step below is a
 - Release with a tag `android-0.4.0`, asset `wisp-android.apk`.
 
 ### Mac
-- A version above 0.3.2 (the number comes from `Cargo.toml`, shared with Windows).
+- 0.4.0 is published (2026-12-31); see HANDOFF. For the next one: a version above it (the number comes from `Cargo.toml`, shared with Windows).
 - `scripts/bundle-macos.sh`, then `--selftest` from the built app, and `--apptest`. Try it by hand as the normal app: the
   accounts build never has been.
 - Signing: it is signed for this Mac only and not notarized, so another Mac blocks it at first start. Notarizing needs a
   Developer ID certificate from the paid team; decide whether to do that or to keep the warning.
-- The Mac app does not look for updates: people with 0.3.1 or 0.3.2 are not told of a new version. They have to see it on the
+- The Mac app does not look for updates: people with an older version are not told of a new version. They have to see it on the
   website, or hear it from you.
 - Put the zip at `site/mac/wisp-macos-arm64.zip` and change `MAC` in `site/build.py` (version, date and `notes`, its entry
-  under "What changed"), and the "Mac users with a proxy" note in `site/page.html`, which names 0.3.2.
+  under "What changed"), and look at the "Mac users with a proxy" note in `site/page.html`.
 
 ### iPhone
 - A run on a real iPhone with accounts, which has not happened, and `ios/screens.sh` passing on all five simulators (the last

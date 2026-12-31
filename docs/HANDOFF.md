@@ -87,7 +87,7 @@ iPhone is Swift (`ios/`). Website and profile-sharing server: `site/`.
 |---|---|---|
 | Android | 0.3.1 | tag `android-0.3.1` on 6ac38b9, versionCode 17, APK sha256 45b3e27155682294ec87374e8d2633ccc1d8f9b0dd14484d5759b6394a9c08d1 |
 | Windows | 0.4.0 | tag `v0.4.0` |
-| macOS | 0.3.2 | on the website (master 87a9878), with a warning for 0.3.1; no accounts |
+| macOS | 0.4.0 | on the website (master 908bc03), app built from b0067f6, zip sha256 dde9f27b3528ea8d3ccf9d0c8119950738946a8ae04787d59549169b64807399; has accounts; not notarized |
 | iPhone | none | the website says "not published yet" until `dist/wisp-ios.ipa` exists |
 
 Website: https://browser.yashnas.xyz (Cloudflare Worker `wisp-site`, in Yash's account).
@@ -274,6 +274,12 @@ left out because it did not build, and once built it panicked because it made it
 
 **Not tested:** real sites, a real iPhone with accounts, a real Android phone with accounts, Linux, VoiceOver by ear. There is no way to get a new recovery code. (The desktop has had a
 screen for bookmarks and history since.)
+
+**Mac 0.4.0 published, and the website is `next`'s (2026-12-31, late evening, Yash approved):** Worker version
+e0b46e92-4a7b-4106-9481-09ed562963a7 (before it 2b4574cb, which can be rolled back to; the server code is the same). `master` =
+908bc03. Checked live: the zip's sha256, `releases.json`, the pages byte for byte, the Windows and Android files, `test.mjs`,
+`/api/account/state` answers 401, and there is no iPhone file. Nobody has tried 0.4.0 by hand as the normal app. After a deploy the old
+zip can be served for up to 5 minutes (cache), while the page already shows the new checksum.
 
 Open on Android, not from accounts: while a profile has a proxy, a profile whose first page is on 127.0.0.1 or localhost gets
 "wisp: login needed", because the helper password is never given to loopback pages. Left as it is, on purpose.
