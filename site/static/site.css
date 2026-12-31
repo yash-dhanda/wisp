@@ -106,6 +106,8 @@ summary { cursor: pointer; font-weight: 700; }
 details ol, details ul { padding-left: 1.25em; margin-top: 10px; }
 details li { margin-top: 6px; }
 .hash { font: 12.5px/1.6 var(--mono); overflow-wrap: anywhere; margin-top: 12px; color: var(--moss); }
+.warn { max-width: 46rem; margin: 22px 0; padding-left: 16px; border-left: 3px solid var(--ember); }
+.warn > * + * { margin-top: 10px; }
 .older { margin-top: 20px; font-size: 15.5px; color: var(--moss); }
 
 /* ---- every function ---- */

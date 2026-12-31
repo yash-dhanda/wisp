@@ -98,6 +98,15 @@
     <section id="download" aria-labelledby="h-dl">
       <h2 id="h-dl">Download wisp</h2>
       <p>Two apps with the same idea of a profile. Both use the web engine your system already has and keeps up to date, which is why they are so small.</p>
+      <div class="warn">
+        <p><b>Mac users with a proxy: update to 0.3.2.</b> In wisp 0.3.1 for Mac, a profile with a proxy could show sites your own network address:</p>
+        <ul>
+          <li>A web page could use WebRTC (the technology behind in-page video and voice calls) to send data that did not go through the proxy.</li>
+          <li>If you added or changed a proxy while wisp was running, on a profile you had already used, wisp could go on using a connection it already had open, without the new proxy.</li>
+        </ul>
+        <p>0.3.2 closes both. In it, profiles with a proxy cannot make WebRTC or WebTransport calls, and after you add or change a proxy on a used profile you are asked to quit wisp and open it again. Profiles and sign-ins stay.</p>
+        <p>Until you update: quit wisp and open it again after adding or changing a proxy, and do not rely on a proxy profile to hide your address from a page that uses calls. Profiles without a proxy are not affected. <a href="/downloads/wisp-macos-arm64.zip" download>Download wisp 0.3.2 for Apple Silicon</a>.</p>
+      </div>
       <div class="get" data-first>
 {{CARDS}}
       </div>
