@@ -886,6 +886,13 @@ impl App {
                 });
             // A link preview is a page of its own, without the settings above.
             let builder = builder.with_allow_link_preview(!net.is_on());
+            // No AirPlay behind a proxy; only a configuration made before the view can say so.
+            let builder = if net.is_on() {
+                use wry::WebViewBuilderExtMacos;
+                builder.with_webview_configuration(mac::handoff::configuration(store_id(&dir)?).map_err(|e| format!("Proxy: {e}"))?)
+            } else {
+                builder
+            };
             if self.bench { builder.with_initialization_script(mac::MUTE_MEDIA) } else { builder }
         };
         #[cfg(not(target_os = "macos"))]
@@ -966,6 +973,7 @@ impl App {
         #[cfg(target_os = "macos")]
         if net.is_on() {
             mac::proxy::close_side_doors(&view).map_err(|e| format!("Proxy: {e}"))?;
+            mac::handoff::close(&view).map_err(|e| format!("Proxy: {e}"))?;
         }
         if later {
             if kept {

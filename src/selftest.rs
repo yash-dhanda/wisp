@@ -76,6 +76,8 @@ fn checks(app: &mut App, site: &Site, root: &Path) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     check("a profile with a proxy sends no UDP past it", || udp_past_the_proxy(app))?;
     #[cfg(target_os = "macos")]
+    check("a profile with a proxy hands no address to another device or app", || handed_on(app))?;
+    #[cfg(target_os = "macos")]
     check("a proxy given to a used profile is not got round by a connection still open", || open_connection_past_the_proxy(app))?;
     #[cfg(target_os = "macos")]
     check("a proxy given to a used profile holds also when wisp ends while its logins move", || proxy_while_moving(app, root))?;
@@ -318,6 +320,97 @@ fn udp_past_the_proxy(app: &mut App) -> Result<(), String> {
     settle(3000);
     ensure(heard.load(Ordering::Relaxed) > 0, || format!("a profile without a proxy was not heard ({had})"))?;
     ui(app, "del:udp-bare")
+}
+
+/// AirPlay, the right-click menu, Services, app links and other apps' schemes all give an address (or the
+/// page's words) to something that connects its own way. A profile without a proxy keeps every one.
+#[cfg(target_os = "macos")]
+fn handed_on(app: &mut App) -> Result<(), String> {
+    use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained, runtime::AnyObject, runtime::NSObject};
+    use objc2_app_kit::{NSEvent, NSMenu, NSMenuItem, NSUserInterfaceItemIdentification};
+    use objc2_foundation::{NSString, NSURL, NSURLRequest};
+    use wry::WebViewExtMacOS;
+
+    // What the navigation delegate reads of a WKNavigationAction, which cannot be made by hand.
+    define_class!(
+        #[unsafe(super(NSObject))]
+        #[thread_kind = MainThreadOnly]
+        #[ivars = Retained<NSURLRequest>]
+        struct Action;
+        impl Action {
+            #[unsafe(method_id(request))]
+            fn request(&self) -> Retained<NSURLRequest> {
+                self.ivars().clone()
+            }
+        }
+    );
+
+    const UNSAFE: [&str; 9] = ["SearchWeb", "ShareMenu", "LookUp", "Translate", "RevealImage", "WritingTools", "Summarize", "Proofread", "Rewrite"];
+    const SAFE: [&str; 4] = ["Copy", "Paste", "OpenLink", "CopyLink"];
+    // (address, what WebKit is told without a proxy, and with one). 1 is "allow", which also opens the
+    // app that claims the address; 3 is WebKit's "allow, but no app"; 0 is "cancel".
+    const GOING: [(&str, isize, isize); 7] = [
+        ("https://example.invalid/a", 1, 3),
+        ("http://example.invalid/a", 1, 3),
+        ("about:blank", 1, 3),
+        ("data:text/plain,a", 1, 3),
+        ("mailto:a@example.invalid", 1, 0),
+        ("zoommtg://example.invalid/join", 1, 0),
+        ("x-apple.systempreferences:a", 1, 0),
+    ];
+
+    let mtm = MainThreadMarker::new().ok_or("not on the main thread")?;
+    for (name, proxy, proxied) in [("hand-proxied", "http\t127.0.0.1\t1\t\t", true), ("hand-bare", "none\t\t\t\t", false)] {
+        ui(app, &format!("newprofile:{name}\t{proxy}"))?;
+        settle(500);
+        let view = app.live.get(name).ok_or("the profile did not wake")?.view.webview();
+        turn(|| {
+            // SAFETY: on the main thread; plain getters and messages WebKit and AppKit send themselves.
+            unsafe {
+                let air = view.configuration().allowsAirPlayForMediaPlayback();
+                same(&format!("{name}: AirPlay"), air, !proxied)?;
+
+                let menu = NSMenu::new(mtm);
+                for id in UNSAFE.iter().chain(&SAFE) {
+                    let item = NSMenuItem::new(mtm);
+                    item.setIdentifier(Some(&NSString::from_str(&format!("WKMenuItemIdentifier{id}"))));
+                    menu.addItem(&item);
+                }
+                let _: () = msg_send![&*view, willOpenMenu: &*menu, withEvent: std::ptr::null::<NSEvent>()];
+                let left: Vec<String> = menu
+                    .itemArray()
+                    .iter()
+                    .filter_map(|i| i.identifier())
+                    .map(|i| i.to_string().replace("WKMenuItemIdentifier", ""))
+                    .collect();
+                let want: Vec<&str> = if proxied { SAFE.to_vec() } else { UNSAFE.iter().chain(&SAFE).copied().collect() };
+                same(&format!("{name}: right-click menu"), left, want)?;
+
+                // Services: AppKit asks who can give the selected text.
+                let text = NSString::from_str("public.utf8-plain-text");
+                let none: Option<&NSString> = None;
+                let giver: Option<Retained<AnyObject>> = msg_send![&*view, validRequestorForSendType: &*text, returnType: none];
+                if proxied {
+                    ensure(giver.is_none(), || format!("{name}: Services can take the selected text"))?;
+                }
+
+                let delegate: Retained<AnyObject> = msg_send![&*view, navigationDelegate];
+                for (address, bare, held) in GOING {
+                    let url = NSURL::URLWithString(&NSString::from_str(address)).ok_or("setup: bad address")?;
+                    let action = Action::alloc(mtm).set_ivars(NSURLRequest::requestWithURL(&url));
+                    let action: Retained<Action> = msg_send![super(action), init];
+                    let told = std::rc::Rc::new(std::cell::Cell::new(-1));
+                    let hear = told.clone();
+                    let done = block2::RcBlock::new(move |policy: isize| hear.set(policy));
+                    let _: () = msg_send![&*delegate, webView: &*view, decidePolicyForNavigationAction: &*action, decisionHandler: &*done];
+                    same(&format!("{name}: going to {address}"), told.get(), if proxied { held } else { bare })?;
+                }
+            }
+            Ok::<(), String>(())
+        })?;
+        ui(app, &format!("del:{name}"))?;
+    }
+    Ok(())
 }
 
 /// macOS gives the profile a new data store first and saves the proxy then, which takes a while. What
