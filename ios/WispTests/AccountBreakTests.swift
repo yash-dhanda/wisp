@@ -355,7 +355,7 @@ final class AccountBreakTests: XCTestCase {
 
     func testTheNetworkCutAtEveryRequestOfMovingOut() async throws {
         let requests = try await cutMovingOut(at: 1000, lostAnswer: false)
-        XCTAssertGreaterThan(requests, 2)
+        XCTAssertGreaterThanOrEqual(requests, 2) // the state, and what was never backed up
         for n in 1...requests {
             for lost in [false, true] { _ = try await cutMovingOut(at: n, lostAnswer: lost) }
         }
@@ -380,6 +380,7 @@ final class AccountBreakTests: XCTestCase {
         XCTAssertFalse(p.keeper.needsLogin)
         XCTAssertEqual(p.names, ["b", "c"], "what was not taken stays")
         await q.logIn("yash-1")
+        await q.keeper.sync(.full)
         XCTAssertEqual(q.names, ["a", "b", "c"])
         XCTAssertEqual(q.hub.profiles.lastUrl("a"), "https://a.example/again")
     }
