@@ -54,6 +54,7 @@ pub fn username(typed: &str) -> Result<String, String> {
 }
 
 /// What the password gives. 600,000 rounds take a while: never on the window's thread.
+#[cfg_attr(test, derive(Clone))]
 pub struct Root(Key);
 
 impl Root {
@@ -291,8 +292,6 @@ fn whole(n: &Json) -> Option<u64> {
 fn standing(answer: &Json) -> Option<Standing> {
     let state = match answer.get("state")?.str()? {
         "active" => State::Active,
-        "waiting" => State::Waiting,
-        "handover" => State::Handover,
         "replaced" => State::Replaced,
         _ => return None,
     };
@@ -302,7 +301,7 @@ fn standing(answer: &Json) -> Option<Standing> {
 
 fn logged_in(answer: &Json) -> Option<Login> {
     let session = answer.get("session")?.str().filter(|s| valid_token(s))?.to_string();
-    Some(Login { session, wrapped: unb64(answer.get("wrapped")?.str()?)?, standing: standing(answer)? })
+    Some(Login { session, wrapped: unb64(answer.get("wrapped")?.str()?)? })
 }
 
 /// It goes into a header, so nothing but what the server makes.
@@ -327,8 +326,6 @@ const NONSENSE: &str = "The server's answer made no sense.";
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum State {
     Active,
-    Waiting,
-    Handover,
     Replaced,
 }
 
@@ -344,7 +341,6 @@ pub type Standing = (State, Option<Other>);
 pub struct Login {
     pub session: String,
     pub wrapped: Vec<u8>,
-    pub standing: Standing,
 }
 
 /// A record in the server's list.
@@ -418,12 +414,7 @@ impl Session<'_> {
         standing(&self.ask("GET", "/state", None, b"")?).ok_or_else(nonsense)
     }
 
-    /// Take over without waiting for the other device.
-    pub fn now(&self) -> Result<Standing, Fault> {
-        standing(&self.ask("POST", "/now", None, b"")?).ok_or_else(nonsense)
-    }
-
-    /// This device is done: it logged out or handed over.
+    /// This device logged out.
     pub fn release(&self) -> Result<(), Fault> {
         self.ask("POST", "/release", None, b"").map(drop)
     }
@@ -623,7 +614,7 @@ mod tests {
             let wire = says(200, body);
             let s = Session { wire: &wire, user: "u", token: "t" };
             let all = [
-                ("state", s.state().err()), ("now", s.now().err()), ("release", s.release().err()), ("password", s.password(&root, &root, &key).err()),
+                ("state", s.state().err()), ("release", s.release().err()), ("password", s.password(&root, &root, &key).err()),
                 ("records", s.records().err()), ("put", s.put(COMMON, 2, b"x").err()), ("delete", s.delete(COMMON, 2).err()), ("erase", s.erase(&root).err()),
                 ("login", login(&wire, "u", &root, "d").err()), ("recover", recover(&wire, "u", &[3; 20], &root, "d").err()), ("new", create(&says(201, body), &new).err()),
             ];
@@ -694,12 +685,13 @@ mod tests {
         assert!(matches!(login(&wire, &user, &Root([0; 32]), "x"), Err(Fault::Wrong(_))));
         let second = login(&wire, &user, &root, "PC").unwrap();
         assert_eq!(unwrap_data(&root.wrap(), &second.wrapped), Some(data));
-        assert_eq!((second.standing.0, second.standing.1.unwrap().device.as_str()), (State::Waiting, "Mac \"é\""));
         let two = Session { wire: &wire, user: &user, token: &second.session };
-        assert_eq!(two.records(), Err(Fault::NotActive));
-        assert_eq!(one.state().unwrap().0, State::Handover);
+        assert_eq!(two.state().unwrap(), (State::Active, None), "nothing is waited for");
+        assert_eq!(one.records(), Err(Fault::NotActive));
+        let (state, other) = one.state().unwrap();
+        assert_eq!((state, other.unwrap().device.as_str()), (State::Replaced, "PC"));
         one.release().unwrap();
-        assert_eq!(one.state().unwrap().0, State::Replaced);
+        assert_eq!(one.state().unwrap().0, State::Replaced, "one that was taken over is not forgotten");
         assert_eq!(two.state().unwrap(), (State::Active, None));
         two.delete(&id, 2).unwrap();
         assert_eq!(two.records().unwrap(), [Remote { id: id.clone(), version: 2, gone: true }]);
@@ -713,7 +705,7 @@ mod tests {
         let (third, opened) = recover(&wire, &user, &recovery, &root, "x").unwrap();
         assert_eq!(opened, data);
         let three = Session { wire: &wire, user: &user, token: &third.session };
-        assert_eq!(three.now().unwrap().0, State::Active);
+        assert_eq!(three.state().unwrap().0, State::Active);
         assert!(matches!(three.erase(&newer), Err(Fault::Wrong(_))));
         three.erase(&root).unwrap();
         assert_eq!(three.state(), Err(Fault::LoggedOut));

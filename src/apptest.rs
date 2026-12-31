@@ -765,7 +765,7 @@ impl Lab {
             saw(lab, "/in?moved", &["sid=secret1", "mac=1", "phone=1"])?;
             saw(lab, "/in?phone", &[])?;
             saw(lab, "/saw?store=none", &["sid=secret1"])?;
-            lab.idle(1000);
+            saw(lab, "/phone-done", &[])?; // and it has backed up
             lab.click(&format!("$('a-user').value='{user}'; $('a-pass').value='{password}'; $('a-login-go').click()"))?;
             lab.within(Duration::from_secs(60), "the profiles", |app, _| (app.names() == ["far", "from-phone", "work"] && app.account.idle()).then_some(()))?;
             lab.shows("A.gate", "")?;
@@ -831,28 +831,31 @@ impl Lab {
             lab.shows("[A.gate, $('adlg').hidden, $('list').inert, $('a-code').textContent].join()", ",true,false,")?;
             lab.synced()?;
             ensure(lab.app.account.files.unsaved().is_empty(), "not everything was sent")?;
-            lab.holds("$('o-acct-note').textContent.startsWith('Synced')")
+            lab.holds("$('o-acct-note').textContent.startsWith('Backed up')")
         })?;
         let from = self.site.seen().len();
-        self.check("logging in on another device waits for this one, which hands over and is emptied", |lab| {
+        self.check("logging in on another device gets the last backup, and this one is emptied when it next looks", |lab| {
             lab.say("open:work")?;
             lab.say(&format!("go:{page}?last"))?;
             lab.asked("/in?last", &["sid=secret1"], from)?;
             lab.settled("work")?;
+            lab.click("$('o-acct').click()")?;
+            lab.holds("$('a-unbacked').textContent.startsWith('Not backed up yet, so only on this device: ') && $('a-unbacked').textContent.includes('work')")?;
+            lab.click("$('a-sync').click()")?;
+            lab.holds("!A.s.syncing && A.s.problem === ''")?;
+            lab.synced()?;
+            lab.click("acctClose()")?;
             let device = lab.device(second, api)?;
             lab.other = Some(std::mem::replace(&mut lab.app, device));
             lab.shows("[A.gate, A.view, $('a-title').textContent].join()", "start,make,Welcome to wisp")?;
             lab.click(&format!("$('a-which-login').click(); $('a-user').value=' {}'; $('a-pass').value='wrong password'; $('a-login-go').click()", user.to_uppercase()))?;
             lab.holds("$('a-err').textContent !== '' && !A.s.busy && $('a-pass').value === ''")?;
             lab.click(&format!("$('a-pass').value='{password}'; $('a-login-go').click()"))?;
-            lab.shows("[A.gate, A.view, $('a-now').hidden, $('a-wait-text').textContent.startsWith('Getting the latest from')].join()", "wait,wait,false,true")?;
-            lab.act(App::sync_look)?;
-            if let Some(other) = &mut lab.other {
-                other.sync_look();
-            }
             lab.shows("[A.gate, S.all.join('+')].join()", ",far+work")?;
             lab.synced()?;
             lab.swap();
+            lab.act(App::sync_look)?;
+            lab.within(Duration::from_secs(60), "the old device to be emptied", |app, _| (app.account.idle() && app.names().is_empty()).then_some(()))?;
             ensure(lab.app.names().is_empty() && lab.app.live.is_empty(), "the old device kept its profiles")?;
             let kept = lab.app.account.vault.load().map_err(|e| e.to_string())?;
             ensure(kept.data.is_none() && kept.old.is_none() && kept.recovery.is_none() && kept.session.is_none(), "the old device kept the account's key")?;
@@ -910,11 +913,11 @@ impl Lab {
             lab.asked("/in?quit", &["sid=secret1"], from)?;
             lab.shows("[A.gate, $('adlg').hidden, S.all.join('+')].join()", ",true,far+work")?;
             lab.act(App::sync_look)?;
-            lab.holds("$('o-acct-note').textContent.startsWith('Not synced')")?;
+            lab.holds("$('o-acct-note').textContent.startsWith('Not backed up')")?;
             ensure(lab.app.names().len() == 2, "a profile is gone")?;
             lab.app.account.api = Some(api.to_string());
             lab.click("$('o-acct').click(); $('a-sync').click()")?;
-            lab.holds("A.s.problem === '' && !A.s.syncing && $('o-acct-note').textContent.startsWith('Synced')")?;
+            lab.holds("A.s.problem === '' && !A.s.syncing && /backed up|last backup/i.test($('o-acct-note').textContent) && !$('a-unbacked').hidden")?;
             lab.click("acctClose()")
         })?;
         self.check("changing the password needs the old one", |lab| {
@@ -954,7 +957,7 @@ impl Lab {
             lab.app.account.api = Some(api.to_string());
             Ok(())
         })?;
-        self.check("a shared profile without its proxy is sent to the account soon", |lab| {
+        self.check("a shared profile without its proxy is backed up", |lab| {
             lab.click("shareOpen('far'); $('x-trust').click(); $('x-make').click()")?;
             lab.holds("$('x-err').textContent.includes('once first')")?;
             lab.click("shareClose()")?;
@@ -972,7 +975,9 @@ impl Lab {
             lab.shows("X.view", "done")?;
             lab.click("shareClose()")?;
             ensure(lab.app.names().iter().any(|n| n == "far-2"), "it was not added")?;
-            lab.within(Duration::from_secs(40), "it to be sent", |app, _| (app.account.idle() && !app.account.files.unsaved().iter().any(|n| n == "far-2")).then_some(()))
+            lab.click("$('o-acct').click(); $('a-sync').click()")?;
+            lab.within(Duration::from_secs(40), "it to be sent", |app, _| (app.account.idle() && !app.account.files.unsaved().iter().any(|n| n == "far-2")).then_some(()))?;
+            lab.click("acctClose()")
         })?;
         self.check("the recovery code opens the account, and a name taken on both sides stays twice", |lab| {
             lab.swap();
@@ -1013,15 +1018,12 @@ impl Lab {
             lab.act(|app| app.account.bookmarks_unsaved().map_err(|e| e.to_string()))??;
             let wire = crate::account::Net(api.to_string());
             let root = crate::account::Root::new(&user, &format!("{password}3"));
-            let there = crate::account::login(&wire, &user, &root, "Elsewhere").map_err(|e| e.text())?;
-            crate::account::Session { wire: &wire, user: &user, token: &there.session }.now().map_err(|e| e.text())?;
+            crate::account::login(&wire, &user, &root, "Elsewhere").map_err(|e| e.text())?;
             lab.act(App::sync_look)?;
             lab.shows("[A.gate, A.view].join()", "start,login")?;
             lab.holds(&format!("$('a-intro').textContent.startsWith('You logged in on Elsewhere') && $('a-intro').textContent.endsWith('still here: {shared}.')"))?;
             ensure(lab.app.names().is_empty() && unsaved(&lab.app), "a profile stayed, or the bookmarks went")?;
             lab.click(&format!("$('a-user').value='{user}'; $('a-pass').value='{password}3'; $('a-login-go').click()"))?;
-            lab.shows("[A.gate, $('a-now').hidden].join()", "wait,false")?;
-            lab.click("$('a-now').click()")?;
             lab.shows("[A.gate, S.all.join('+')].join()", ",brand-new+far+far-2+office+office-2")?;
             lab.synced()
         })?;
@@ -1037,8 +1039,6 @@ impl Lab {
             ensure(lab.app.account.files.items().is_empty(), "the bookmarks are still here")?;
             lab.app.account.api = Some(api.to_string());
             lab.click(&format!("$('a-which-login').click(); $('a-user').value='{user}'; $('a-pass').value='{password}3'; $('a-login-go').click()"))?;
-            lab.shows("[A.gate, $('a-now').hidden].join()", "wait,false")?;
-            lab.click("$('a-now').click()")?;
             lab.shows("[A.gate, S.all.join('+')].join()", ",brand-new+far+far-2+office+office-2")?;
             lab.synced()?;
             lab.say("open:office")?;
@@ -1074,7 +1074,7 @@ impl Lab {
             let root = crate::account::Root::new(&user, &password);
             let there = crate::account::login(&wire, &user, &root, "Elsewhere").map_err(|e| e.text())?;
             let there = crate::account::Session { wire: &wire, user: &user, token: &there.session };
-            there.now().and_then(|_| there.erase(&root)).map_err(|e| e.text())?;
+            there.erase(&root).map_err(|e| e.text())?;
             let names = lab.app.names();
             lab.act(App::sync_look)?;
             lab.holds("A.gate === '' && A.s.out && $('o-acct-note').textContent.includes('log in again')")?;

@@ -185,7 +185,7 @@ final class AccountPagesTests: XCTestCase {
         _ = try await view.evaluateJavaScript("window.stays = 1; localStorage.setItem('token', 'changed'); 1")
         let asked = site.callers.count
         server.forget()
-        await q.keeper.sync(.quiet)
+        await q.keeper.sync(.full)
         XCTAssertEqual(server.asked.filter { $0.hasPrefix("PUT") }.count, 1, "only the one that was used: \(server.asked)")
         XCTAssertTrue(try page(q.hub) === view)
         let stays = try await view.evaluateJavaScript("window.stays") as? Int
@@ -211,7 +211,7 @@ final class AccountPagesTests: XCTestCase {
         await q.keeper.sync(.full)
         _ = try await page(q.hub).evaluateJavaScript("localStorage.setItem('token', 'later'); 1")
         q.hub.sleep("a", snapshot: false)
-        await q.keeper.sync(.quiet)
+        await q.keeper.sync(.full)
         let stored = try await stored("a", of: q)
         XCTAssertEqual(stored, ["token": "later"])
     }
@@ -228,7 +228,7 @@ final class AccountPagesTests: XCTestCase {
         await p.keeper.sync(.full)
         server.play { _ in .breakBefore }
         _ = try await page(p.hub).evaluateJavaScript("localStorage.setItem('token', 'offline'); 1")
-        await p.keeper.sync(.quiet)
+        await p.keeper.sync(.full)
         p.restart() // and iOS ended wisp before the server was back
         server.play(nil)
         server.pass(60)

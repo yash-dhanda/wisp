@@ -200,10 +200,8 @@ struct AccountNote: Codable, Equatable {
     var synced: Date?
     /// Records of profiles the user deleted here, and their versions, until the server knows.
     var deleted: [String: Int] = [:]
-    /// The bookmarks changed since the last sync.
+    /// The bookmarks changed since the last backup.
     var marks = false
-    /// A sync did not get through, and not everything has been read since: an awake page may have changed with nothing to say so.
-    var unheard = false
 }
 
 /// In a profile's folder: `account_id`, the name of its record, which a rename keeps. `account_record`: the version that this

@@ -49,12 +49,12 @@ final class AccountBreakTests: XCTestCase {
         await p.keeper.sync(.full)
         change(p, "work", "https://two.example/")
         server.play { $0.hasPrefix("PUT") ? .late : nil }
-        await p.keeper.sync(.quiet)
+        await p.keeper.sync(.full)
         change(p, "work", "https://three.example/")
         XCTAssertNil(p.hub.setProxy("work", proxy))
         server.play { [server] in if $0.hasPrefix("PUT") { server!.arrive() }; return nil } // it comes in just before the next one
-        await p.keeper.sync(.quiet)
-        await p.keeper.sync(.quiet)
+        await p.keeper.sync(.full)
+        await p.keeper.sync(.full)
         XCTAssertEqual(p.hub.profiles.lastUrl("work"), "https://three.example/")
         check(p.hub.proxies.isProxied("work"), "a proxied profile must not come back without its proxy")
         XCTAssertEqual(p.hub.proxy(of: "work"), proxy)
@@ -75,11 +75,11 @@ final class AccountBreakTests: XCTestCase {
         await p.keeper.sync(.full)
         p.hub.setBookmarks([b, a]); p.keeper.touchBookmarks()
         server.play { $0.hasPrefix("PUT") ? .late : nil }
-        await p.keeper.sync(.quiet)
+        await p.keeper.sync(.full)
         p.hub.setBookmarks([c, b, a]); p.keeper.touchBookmarks()
         server.play { [server] in if $0.hasPrefix("PUT") { server!.arrive() }; return nil }
-        await p.keeper.sync(.quiet)
-        await p.keeper.sync(.quiet)
+        await p.keeper.sync(.full)
+        await p.keeper.sync(.full)
         XCTAssertEqual(p.hub.profiles.bookmarks(), [c, b, a])
     }
 
@@ -104,7 +104,7 @@ final class AccountBreakTests: XCTestCase {
         ]
         for (what, reply) in wrong {
             server.play { $0 == "GET /records/" + id ? .reply(reply) : nil }
-            await p.keeper.sync(.quiet)
+            await p.keeper.sync(.full)
             XCTAssertEqual(p.hub.profiles.lastUrl("px"), "https://one.example/", what)
             XCTAssertEqual(p.hub.profiles.version("px"), 1, what)
             XCTAssertEqual(p.hub.proxy(of: "px"), proxy, what)
@@ -120,7 +120,7 @@ final class AccountBreakTests: XCTestCase {
         await p.keeper.sync(.full)
         change(p, "work", "https://two.example/")
         server.play { $0.hasPrefix("PUT") ? .answer(200, #"{"version":1}"#) : nil }
-        let all = await p.keeper.sync(.quiet)
+        let all = await p.keeper.sync(.full)
         check(!all)
         XCTAssertEqual(p.hub.profiles.version("work"), 1)
         check(p.hub.profiles.flag("work", Profiles.used))
@@ -144,14 +144,14 @@ final class AccountBreakTests: XCTestCase {
         await q.keeper.sync(.look)
         XCTAssertEqual(q.names, ["big"])
         q.hub.setPinned("big", true)
-        let near = await q.keeper.sync(.quiet)
+        let near = await q.keeper.sync(.full)
         check(near, "\(q.keeper.unsynced) \(q.keeper.problem ?? "")")
         XCTAssertEqual(records[id]?.version, 2)
         // 200 pages with long titles push it over.
         q.hub.profiles.saveHistory("big", (0..<200).map { Page(url: "https://example.com/\($0)", title: String(repeating: "t", count: 200)) })
         q.keeper.touch("big")
         try q.make("small")
-        let over = await q.keeper.sync(.quiet)
+        let over = await q.keeper.sync(.full)
         check(!over)
         XCTAssertEqual(q.keeper.unsynced.map(\.name), ["big"])
         XCTAssertEqual(records[id]?.version, 2)
@@ -173,11 +173,11 @@ final class AccountBreakTests: XCTestCase {
         await p.keeper.sync(.full)
         change(p, "work", "https://two.example/")
         server.play { $0.hasPrefix("PUT") ? .answer(413, #"{"error":"This profile is too big to sync (6 MB at most).","code":"big"}"#) : nil }
-        await p.keeper.sync(.quiet)
+        await p.keeper.sync(.full)
         XCTAssertEqual(p.keeper.unsynced.map(\.name), ["work"])
         server.play(nil)
         change(p, "work", "https://one.example/")
-        let all = await p.keeper.sync(.quiet)
+        let all = await p.keeper.sync(.full)
         check(all, "\(p.keeper.unsynced)")
         let end = await p.keeper.logOut()
         XCTAssertEqual(end, .done)
@@ -299,8 +299,8 @@ final class AccountBreakTests: XCTestCase {
             q.keeper.fuse = { _ in }
             q.restart()
             for name in q.names { XCTAssertEqual(q.hub.proxy(of: name), proxy, "\(name) after \(at ?? "the end")") }
-            await q.keeper.sync(.quiet)
-            await q.keeper.sync(.quiet)
+            await q.keeper.sync(.full)
+            await q.keeper.sync(.full)
             XCTAssertEqual(q.names, ["px"], at ?? "the end")
             XCTAssertEqual(q.hub.proxy(of: "px"), proxy, at ?? "the end")
             guard at != nil else { return }
@@ -309,34 +309,11 @@ final class AccountBreakTests: XCTestCase {
         XCTFail("no end")
     }
 
-    // MARK: what the other device sends late
-
-    /// The replaced device sends what was new on it whenever it gets to the server. This one gets it without being asked.
-    func testWhatTheOldDeviceSendsLaterArrivesByItself() async throws {
-        let p = phone(), q = phone("Two")
-        await p.signUp("yash-1")
-        await q.logIn("yash-1")
-        await q.keeper.dontWait()
-        XCTAssertEqual(q.keeper.phase, .open)
-        q.keeper.beat = 0.2
-        q.keeper.every = 0.5
-        q.keeper.start()
-        try await wait { q.keeper.phase == .open }
-        try await Task.sleep(for: .seconds(1))
-        try p.make("late")
-        await p.keeper.sync(.look)
-        XCTAssertEqual(p.keeper.phase, .moved)
-        XCTAssertEqual(p.names, [])
-        XCTAssertEqual(live, 1)
-        try await wait { q.names == ["late"] }
-        XCTAssertEqual(q.names, ["late"])
-    }
-
-    // MARK: the network cut in a handover
+    // MARK: the network cut after another device logged in
 
     /// The old device has a changed, an unchanged, a new, and a proxied profile. The network goes at request `n`: either
     /// every request from there on fails, or only that one's answer is lost. Returns the number of requests of a clean run.
-    private func cutHandover(at n: Int, lostAnswer: Bool, waitItOut: Bool) async throws -> Int {
+    private func cutMovingOut(at n: Int, lostAnswer: Bool) async throws -> Int {
         server.change("yash-1") { $0 = nil }
         server.play(nil)
         let p = phone(timeout: 2), q = phone("Two")
@@ -356,10 +333,9 @@ final class AccountBreakTests: XCTestCase {
         let asked = count.value
         p.restart() // killed there
         server.play(nil)
-        if waitItOut { server.pass(60) } // the other one stopped waiting
         for _ in 0..<3 where p.keeper.phase != .moved { await p.keeper.sync(.look) }
-        for _ in 0..<3 { await q.keeper.sync(.quiet) }
-        let at = "request \(n), \(lostAnswer ? "answer lost" : "network gone"), \(waitItOut ? "waited" : "at once")"
+        for _ in 0..<3 { await q.keeper.sync(.full) }
+        let at = "request \(n), \(lostAnswer ? "answer lost" : "network gone")"
         XCTAssertEqual(p.keeper.phase, .moved, at)
         XCTAssertEqual(q.keeper.phase, .open, at)
         let want = ["changed": "https://changed.example/again", "same": "https://same.example/", "px": "https://px.example/", "new": "https://new.example/"]
@@ -377,117 +353,82 @@ final class AccountBreakTests: XCTestCase {
         return asked
     }
 
-    func testTheNetworkCutAtEveryRequestOfAHandover() async throws {
-        for waitItOut in [false, true] {
-            let requests = try await cutHandover(at: 1000, lostAnswer: false, waitItOut: waitItOut)
-            XCTAssertGreaterThan(requests, 5)
-            for n in 1...requests {
-                for lost in [false, true] { _ = try await cutHandover(at: n, lostAnswer: lost, waitItOut: waitItOut) }
-            }
+    func testTheNetworkCutAtEveryRequestOfMovingOut() async throws {
+        let requests = try await cutMovingOut(at: 1000, lostAnswer: false)
+        XCTAssertGreaterThan(requests, 2)
+        for n in 1...requests {
+            for lost in [false, true] { _ = try await cutMovingOut(at: n, lostAnswer: lost) }
         }
     }
 
-    /// Sending took longer than the other device waits, or its user chose "Don't wait": this one still hears that it was
-    /// replaced, and moves out. It must not end at "Log in again" with the same profiles in use on both.
-    func testAHandoverThatTakesTooLongStillMovesOut() async throws {
+    /// A login in the middle of a backup: the one that was backing up hears it, moves out, and loses nothing.
+    func testAnotherDeviceLogsInDuringABackup() async throws {
         let p = phone(), q = phone("Two")
-        try p.make("work")
+        for name in ["a", "b", "c"] { try p.make(name, url: "https://\(name).example/") }
         await p.signUp("yash-1")
         await p.keeper.sync(.full)
-        try p.make("new")
-        await q.logIn("yash-1")
-        p.keeper.fuse = { [server] step in if step == "before sending" { server!.pass(41) } }
-        await p.keeper.sync(.look)
-        p.keeper.fuse = { _ in }
-        XCTAssertFalse(p.keeper.needsLogin)
-        XCTAssertEqual(p.keeper.phase, .moved)
-        XCTAssertEqual(p.names, [])
-        await q.keeper.sync(.quiet)
-        XCTAssertEqual(q.names, ["new", "work"])
-    }
-
-    /// "Cancel" on the new device while this one is still sending: this one stays logged in.
-    func testTheOtherOneCancelsWhileThisOneSends() async throws {
-        let p = phone(), q = phone("Two")
-        await p.signUp("yash-1")
-        try p.make("new")
-        await q.logIn("yash-1")
-        p.keeper.fuse = { [server] step in // as its `/release` does
-            if step == "before sending" { server!.change("yash-1") { $0!.sessions = $0!.sessions.filter { $0.value.state != "waiting" } } }
+        for name in ["a", "b", "c"] { change(p, name, "https://\(name).example/again") }
+        var sent = 0
+        p.keeper.fuse = { [server] step in
+            guard step == "before sending" else { return }
+            sent += 1
+            if sent == 2 { server!.change("yash-1") { a in for id in a!.sessions.keys { a!.sessions[id]!.state = "replaced" } } }
         }
-        await p.keeper.sync(.look)
+        await p.keeper.sync(.full)
         p.keeper.fuse = { _ in }
-        await p.keeper.sync(.look)
+        XCTAssertEqual(p.keeper.phase, .moved)
         XCTAssertFalse(p.keeper.needsLogin)
-        XCTAssertEqual(p.keeper.phase, .open)
-        XCTAssertEqual(p.names, ["new"])
+        XCTAssertEqual(p.names, ["b", "c"], "what was not taken stays")
+        await q.logIn("yash-1")
+        XCTAssertEqual(q.names, ["a", "b", "c"])
+        XCTAssertEqual(q.hub.profiles.lastUrl("a"), "https://a.example/again")
     }
 
     // MARK: many, and two at once
 
-    /// 250 profiles go up and over; then the old device's time runs out in the middle of sending 100 new ones.
-    func testManyProfilesAndAHandoverThatTakesTooLong() async throws {
+    /// 250 profiles go up and over, and the old phone has 100 new ones that were never backed up.
+    func testManyProfilesAndAnotherDeviceLogsIn() async throws {
         let p = phone(timeout: 20), q = phone("Two", timeout: 20)
         let first = (0..<150).map { "a\($0)" }, later = (0..<100).map { "b\($0)" }
         for name in first { try p.make(name, url: "https://\(name).example/") }
         await p.signUp("yash-1")
         var start = Date()
         let up = await p.keeper.sync(.full)
-        print("wisp test: 150 profiles sent in \(Date().timeIntervalSince(start)) s")
+        print("wisp test: 150 profiles backed up in \(Date().timeIntervalSince(start)) s")
         check(up, p.keeper.problem ?? "")
         for name in later { try p.make(name, url: "https://\(name).example/") }
         for name in first.prefix(5) { change(p, name, "https://\(name).example/changed") }
+        start = Date()
         await q.logIn("yash-1")
-        var sent = 0
-        p.keeper.fuse = { [server] step in
-            guard step == "before sending" else { return }
-            sent += 1
-            if sent == 20 { server!.pass(41) } // the other one does not wait longer
-        }
+        print("wisp test: 150 profiles arrived in \(Date().timeIntervalSince(start)) s")
         start = Date()
         await p.keeper.sync(.look)
-        p.keeper.fuse = { _ in }
-        print("wisp test: handover of 250 in \(Date().timeIntervalSince(start)) s")
+        print("wisp test: moving out with 250 in \(Date().timeIntervalSince(start)) s")
         XCTAssertEqual(p.keeper.phase, .moved, p.keeper.problem ?? "")
+        XCTAssertEqual(p.names.sorted(), first.prefix(5).sorted(), "the changed ones stay")
         XCTAssertEqual(live, 250)
-        XCTAssertEqual(Set(p.names), Set(p.keeper.note.kept.map(\.name)))
-        for name in p.names { XCTAssertEqual(p.hub.profiles.lastUrl(name), "https://\(name).example/changed", name) }
-        for name in first.prefix(5) where !p.names.contains(name) { check(records[name] == nil) }
-        start = Date()
         await q.keeper.sync(.full)
-        print("wisp test: 250 profiles arrived in \(Date().timeIntervalSince(start)) s")
         XCTAssertEqual(q.names.sorted(), (first + later).sorted())
-        for name in first.prefix(5) {
-            let url = "https://\(name).example/changed"
-            check(q.hub.profiles.lastUrl(name) == url || (p.names.contains(name) && p.hub.profiles.lastUrl(name) == url), "\(name) lost its change")
-        }
     }
 
     /// Two devices log in at the same moment, with the first one there or gone: each profile is in the account once, one
     /// device has them, and the others have nothing that it does not.
     func testTwoDevicesLogInAtTheSameMoment() async throws {
-        for gone in [false, true] {
-            server.change("yash-1") { $0 = nil }
-            let a = phone("A"), b = phone("B"), c = phone("C")
-            try a.make("a1"); try a.make("a2"); try b.make("b1"); try c.make("c1")
-            await a.signUp("yash-1")
-            await a.keeper.sync(.full)
-            if gone { server.pass(60) }
-            async let one: Void = b.logIn("yash-1")
-            async let two: Void = c.logIn("yash-1")
-            _ = await (one, two)
-            for round in 0..<6 {
-                for p in [a, b, c] { await p.keeper.sync(.quiet) }
-                if round == 2 { server.pass(60) }
-            }
-            let open = [a, b, c].filter { $0.keeper.phase == .open }
-            XCTAssertEqual(open.count, 1, "gone \(gone): \([a, b, c].map { "\($0.keeper.phase)" })")
-            XCTAssertEqual(open.first?.names, ["a1", "a2", "b1", "c1"], "gone \(gone)")
-            for p in [a, b, c] where p.keeper.phase != .open { XCTAssertEqual(p.names, [], "gone \(gone), \(p.name)") }
-            XCTAssertEqual(live, 4, "gone \(gone)")
-            phones.forEach { $0.end() }
-            phones = []
+        let a = phone("A"), b = phone("B"), c = phone("C")
+        try a.make("a1"); try a.make("a2"); try b.make("b1"); try c.make("c1")
+        await a.signUp("yash-1")
+        await a.keeper.sync(.full)
+        async let one: Void = b.logIn("yash-1")
+        async let two: Void = c.logIn("yash-1")
+        _ = await (one, two)
+        for _ in 0..<3 {
+            for p in [a, b, c] { await p.keeper.sync(.full) }
         }
+        let open = [a, b, c].filter { $0.keeper.phase == .open }
+        XCTAssertEqual(open.count, 1, "\([a, b, c].map { "\($0.keeper.phase)" })")
+        XCTAssertEqual(open.first?.names, ["a1", "a2", "b1", "c1"])
+        for p in [a, b, c] where p.keeper.phase != .open { XCTAssertEqual(p.names, [], p.name) }
+        XCTAssertEqual(live, 4)
     }
 
     /// A bookmark removed on the other device does not come back when this one logs in again without a restart.
@@ -501,10 +442,9 @@ final class AccountBreakTests: XCTestCase {
         await p.keeper.sync(.look)
         await q.keeper.sync(.look)
         q.hub.removeBookmark(a.url)
-        await q.keeper.sync(.quiet)
-        server.pass(60)
+        await q.keeper.sync(.full)
         await p.logIn("yash-1")
-        await p.keeper.sync(.look)
+        await p.keeper.sync(.full)
         XCTAssertEqual(p.hub.profiles.bookmarks(), [])
     }
 }

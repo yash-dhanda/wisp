@@ -10,7 +10,7 @@
 
 use super::{App, Msg, Res};
 use crate::{
-    account::{self, Fault, Key, Net, Other, Recovery, Root, Session, State},
+    account::{self, Fault, Key, Net, Other, Recovery, Root, Session},
     json,
     network,
     record::{self, Logins},
@@ -32,13 +32,6 @@ use tao::event_loop::EventLoopProxy;
 /// Something a thread needs done by the app. The result says whether the sidebar must be told all.
 pub type Work = Box<dyn FnOnce(&mut App) -> Res<bool> + Send>;
 
-/// While wisp runs, how often it asks whether another device wants to take over.
-const LOOK: Duration = Duration::from_secs(30);
-/// While another device is still sending: how often this one asks whether it is its turn.
-const TURN: Duration = Duration::from_secs(2);
-/// A change is sent this much later, with what changed since; one worth hurrying for, sooner.
-const QUIET: Duration = Duration::from_secs(180);
-const SOON: Duration = Duration::from_secs(10);
 /// How long wisp stays, out of sight, to send the last changes when the user quits.
 const QUIT: Duration = Duration::from_secs(10);
 /// How long a sync waits for its turn to read a profile while the user has something else moved.
@@ -47,12 +40,11 @@ const READ: Duration = Duration::from_secs(120);
 const NEVER: Duration = Duration::from_secs(3600);
 const BUSY: &str = "wisp is still busy with another profile. Try again in a moment.";
 
-/// How long to wait after this many failures in a row.
+/// How long before the first download is tried again, after this many failures in a row. Nothing else
+/// is tried again by itself.
 fn pause(fails: u32) -> Duration {
     match fails {
-        0 => LOOK,
-        // Quick: another device may be waiting for this one, for 40 seconds.
-        1 => Duration::from_secs(5),
+        0 | 1 => Duration::from_secs(5),
         n => Duration::from_secs(30 << (n - 2).min(4)).min(Duration::from_secs(300)),
     }
 }
@@ -95,9 +87,8 @@ pub struct Syncing {
     running: Option<Goal>,
     next: Option<Goal>,
     fails: u32,
-    look_at: Instant,
-    /// When what changed is sent. None: nothing changed.
-    send_at: Option<Instant>,
+    /// When to ask the server: once at the start, and again while the first download is not done.
+    look_at: Option<Instant>,
     /// Changed since a sync read them.
     touched: HashSet<String>,
     /// The sites each profile was on since wisp started: where to look for what they saved.
@@ -141,8 +132,7 @@ impl Syncing {
             running: None,
             next: None,
             fails: 0,
-            look_at: Instant::now(),
-            send_at: None,
+            look_at: None,
             touched: HashSet::new(),
             seen: HashMap::new(),
             logged_out: false,
@@ -161,7 +151,7 @@ impl Syncing {
     }
 
     fn logged_in(&self) -> bool {
-        matches!(self.about.place, Place::Here | Place::Waiting)
+        self.about.place == Place::Here
     }
 
     /// What stands between the user and the profiles. Empty: nothing.
@@ -174,7 +164,6 @@ impl Syncing {
             _ if self.leave != Leave::No => "leave",
             _ if self.secrets.recovery.is_some() => "code",
             _ if self.skip => "",
-            Place::Waiting => "wait",
             Place::Here if self.about.first => "pull",
             Place::Here => "",
         }
@@ -183,19 +172,24 @@ impl Syncing {
     /// When `account_tick` must run.
     fn due(&self, now: Instant) -> Instant {
         let never = now + NEVER;
-        let next = if self.free || !self.logged_in() || self.logged_out || self.running.is_some() {
-            never
-        } else if self.fails > 0 {
-            self.look_at
-        } else {
-            self.look_at.min(self.send_at.unwrap_or(never))
-        };
+        let next = if self.free || !self.logged_in() || self.logged_out || self.running.is_some() { None } else { self.look_at };
+        let next = next.unwrap_or(never);
         next.min(self.quit.unwrap_or(never))
     }
 
     /// The user quit and nothing more is sent.
     pub fn quit_now(&self) -> bool {
         self.quit.is_some_and(|end| Instant::now() >= end || (self.running.is_none() && self.next.is_none()))
+    }
+
+    /// What changed and is only on this device: named, as far as it has a name. One that is only open
+    /// is not listed: whether anything changed in it is seen at the next backup.
+    fn unbacked(&self) -> Vec<String> {
+        let mut all: Vec<String> = self.files.items().into_iter().filter(|i| i.changed() || i.big).map(|i| i.title()).collect();
+        if !self.files.removed().is_empty() {
+            all.push("Deleted profiles".to_string());
+        }
+        all
     }
 
     /// The secrets, if they can be read by now.
@@ -284,9 +278,6 @@ impl Syncing {
         self.vault.clear();
     }
 
-    fn send_by(&mut self, at: Instant) {
-        self.send_at = Some(self.send_at.map_or(at, |before| before.min(at)));
-    }
 }
 
 /// The app as a sync sees it, from the sync's thread.
@@ -429,22 +420,20 @@ struct Entered {
     data: Key,
     /// Of an account that was just made.
     recovery: Option<Recovery>,
-    state: State,
-    other: Option<Other>,
 }
 
 fn log_in(wire: &Net, user: &str, password: &str, device: String) -> Result<Entered, Fault> {
     let root = Root::new(user, password);
     let login = account::login(wire, user, &root, &device)?;
     let data = account::unwrap_data(&root.wrap(), &login.wrapped).ok_or_else(|| Fault::Other("The server's answer made no sense.".to_string()))?;
-    Ok(Entered { user: user.to_string(), device, session: login.session, data, recovery: None, state: login.standing.0, other: login.standing.1 })
+    Ok(Entered { user: user.to_string(), device, session: login.session, data, recovery: None })
 }
 
 fn make(wire: &Net, draft: &Draft, tried: bool, password: &str, device: String) -> Result<Entered, Fault> {
     let root = Root::new(&draft.user, password);
     let made = account::create(wire, &account::New { user: &draft.user, root: &root, data: &draft.data, recovery: &draft.recovery, device: &device });
     match made {
-        Ok(session) => Ok(Entered { user: draft.user.clone(), device, session, data: draft.data, recovery: Some(draft.recovery), state: State::Active, other: None }),
+        Ok(session) => Ok(Entered { user: draft.user.clone(), device, session, data: draft.data, recovery: Some(draft.recovery) }),
         // It may be the one made a moment ago, whose answer got lost: then the password opens it, and
         // the same key is in it.
         Err(Fault::Taken) if tried => match log_in(wire, &draft.user, password, device) {
@@ -469,8 +458,8 @@ impl App {
         if matches!(a.about.place, Place::Moved | Place::Leaving) {
             self.account_empty();
         }
-        // What was not sent last time goes first.
-        self.account.send_at = Some(Instant::now());
+        // Whether another device took over meanwhile.
+        self.account.look_at = Some(Instant::now());
     }
 
     /// Whether profiles may be opened: someone is logged in, and what the account has is here.
@@ -488,29 +477,16 @@ impl App {
         }
         a.touched.insert(name.to_string());
         let _ = a.files.note(Some(name), letters);
-        a.send_by(Instant::now() + QUIET);
     }
 
     /// The web view of `name` just closed.
     pub fn slept(&mut self, name: &str) {
         self.touch(name, "l");
-        self.sync_soon();
-    }
-
-    pub fn sync_soon(&mut self) {
-        self.account.send_by(Instant::now() + SOON);
-    }
-
-    pub fn sync_soon_if_needed(&mut self) {
-        if self.account.send_at.is_some() {
-            self.account.send_by(Instant::now() + SOON);
-        }
     }
 
     // ---- syncing ----
 
-    /// Ask the server at once whether another device wants to take over.
-    #[cfg(any(windows, target_os = "macos"))]
+    /// Ask the server whether another device took over: when wisp comes to the front.
     pub fn sync_look(&mut self) {
         self.account_sync(Goal::Look);
     }
@@ -519,25 +495,13 @@ impl App {
         self.account.due(Instant::now())
     }
 
-    pub fn account_tick(&mut self, now: Instant) -> Option<Res> {
-        // A profile on screen is in use although nothing in it may ever load again.
-        if self.account.send_at.is_none()
-            && self.host.window.is_focused()
-            && let Some(name) = self.active.clone()
-        {
-            self.touch(&name, "l");
-        }
+    pub fn account_tick(&mut self) -> Option<Res> {
         let a = &mut self.account;
         if a.quit.is_some() {
             return None; // `quit_now` looks at the time
         }
-        a.look_at = now + LOOK;
-        let goal = match a.about.place {
-            _ if a.about.first => Goal::Full,
-            _ if a.send_at.is_some_and(|t| t <= now) => Goal::Quiet,
-            _ => Goal::Look,
-        };
-        self.account_sync(goal);
+        a.look_at = None;
+        self.account_sync(if self.account.about.first { Goal::Full } else { Goal::Look });
         None
     }
 
@@ -548,7 +512,8 @@ impl App {
             a.read_secrets();
         }
         if a.running.is_some() {
-            a.next = a.next.max(Some(goal));
+            // What runs asks whether another device took over anyway.
+            a.next = a.next.max(Some(goal).filter(|g| *g != Goal::Look));
             return true;
         }
         if let Err(e) = a.finish_lock() {
@@ -565,49 +530,35 @@ impl App {
         }
         a.running = Some(goal);
         a.step = ("", 0, 0);
-        if goal != Goal::Look {
-            a.send_at = None;
-        }
         let (user, mut hand) = (a.about.user.clone(), Hand { tx: self.proxy.clone(), turn: a.turn });
         std::thread::spawn(move || {
             let wire = Net(api);
             let session = Session { wire: &wire, user: &user, token: &token };
             let end = Sync { session, data, desk: &mut hand }.run(goal);
-            hand.tell(move |app| app.account_done(goal, end));
+            hand.tell(move |app| app.account_done(end));
         });
         true
     }
 
     /// A sync is over. Whether the sidebar must be told everything.
-    fn account_done(&mut self, goal: Goal, end: Result<End, Fault>) -> Res<bool> {
+    fn account_done(&mut self, end: Result<End, Fault>) -> Res<bool> {
         let a = &mut self.account;
         a.running = None;
         a.step = ("", 0, 0);
         let now = Instant::now();
-        let full = !matches!(end, Ok(End::Looked | End::Waiting(_)));
+        let full = !matches!(end, Ok(End::Looked));
         match end {
             Ok(End::Replaced(other, left)) => {
                 self.account_moved(other, left);
                 return Ok(true);
             }
-            Ok(End::Waiting(other)) => {
-                if a.about.place != Place::Waiting || a.about.other != other {
-                    (a.about.place, a.about.other) = (Place::Waiting, other);
-                    a.keep();
-                }
-                a.fails = 0;
-                a.look_at = now + TURN;
-            }
             Ok(done) => {
                 a.fails = 0;
                 a.problem.clear();
-                a.look_at = now + LOOK;
                 if let End::Synced(left) = done {
                     a.troubles = left;
                     a.about.synced = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |t| t.as_millis() as u64);
-                }
-                if a.about.place == Place::Waiting {
-                    a.about.place = Place::Here;
+                    a.about.first = false;
                 }
                 if full {
                     a.keep();
@@ -620,10 +571,7 @@ impl App {
                     a.logged_out = true;
                 } else {
                     a.fails = a.fails.saturating_add(1);
-                    a.look_at = now + pause(a.fails);
-                }
-                if goal != Goal::Look {
-                    a.send_by(now + QUIET); // `fails` says when it is tried again
+                    a.look_at = a.about.first.then(|| now + pause(a.fails));
                 }
             }
         }
@@ -833,7 +781,7 @@ impl App {
     fn account_turn(&mut self) {
         let a = &mut self.account;
         a.turn += 1;
-        (a.running, a.next, a.send_at, a.wish) = (None, None, None, None);
+        (a.running, a.next, a.look_at, a.wish) = (None, None, None, None);
         (a.fails, a.logged_out, a.skip) = (0, false, false);
         a.step = ("", 0, 0);
         a.touched.clear();
@@ -881,8 +829,7 @@ impl App {
         }
         a.secrets.session = Some(e.session);
         a.secrets.recovery = e.recovery;
-        let place = if e.state == State::Waiting { Place::Waiting } else { Place::Here };
-        a.about = About { user: e.user, device: e.device, place, other: e.other, synced: if again { a.about.synced } else { 0 }, first: !made && !again };
+        a.about = About { user: e.user, device: e.device, place: Place::Here, other: None, synced: if again { a.about.synced } else { 0 }, first: !made && !again };
         a.keep();
         a.draft = None;
         (a.busy, a.leave) = ("", Leave::No);
@@ -1035,7 +982,7 @@ impl App {
                 let work = move |wire: Net| {
                     let (root, device) = (Root::new(&user, &password), device_name());
                     let (login, data) = account::recover(&wire, &user, &code, &root, &device)?;
-                    Ok(Entered { user, device, session: login.session, data, recovery: None, state: login.standing.0, other: login.standing.1 })
+                    Ok(Entered { user, device, session: login.session, data, recovery: None })
                 };
                 self.account_ask("Setting the new password…", work, App::account_entered)
             }
@@ -1044,22 +991,15 @@ impl App {
                 self.account.keep();
                 self.restore()
             }
-            // Take over without waiting for the other device.
-            ("acct_now", _) if gate == "wait" => {
-                let (user, token, _) = self.account_session()?;
-                self.account_ask("Taking over…", move |wire| Session { wire: &wire, user: &user, token: &token }.now(), |app, (state, other)| {
-                    if state == State::Active {
-                        (app.account.about.place, app.account.about.other) = (Place::Here, other);
-                        app.account.keep();
-                    }
-                    app.account_sync(Goal::Full);
-                    Ok(true)
-                })
-            }
             // Not everything is here yet, and the user goes on without it.
-            ("acct_skip", _) if matches!(gate, "wait" | "pull") => {
+            ("acct_skip", _) if gate == "pull" => {
                 self.account.skip = true;
                 self.restore()
+            }
+            // The dialog opened: what is not backed up may have changed since it was last told.
+            ("acct_show", _) => {
+                self.account_show();
+                Ok(())
             }
             ("acct_sync", _) if self.account.logged_in() => {
                 self.account.fails = 0;
@@ -1163,6 +1103,8 @@ impl App {
             ("moved", moved.to_string()),
             ("out", a.logged_out.to_string()),
             ("synced", a.about.synced.to_string()),
+            ("unbacked", list(&if a.logged_in() { a.unbacked() } else { Vec::new() })),
+            ("open", (a.logged_in() && !self.live.is_empty()).to_string()),
             ("syncing", (a.running.is_some_and(|g| g != Goal::Look) || a.next.is_some_and(|g| g != Goal::Look)).to_string()),
             ("step", format!("[{},{},{}]", js_string(a.step.0), a.step.1, a.step.2)),
             ("count", if gate == "start" { a.files.names().len() } else { 0 }.to_string()),
@@ -1201,7 +1143,7 @@ mod tests {
     fn failures_are_waited_out_longer_each_time_but_never_past_five_minutes() {
         let secs: Vec<u64> = (0..9).map(|n| pause(n).as_secs()).collect();
         // The first try again is quick: another device may be waiting for this one, for 40 seconds.
-        assert_eq!(secs, [30, 5, 30, 60, 120, 240, 300, 300, 300]);
+        assert_eq!(secs, [5, 5, 30, 60, 120, 240, 300, 300, 300]);
         assert_eq!(pause(u32::MAX).as_secs(), 300);
     }
 
@@ -1222,8 +1164,6 @@ mod tests {
             assert_eq!(s.gate(), "start");
             s.skip = false;
         }
-        s.about.place = Place::Waiting;
-        assert_eq!(s.gate(), "wait");
         s.about = About { place: Place::Here, first: true, ..About::default() };
         assert_eq!(s.gate(), "pull");
         s.skip = true;
@@ -1298,20 +1238,18 @@ mod tests {
     fn when_the_next_sync_is_due() {
         let (_dir, mut s) = device();
         let now = Instant::now();
-        s.look_at = now + LOOK;
-        assert!(s.due(now) > now + LOOK * 10, "nobody is logged in");
+        s.look_at = Some(now);
+        assert!(s.due(now) > now + NEVER / 2, "nobody is logged in");
         s.about.place = Place::Here;
-        assert_eq!(s.due(now), now + LOOK);
-        s.send_by(now + SOON);
-        s.send_by(now + QUIET);
-        assert_eq!(s.due(now), now + SOON);
-        s.fails = 2;
-        assert_eq!(s.due(now), now + LOOK, "after a failure the wait counts, whatever changes");
+        assert_eq!(s.due(now), now, "once, at the start");
+        s.look_at = None;
+        assert!(s.due(now) > now + NEVER / 2, "and then not again by itself: nothing is asked while wisp is just used");
+        s.look_at = Some(now + pause(1));
         s.running = Some(Goal::Quiet);
-        assert!(s.due(now) > now + LOOK * 10);
+        assert!(s.due(now) > now + NEVER / 2);
         s.quit = Some(now + QUIT);
         assert_eq!(s.due(now), now + QUIT, "wisp does not hang when the user quits");
         (s.running, s.quit, s.logged_out) = (None, None, true);
-        assert!(s.due(now) > now + LOOK * 10, "it asks no more until the user logs in again");
+        assert!(s.due(now) > now + NEVER / 2, "it asks no more until the user logs in again");
     }
 }

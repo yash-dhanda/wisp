@@ -175,9 +175,9 @@ struct RecordFile: Equatable, Sendable {
 
 // MARK: - What the server says
 
-enum DeviceState: String, Sendable { case active, waiting, handover, replaced }
+enum DeviceState: String, Sendable { case active, replaced }
 
-/// The other device, and when it took over or began to wait, in ms since 1970.
+/// The other device, and when it took over, in ms since 1970.
 struct OtherDevice: Codable, Equatable, Sendable {
     var device: String
     var at: Double?
@@ -316,7 +316,6 @@ final class AccountAPI: NSObject, URLSessionTaskDelegate, Sendable {
     }
 
     func state(_ me: Me) async throws -> Standing { try Self.standing(try await ask("GET", "/state", me)) }
-    func now(_ me: Me) async throws -> Standing { try Self.standing(try await ask("POST", "/now", me)) }
     func release(_ me: Me) async throws { _ = try await ask("POST", "/release", me) }
 
     func password(_ me: Me, old: LoginKeys, new: LoginKeys, data: Data) async throws {

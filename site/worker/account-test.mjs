@@ -1,5 +1,4 @@
 // Checks accounts against a running site/worker/dev.sh, as two devices would use them: node site/worker/account-test.mjs [http://127.0.0.1:8799]
-// Takes about a minute: some checks wait for a device to be given up on.
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -38,7 +37,6 @@ const recover = (a) => { const n = renewed(a); return post("/recover", { user: a
 async function isShut(a, device, there) {
   const fresh = id();
   assert.equal(await device.state(), "replaced");
-  assert.equal((await device.do("POST", "/now"))[0], 403);
   for (const path of ["/records", "/records/" + there]) assert.equal((await device.do("GET", path))[0], 403, path);
   assert.equal((await device.do("DELETE", "/records/" + there, undefined, 2))[0], 403);
   for (const [rid, v] of [[fresh, 1], [there, 1], [there, 2]]) {
@@ -119,75 +117,25 @@ const checks = {
     assert.equal(two.state, "active");
     assert.equal(k.open(k.hkdf(k.root(a.user, "correct horse"), "wisp wrap"), Buffer.from(two.wrapped, "base64url"), "wisp data key").compare(a.data), 0, "the key comes back with the password");
   },
-  async "taking over from a device that is running: it sends its changes first"() {
-    const a = await made();
+  async "logging in takes over at once: the other device is told, and only adds what was never here"() {
+    const a = await made(), r = id(), fresh = id();
+    await a.one.do("PUT", "/records/" + r, sealed(a, r, 1, "backed up"), 1);
     const two = await login(a);
-    assert.deepEqual([two.state, two.other.device], ["waiting", "Mac"]);
-    assert.equal((await two.device.do("GET", "/records"))[0], 403, "not before it has everything");
-    const [, h] = await a.one.do("GET", "/state");
-    assert.deepEqual([h.state, h.other.device], ["handover", "iPhone"]);
-    const r = id();
-    assert.equal((await a.one.do("PUT", "/records/" + r, sealed(a, r, 1, "last words"), 1))[0], 200);
-    assert.equal((await a.one.do("POST", "/release"))[0], 200);
-    assert.equal(await two.device.state(), "active");
-    assert.equal((await two.device.do("GET", "/records"))[1].records.length, 1);
+    assert.deepEqual([two.state, two.other], ["active", null], "nothing is waited for");
     const [s, gone] = await a.one.do("GET", "/state");
     assert.deepEqual([s, gone.state, gone.other.device], [200, "replaced", "iPhone"]);
-    const mine = id();
-    assert.equal((await a.one.do("PUT", "/records/" + r, sealed(a, r, 2, "too late"), 2))[0], 403, "a replaced device changes nothing");
-    assert.equal((await a.one.do("DELETE", "/records/" + r, undefined, 2))[0], 403);
-    assert.equal((await a.one.do("GET", "/records/" + r))[0], 403);
-    assert.equal((await a.one.do("PUT", "/records/" + mine, sealed(a, mine, 1, "never seen"), 1))[0], 200, "but may bring what was never here");
-    assert.equal((await a.one.do("PUT", "/records/" + mine, sealed(a, mine, 2, "x"), 2))[0], 403);
-  },
-  async "not waiting for it"() {
-    const a = await made();
-    const two = await login(a);
-    assert.equal((await two.device.do("POST", "/now"))[1].state, "active");
-    assert.equal(await a.one.state(), "replaced");
-    assert.equal((await a.one.do("POST", "/now"))[0], 403, "a replaced device cannot take it back without the password");
-    const three = await login(a, "PC"), four = await login(a, "Tablet");
-    assert.equal(await three.device.state(), "replaced", "only the newest one waits");
-    assert.equal(await two.device.state(), "handover");
-    assert.equal((await four.device.do("POST", "/release"))[0], 200, "changed its mind");
-    assert.equal(await two.device.state(), "active");
-  },
-  async "a device that was taken over in the middle of handing over is still told so"() {
-    const a = await made();
-    const two = await login(a);
-    assert.equal(await a.one.state(), "handover");
-    assert.equal((await two.device.do("POST", "/now"))[1].state, "active"); // the other one stops waiting
-    assert.equal((await a.one.do("POST", "/release"))[0], 200, "it had not heard, and says it is done");
+    for (const [method, path, v] of [["GET", "/records"], ["GET", "/records/" + r], ["DELETE", "/records/" + r, 2], ["PUT", "/records/" + r, 2]])
+      assert.equal((await a.one.do(method, path, method === "PUT" ? sealed(a, r, v, "old copy") : undefined, v))[0], 403, method + " " + path);
+    assert.equal((await a.one.do("PUT", "/records/" + fresh, sealed(a, fresh, 1, "never backed up"), 1))[0], 200);
+    assert.equal((await a.one.do("POST", "/release"))[0], 200);
     assert.equal(await a.one.state(), "replaced", "a 401 would leave it with its profiles, in use on both");
+    assert.deepEqual((await two.device.do("GET", "/records"))[1].records.map((x) => x.version), [1, 1]);
+    assert.equal((await two.device.do("POST", "/now"))[0], 404);
   },
-  async "two devices that log in at the same moment: one is next, the other is told"() {
+  async "two devices that log in at the same moment: one is in, the other is told"() {
     const a = await made();
     const both = await Promise.all([login(a, "PC"), login(a, "iPhone")]);
-    assert.deepEqual((await Promise.all(both.map((d) => d.device.state()))).sort(), ["replaced", "waiting"]);
-    assert.equal(await a.one.state(), "handover");
-    await a.one.do("POST", "/release");
     assert.deepEqual((await Promise.all(both.map((d) => d.device.state()))).sort(), ["active", "replaced"]);
-    assert.equal(await a.one.state(), "replaced");
-  },
-  async "two devices that log in at the same moment with none active: only one gets in at once"() {
-    const a = await made();
-    await a.one.do("POST", "/release");
-    const both = await Promise.all([login(a, "PC"), login(a, "iPhone")]);
-    assert.deepEqual(both.map((d) => d.state).sort(), ["active", "waiting"]);
-  },
-  async "a device that stopped answering is not waited for longer than 40 seconds"() {
-    const a = await made();
-    const two = await login(a);
-    assert.equal(two.state, "waiting");
-    await sleep(41_000);
-    assert.equal(await two.device.state(), "active");
-    await sleep(5_000); // the second was seen just now, the first 46 s ago
-    assert.equal(await a.one.state(), "replaced");
-  },
-  async "a device not heard from for 45 seconds is not waited for at all"() {
-    const a = await made();
-    await sleep(46_000);
-    assert.equal((await login(a)).state, "active");
     assert.equal(await a.one.state(), "replaced");
   },
   async "a forgotten password, with the recovery code"() {
@@ -249,20 +197,20 @@ const checks = {
     const a = await made(), r = id();
     await a.one.do("PUT", "/records/" + r, sealed(a, r, 1, "mine"), 1);
     const old = await login(a, "old"), waits = await login(a, "thief"); // the second login replaces the first
-    assert.equal(waits.state, "waiting");
-    assert.equal((await change(a, a.one))[0], 200);
-    assert.equal(await a.one.state(), "active");
-    for (const d of [old, waits]) await isShut(a, d.device, r);
-    assert.deepEqual((await a.one.do("GET", "/records"))[1].records.map((x) => [x.id, x.version, x.gone]), [[r, 1, false]], "nothing was planted or changed");
+    assert.equal(waits.state, "active");
+    const owner = (await login(a, "owner")).device;
+    assert.equal((await change(a, owner))[0], 200);
+    assert.equal(await owner.state(), "active");
+    for (const d of [a.one, old.device, waits.device]) await isShut(a, d, r);
+    assert.deepEqual((await owner.do("GET", "/records"))[1].records.map((x) => [x.id, x.version, x.gone]), [[r, 1, false]], "nothing was planted or changed");
     assert.equal((await waits.device.do("POST", "/release"))[0], 200);
     assert.equal(await waits.device.state(), "replaced", "a release from it takes nothing from it: it can still learn why");
-    assert.equal(await a.one.state(), "active");
+    assert.equal(await owner.state(), "active");
   },
   async "so does the recovery code, and it waits for nobody"() {
     const a = await made(), r = id();
     await a.one.do("PUT", "/records/" + r, sealed(a, r, 1, "mine"), 1);
     const thief = await login(a, "thief");
-    await thief.device.do("POST", "/now");
     const [s, b] = await recover(a);
     assert.deepEqual([s, b.state, b.other], [200, "active", null]);
     for (const d of [a.one, thief.device]) await isShut(a, d, r);
@@ -272,10 +220,10 @@ const checks = {
   async "a login with the old password at the moment it changes gets nothing"() {
     for (let i = 0; i < 40; i++) {
       const a = await made();
-      const [[changed], ...ins] = await Promise.all([sleep(i % 8).then(() => change(a, a.one)), ...Array.from({ length: 8 }, () => post("/login", { user: a.user, auth: a.body.auth, device: "thief" }))]);
+      const [[changed, owner], ...ins] = await Promise.all([sleep(i % 8).then(() => recover(a)), ...Array.from({ length: 8 }, () => post("/login", { user: a.user, auth: a.body.auth, device: "thief" }))]);
       assert.equal(changed, 200);
       for (const [s, b] of ins) if (s === 200) assert.equal(await new Device(a.user, b.session).state(), "replaced");
-      assert.equal(await a.one.state(), "active");
+      assert.equal(await new Device(a.user, owner.session).state(), "active");
     }
   },
   async "only the last ten that were shut out are remembered"() {

@@ -1543,7 +1543,6 @@ impl App {
                 }
                 self.account.files.deleting(arg)?;
                 self.remove(arg)?;
-                self.sync_soon();
             }
             "ren" => {
                 let (old, new) = arg.split_once(':').ok_or("bad rename")?;
@@ -1849,7 +1848,7 @@ impl App {
             done.push(self.share_step());
         }
         if now >= self.account_due() {
-            done.extend(self.account_tick(now));
+            done.extend(self.account_tick());
         }
         for done in done {
             self.sync(&done.err().map(|e| e.to_string()).unwrap_or_default());
@@ -2374,8 +2373,8 @@ fn main() -> Res {
                 }
             },
             Event::WindowEvent { event: WindowEvent::Resized(_), .. } => app.layout(),
-            // The user turns to something else: a good moment to send what changed.
-            Event::WindowEvent { event: WindowEvent::Focused(false), .. } => app.sync_soon_if_needed(),
+            // wisp comes to the front: has another device taken the account meanwhile?
+            Event::WindowEvent { event: WindowEvent::Focused(true), .. } => app.sync_look(),
             #[cfg(not(target_os = "macos"))]
             Event::WindowEvent { event: WindowEvent::ThemeChanged(theme), .. } => paint_ground(&app.host.window, theme),
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {

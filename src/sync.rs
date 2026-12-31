@@ -52,8 +52,6 @@ pub enum Place {
     Out,
     /// This is the device the account is on.
     Here,
-    /// Logged in; the device before is still sending.
-    Waiting,
     /// Another device took over. The profiles that are safe on the server still have to go from here.
     Moved,
     /// The user logged out and everything is sent, or said it may go. The same.
@@ -191,7 +189,6 @@ impl Files {
             device: word("device"),
             place: match word("place").as_str() {
                 "here" => Place::Here,
-                "waiting" => Place::Waiting,
                 "moved" => Place::Moved,
                 "leaving" => Place::Leaving,
                 _ => Place::Out,
@@ -207,7 +204,6 @@ impl Files {
         let place = match about.place {
             Place::Out => "out",
             Place::Here => "here",
-            Place::Waiting => "waiting",
             Place::Moved => "moved",
             Place::Leaving => "leaving",
         };
@@ -706,7 +702,6 @@ pub enum End {
     /// Nothing was asked but the state, and this is the active device.
     Looked,
     Synced(Vec<Trouble>),
-    Waiting(Option<Other>),
     /// The server said so, and has every profile it never had before, but for these.
     Replaced(Option<Other>, Vec<Trouble>),
 }
@@ -719,26 +714,18 @@ pub struct Sync<'a, D: Desk> {
 
 impl<D: Desk> Sync<'_, D> {
     pub fn run(&mut self, goal: Goal) -> Result<End, Fault> {
-        // What a handover round could not send, once it got through.
-        let mut handed: Option<Vec<Trouble>> = None;
         // Again when something moved under it: a version, or the state itself.
         for _ in 0..5 {
             let (state, other) = self.session.state()?;
             let start = Instant::now();
             match state {
-                State::Waiting => return Ok(End::Waiting(other)),
-                State::Replaced => return self.last_words(handed.as_deref()).map(|left| End::Replaced(other, left)),
+                State::Replaced => return self.last_words().map(|left| End::Replaced(other, left)),
                 State::Active if goal == Goal::Look => return Ok(End::Looked),
-                State::Active | State::Handover => {}
+                State::Active => {}
             }
-            match self.round(goal, state == State::Handover) {
+            match self.round(goal) {
                 Err(Fault::NotActive | Fault::Version(_)) => {}
                 Err(why) => return Err(why),
-                // The other device waits for this. Then the state is "replaced", and the server says so itself.
-                Ok(left) if state == State::Handover => {
-                    self.session.release()?;
-                    handed = Some(left);
-                }
                 Ok(left) => {
                     if start.elapsed() < LONG || self.session.state()?.0 == State::Active {
                         return Ok(End::Synced(left));
@@ -746,10 +733,10 @@ impl<D: Desk> Sync<'_, D> {
                 }
             }
         }
-        Err(Fault::Other("The account keeps changing. wisp tries again soon.".to_string()))
+        Err(Fault::Other("The account keeps changing. Try again in a moment.".to_string()))
     }
 
-    fn round(&mut self, goal: Goal, handover: bool) -> Result<Vec<Trouble>, Fault> {
+    fn round(&mut self, goal: Goal) -> Result<Vec<Trouble>, Fault> {
         let list = self.session.records()?;
         let list: BTreeMap<&str, &Remote> = list.iter().map(|r| (r.id.as_str(), r)).collect();
         let mut left = Vec::new();
@@ -763,8 +750,13 @@ impl<D: Desk> Sync<'_, D> {
             match pull(mine(id), removed.get(*id).copied(), r) {
                 Pull::Nothing => {}
                 Pull::Fetch => fetch.push(*r),
+                // Deleted elsewhere. What was never backed up goes up again instead, as a profile of its own.
                 Pull::Remove => match mine(id).and_then(|i| i.name.clone()) {
-                    Some(name) => self.desk.remove(name)?,
+                    Some(name) => {
+                        if !self.set_apart(mine(id), None)? {
+                            self.desk.remove(name)?;
+                        }
+                    }
                     None => self.desk.files(|f| f.discard(None))?,
                 },
                 Pull::Older => trouble(mine(id), "The server has an older copy than this device, so nothing was taken from it."),
@@ -812,14 +804,14 @@ impl<D: Desk> Sync<'_, D> {
         for item in self.desk.files(|f| Ok(f.items()))? {
             let there = list.get(item.id.as_str()).copied();
             let lost = there.is_none();
-            let look = item.changed() || lost || if handover { item.awake } else { goal == Goal::Full };
+            let look = item.changed() || lost || goal == Goal::Full;
             if let Some(version) = push(&item, there).filter(|_| look) {
                 send.push((item, version, lost));
             }
         }
         for (n, (item, version, lost)) in send.iter().enumerate() {
             self.desk.progress("Sending", n + 1, send.len());
-            if let Some(why) = self.send(item, *version, *lost, handover || goal == Goal::Full)? {
+            if let Some(why) = self.send(item, *version, *lost, goal == Goal::Full)? {
                 trouble(Some(item), &why);
             }
         }
@@ -915,6 +907,7 @@ impl<D: Desk> Sync<'_, D> {
         if Shared::from_json(&text).is_none() {
             return Ok(Some("A newer wisp made this. Update wisp."));
         }
+        let mut lock = false;
         if let Some(item) = mine {
             // This device's own, whose answer got lost. What the user did since is still to be sent.
             if item.sending.as_ref().is_some_and(|(version, tried)| *version == held.version && tried.contains(&held.mark)) {
@@ -927,29 +920,60 @@ impl<D: Desk> Sync<'_, D> {
                 self.desk.clean(id, false)?;
                 return Ok(None);
             }
+            if self.set_apart(Some(item), Some(&text))? {
+                // The one that keeps the name must not go out without the proxy that this device gave it.
+                let name = item.name.clone();
+                lock = self.desk.files(move |f| Ok(network::locked(&f.dir(name.as_deref()))))? && Shared::from_json(&text).is_some_and(|s| !s.locked);
+            }
         }
         self.desk.receive(id.clone(), Held { waits: true, ..held }, text)?;
-        self.desk.files(move |f| f.forgot(&id))?;
+        self.desk.files(move |f| {
+            if let Some(name) = f.find(&id).filter(|_| lock) {
+                network::write_atomic(&f.root.join(&name).join(network::LOCK), b"", false)?;
+                f.note(Some(&name), "s")?;
+            }
+            f.forgot(&id)
+        })?;
         Ok(None)
     }
 
+    /// The account is about to replace or delete a profile whose sign-ins or saved data changed here since
+    /// its last backup: it gets a new id, so that both stay (`receive` gives one of them another name).
+    /// `theirs`: what comes, and what is signed in like that already is nothing to keep. A change of
+    /// settings alone does not set it apart: a proxy given here stays on the profile (`Files::receive`).
+    fn set_apart(&mut self, item: Option<&Item>, theirs: Option<&str>) -> Result<bool, Fault> {
+        let Some(item) = item.filter(|i| i.name.is_some() && i.version > 0 && (i.logins || i.awake)) else { return Ok(false) };
+        let signed_in = |text: &str| Shared::from_json(text).map(|s| (s.cookies, s.storage));
+        if let Ok((text, _)) = self.now(item, true)? {
+            let (name, data, id) = (item.name.clone(), self.data, item.id.clone());
+            let base = self.desk.files(move |f| Ok(f.held(name.as_deref()).and_then(|h| account::open_record(&data, &id, h.version, &h.sealed))))?;
+            let mine = signed_in(&text);
+            if mine == base.as_deref().and_then(signed_in) || theirs.is_some_and(|t| mine == signed_in(t)) {
+                return Ok(false);
+            }
+        }
+        let (name, data) = (item.name.clone(), self.data);
+        self.desk.files(move |f| {
+            f.renew(name.as_deref(), &data, &data)?;
+            f.note(name.as_deref(), "s")
+        })?;
+        Ok(true)
+    }
+
     /// Another device took over. The server still takes profiles it never had. Every other one that is
-    /// not there as it is here stays on this device, and is named. `handed`: all of it but these was
-    /// sent a moment ago, so a page that is only open is no reason to think that it changed.
-    fn last_words(&mut self, handed: Option<&[Trouble]>) -> Result<Vec<Trouble>, Fault> {
+    /// not there as it is here stays on this device, and is named.
+    fn last_words(&mut self) -> Result<Vec<Trouble>, Fault> {
         let mut left = Vec::new();
         for item in self.desk.files(|f| Ok(f.items()))? {
             // As it is now: the user goes on while the ones before it are sent. One that was renamed
             // or deleted meanwhile is noted as changed under its new name, or as deleted.
             let name = item.name.clone();
             let Some(item) = self.desk.files(move |f| Ok(f.dir(name.as_deref()).is_dir().then(|| f.item(name))))? else { continue };
-            let title = item.clone().title();
-            let sent = handed.is_some_and(|failed| failed.iter().all(|t| t.name != title));
             let why = if item.version == 0 {
                 self.last_send(&item)?
             } else if item.big {
                 Some("It was too big to sync.".to_string())
-            } else if !item.changed() && (sent || !item.awake) {
+            } else if !item.changed() && !item.awake {
                 None
             } else {
                 match self.now(&item, true)? {
@@ -1053,14 +1077,16 @@ mod tests {
             let token = head("Authorization").trim_start_matches("Bearer ").to_string();
             let said = |status, text: &str| (status, text.to_string(), Vec::new());
             let Some(state) = kept.sessions.iter().find(|(t, _)| *t == token).map(|(_, s)| *s) else { return said(401, r#"{"error":"Log in again."}"#) };
-            let works = state == "active" || state == "handover";
+            let works = state == "active";
             // Replaced, and the password was changed since: the server takes nothing more, and tells only a PUT so.
             let (shut, state) = (state == "shut", if state == "shut" { "replaced" } else { state });
             let version: u64 = head("X-Wisp-Version").parse().unwrap_or(0);
             match (method, path) {
                 ("GET", "/state") => said(200, &format!(r#"{{"state":"{state}","other":{}}}"#, if state == "active" { "null" } else { r#"{"device":"iPhone","at":5}"# })),
                 ("POST", "/release") => {
-                    kept.sessions.iter_mut().find(|(t, _)| *t == token).unwrap().1 = if state == "handover" || state == "replaced" { "replaced" } else { "out" };
+                    if works {
+                        kept.sessions.iter_mut().find(|(t, _)| *t == token).unwrap().1 = "out";
+                    }
                     said(200, "{}")
                 }
                 ("GET", "/records") if works => {
@@ -1315,14 +1341,13 @@ mod tests {
         synced(a.sync(&wire, Goal::Full));
         assert_eq!(wire.kept.lock().unwrap().puts, puts, "nothing changed, nothing sent");
 
-        wire.set(&a.token, "handover");
         a.sign_in("work", "w2");
-        let mut b = Device::new("b", data).with(&wire, "waiting");
-        assert!(matches!(b.sync(&wire, Goal::Full), Ok(End::Waiting(Some(o))) if o.device == "iPhone"));
+        synced(a.sync(&wire, Goal::Full)); // "Back up"
+        wire.set(&a.token, "replaced");
+        let mut b = Device::new("b", data).with(&wire, "active");
         assert!(matches!(a.sync(&wire, Goal::Look), Ok(End::Replaced(Some(_), t)) if t.is_empty()));
         a.leave().unwrap();
         assert!(a.all().is_empty());
-        wire.set(&b.token, "active");
         synced(b.sync(&wire, Goal::Full));
         assert_eq!(b.all(), pairs(&[("shop", "s1"), ("work", "w2")]));
         let shop = b.files.root.join("shop");
@@ -1582,19 +1607,18 @@ mod tests {
     }
 
     #[test]
-    fn nothing_is_handed_over_before_all_of_it_is_sent() {
+    fn a_change_not_backed_up_when_another_device_takes_over_stays() {
         let (wire, data) = (Fake::default(), account::random());
         let mut a = Device::new("a", data).with(&wire, "active");
         a.sign_in("work", "1");
         synced(a.sync(&wire, Goal::Quiet));
         a.sign_in("work", "2");
-        wire.set(&a.token, "handover");
-        wire.lie(|method, _| (method == "PUT").then(|| Err("The connection to the server was lost.".into())));
-        assert!(a.sync(&wire, Goal::Look).is_err());
-        wire.honest();
-        assert_eq!(wire.kept.lock().unwrap().sessions[0].1, "handover", "it did not release the account");
-        assert!(matches!(a.sync(&wire, Goal::Look), Ok(End::Replaced(..))));
-        assert_eq!(wire.kept.lock().unwrap().records.values().next().unwrap().0, 2);
+        wire.set(&a.token, "replaced");
+        let Ok(End::Replaced(_, left)) = a.sync(&wire, Goal::Look) else { panic!() };
+        assert_eq!(names(&left), ["work"]);
+        a.leave().unwrap();
+        assert_eq!(a.all(), pairs(&[("work", "2")]));
+        assert_eq!(wire.kept.lock().unwrap().records.values().next().unwrap().0, 1, "and nothing was written over");
     }
 
     #[test]
@@ -1608,13 +1632,9 @@ mod tests {
         a.sign_in("new", "n");
         let refuse = |wire: &Fake| wire.lie(|method, _| (method == "PUT").then(|| Ok((409, br#"{"error":"Another version was saved first.","version":1}"#.to_vec()))));
         refuse(&wire);
-        for state in ["active", "handover"] {
-            wire.set(&a.token, state);
-            for goal in [Goal::Quiet, Goal::Full] {
-                assert!(a.sync(&wire, goal).is_err());
-                assert_eq!(a.files.unsaved(), ["new", "work"], "{state}: logging out names them");
-            }
-            assert_eq!(wire.kept.lock().unwrap().sessions[0].1, state, "nothing is handed over");
+        for goal in [Goal::Quiet, Goal::Full] {
+            assert!(a.sync(&wire, goal).is_err());
+            assert_eq!(a.files.unsaved(), ["new", "work"], "logging out names them");
         }
         // Replaced meanwhile. The refusal is no reason to think that the server has them.
         wire.set(&a.token, "replaced");
@@ -1670,9 +1690,7 @@ mod tests {
             // Logging out sends everything first, and names them.
             assert!(a.sync(&wire, Goal::Full).is_err(), "{said:?}");
             assert_eq!(a.files.unsaved(), [SHARED], "{said:?}");
-            // Another device takes over: they are not handed over, and stay.
-            wire.set(&a.token, "handover");
-            assert!(a.sync(&wire, Goal::Look).is_err(), "{said:?}");
+            // Another device takes over: they stay.
             wire.set(&a.token, "replaced");
             if let Ok(End::Replaced(_, left)) = a.sync(&wire, Goal::Look) {
                 assert_eq!(left.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), [SHARED], "{said:?}");
@@ -1738,10 +1756,6 @@ mod tests {
             answer(&wire, &["PUT"]);
             assert!(a.sync(&wire, Goal::Full).is_err(), "{page}");
             assert_eq!(a.files.unsaved(), ["new", "work"], "{page}");
-            // Handing over: neither that nor an answer like it to /release ends it.
-            wire.set(&a.token, "handover");
-            assert!(a.sync(&wire, Goal::Look).is_err(), "{page}");
-            assert_eq!(wire.kept.lock().unwrap().sessions[0].1, "handover", "{page}");
             // Replaced: both stay, whatever is said to the one the server may still take.
             wire.set(&a.token, "replaced");
             let _ = a.sync(&wire, Goal::Look);
@@ -2018,15 +2032,14 @@ mod tests {
     }
 
     #[test]
-    fn killed_while_handing_over_nothing_is_lost() {
+    fn killed_while_a_replaced_device_gives_up_its_profiles_nothing_is_lost() {
         let build = |wire: &Fake| {
             let mut a = Device::new("a", [9; 32]).with(wire, "active");
             a.sign_in("old", "1");
             a.sign_in("same", "s");
             synced(a.sync(wire, Goal::Full));
-            a.sign_in("old", "2");
-            a.sign_in("new", "n");
-            wire.set(&a.token, "handover");
+            a.sign_in("new", "n"); // never backed up: the account takes it all the same
+            wire.set(&a.token, "replaced");
             vec![a]
         };
         let act = |wire: &Fake, d: &mut [Device]| {
@@ -2036,14 +2049,14 @@ mod tests {
             }
             d[0].leave()
         };
-        killed_everywhere("a handover", build, act, |wire, d, cut| {
+        killed_everywhere("being replaced", build, act, |wire, d, cut| {
             // It starts again, and is told the same.
             assert!(matches!(d[0].sync(wire, Goal::Look), Ok(End::Replaced(_, t)) if t.is_empty()), "cut {cut}");
             d[0].leave().unwrap();
             assert!(d[0].files.names().is_empty());
             let mut b = Device::new("b", [9; 32]).with(wire, "active");
             synced(b.sync(wire, Goal::Full));
-            assert_eq!(b.all(), pairs(&[("new", "n"), ("old", "2"), ("same", "s")]), "cut {cut}");
+            assert_eq!(b.all(), pairs(&[("new", "n"), ("old", "1"), ("same", "s")]), "cut {cut}");
         });
     }
 
@@ -2070,7 +2083,7 @@ mod tests {
     fn what_the_device_is_to_the_account_is_remembered() {
         let a = Device::new("a", [1; 32]);
         assert_eq!(a.files.about(), About::default());
-        for place in [Place::Out, Place::Here, Place::Waiting, Place::Moved, Place::Leaving] {
+        for place in [Place::Out, Place::Here, Place::Moved, Place::Leaving] {
             let about = About { user: "u.1".into(), device: "Yash's \"Mac\"".into(), place, other: Some(Other { device: "PC\\é".into(), at: 1_700_000_000_123 }), synced: 1_700_000_000_456, first: place == Place::Here };
             a.files.set_about(&about).unwrap();
             assert_eq!(a.files.about(), about);
@@ -2084,7 +2097,7 @@ mod tests {
     }
 
     #[test]
-    fn a_profile_that_could_not_be_read_while_handing_over_is_not_given_up() {
+    fn a_profile_that_could_not_be_read_when_replaced_is_not_given_up() {
         let (wire, data) = (Fake::default(), account::random());
         let mut a = Device::new("a", data).with(&wire, "active");
         a.sign_in("open", "1");
@@ -2094,7 +2107,7 @@ mod tests {
         a.files.note(Some("open"), "a").unwrap();
         fs::write(a.files.root.join("open").join(WEB), "2").unwrap();
         a.mute.push("open".into());
-        wire.set(&a.token, "handover");
+        wire.set(&a.token, "replaced");
         let Ok(End::Replaced(_, left)) = a.sync(&wire, Goal::Look) else { panic!() };
         assert_eq!(names(&left), ["open"]);
         a.leave().unwrap();
@@ -2270,9 +2283,10 @@ mod tests {
         assert!(a.files.item(Some("work".into())).logins && a.files.item(Some("work".into())).settings);
     }
 
+    /// A device that was replaced keeps what it never backed up. Logged in here again, that must not be
+    /// overwritten by what the account has meanwhile, and must not overwrite it: both stay.
     #[test]
-    #[ignore = "design: the server's version wins over changes this device could not send (spec, \"The device's side of a sync\")"]
-    fn a_sign_in_that_could_not_be_sent_is_not_dropped_for_the_servers_newer_copy() {
+    fn what_was_never_backed_up_stays_beside_the_accounts_newer_copy() {
         let (wire, data) = (Fake::default(), account::random());
         let mut a = Device::new("a", data).with(&wire, "active");
         a.sign_in("work", "1");
@@ -2281,15 +2295,55 @@ mod tests {
         wire.set(&a.token, "replaced");
         let mut b = Device::new("b", data).with(&wire, "active");
         synced(b.sync(&wire, Goal::Full));
-        fs::write(b.files.root.join("work").join("pinned"), "").unwrap();
-        b.files.note(Some("work"), "s").unwrap();
+        b.sign_in("work", "2");
         synced(b.sync(&wire, Goal::Quiet));
         let Ok(End::Replaced(_, left)) = a.sync(&wire, Goal::Look) else { panic!() };
         assert_eq!(names(&left), ["work"], "it stays, and says: log in here again to save that");
         a.leave().unwrap();
         wire.set(&a.token, "active");
         synced(a.sync(&wire, Goal::Full));
-        assert!(a.all().iter().any(|(_, v)| v == "signed in offline"), "{:?}", a.all());
+        assert_eq!(a.all(), pairs(&[("work", "2"), ("work-2", "signed in offline")]), "both, under two names");
+        synced(a.sync(&wire, Goal::Full));
+        assert_eq!(wire.alive().len(), 2, "and it is backed up once, not again and again");
+    }
+
+    #[test]
+    fn a_proxy_given_here_locks_the_accounts_copy_too_when_both_stay() {
+        let (wire, data) = (Fake::default(), account::random());
+        let mut a = Device::new("a", data).with(&wire, "active");
+        a.sign_in("work", "1");
+        synced(a.sync(&wire, Goal::Quiet));
+        a.sign_in("work", "signed in offline");
+        network::save(&a.files.root.join("work"), &proxy()).unwrap();
+        a.files.note(Some("work"), "s").unwrap();
+        wire.set(&a.token, "replaced");
+        let mut b = Device::new("b", data).with(&wire, "active");
+        synced(b.sync(&wire, Goal::Full));
+        b.sign_in("work", "2");
+        synced(b.sync(&wire, Goal::Quiet));
+        wire.set(&a.token, "active");
+        synced(a.sync(&wire, Goal::Full));
+        assert!(network::load_checked(&a.files.root.join("work")).is_err(), "it must not go direct on this device");
+        assert_eq!(network::load_checked(&a.files.root.join("work-2")), Ok(proxy()));
+    }
+
+    #[test]
+    fn what_was_never_backed_up_outlives_a_deletion_elsewhere() {
+        let (wire, data) = (Fake::default(), account::random());
+        let mut a = Device::new("a", data).with(&wire, "active");
+        a.sign_in("work", "1");
+        synced(a.sync(&wire, Goal::Quiet));
+        a.sign_in("work", "signed in offline");
+        wire.set(&a.token, "replaced");
+        let mut b = Device::new("b", data).with(&wire, "active");
+        synced(b.sync(&wire, Goal::Full));
+        b.files.deleting("work").unwrap();
+        fs::remove_dir_all(b.files.root.join("work")).unwrap();
+        synced(b.sync(&wire, Goal::Quiet));
+        wire.set(&a.token, "active");
+        synced(a.sync(&wire, Goal::Full));
+        assert_eq!(a.all(), pairs(&[("work", "signed in offline")]));
+        assert_eq!(wire.alive().len(), 1);
     }
 
     // ---- broken on purpose, against the real server ----
@@ -2346,6 +2400,7 @@ mod tests {
         for n in 0..220 {
             a.sign_in(&format!("p{n:03}"), &format!("{n} again"));
         }
+        synced(real.sync(&mut a, Goal::Quiet));
         let mut b = real.login("PC");
         assert_eq!(real.hand_over(&mut a), Vec::<String>::new());
         synced(real.sync(&mut b, Goal::Full));
@@ -2412,8 +2467,8 @@ mod tests {
         }
     }
 
-    /// A device with a changed, a new and an unchanged profile, and another that wants the account.
-    fn before_a_handover() -> Option<(Real, Device, Device)> {
+    /// A device with a profile backed up, one changed since, and one never backed up, which has a proxy.
+    fn before_a_backup() -> Option<(Real, Device)> {
         let (real, mut a) = Real::new()?;
         a.sign_in("old", "1");
         a.sign_in("same", "s");
@@ -2421,65 +2476,49 @@ mod tests {
         a.sign_in("old", "2");
         a.sign_in("new", "n");
         network::save(&a.files.root.join("new"), &proxy()).unwrap();
-        let b = real.login("PC");
-        Some((real, a, b))
+        Some((real, a))
     }
 
-    /// Whatever happened: all of it is on the other device, nothing on the first, and the proxy holds.
-    fn all_moved(real: &Real, a: &mut Device, b: &mut Device, at: &str) {
-        synced(real.sync(b, Goal::Full));
-        assert!(a.files.names().is_empty(), "{at}: still here: {:?}", a.files.names());
-        assert_eq!(b.all(), pairs(&[("new", "n"), ("old", "2"), ("same", "s")]), "{at}");
-        assert!(network::load_checked(&b.files.root.join("new")).unwrap() == proxy(), "{at}");
+    /// Another device takes over now, whatever happened to the backup before: every last sign-in is on it or
+    /// still on the first, one that stayed is named, the proxy holds, and logging in again doubles nothing.
+    fn nothing_lost_after(real: &Real, a: &mut Device, at: &str) {
+        let mut b = real.login("PC");
+        synced(real.sync(&mut b, Goal::Full));
+        let left = real.hand_over(a);
+        synced(real.sync(&mut b, Goal::Full));
+        for (name, value) in [("new", "n"), ("old", "2"), ("same", "s")] {
+            let has = |d: &Device| d.files.names().contains(&name.to_string()) && d.login(name) == value;
+            assert!(has(a) || has(&b), "{at}: {name} is nowhere");
+            assert!(!a.files.names().contains(&name.to_string()) || left.iter().any(|n| n == name), "{at}: {name} stayed without a word");
+        }
+        for d in [&*a, &b] {
+            if d.files.names().contains(&"new".to_string()) {
+                assert!(network::load_checked(&d.files.root.join("new")).unwrap() == proxy(), "{at}");
+            }
+        }
+        // The first is logged in again, and backs up.
+        a.token = real.login("Mac").token.clone();
+        synced(real.sync(a, Goal::Full));
+        assert_eq!(a.all(), pairs(&[("new", "n"), ("old", "2"), ("same", "s")]), "{at}");
     }
 
     #[test]
-    fn the_network_cut_at_any_point_of_a_handover_loses_and_doubles_nothing() {
+    fn the_network_cut_at_any_point_of_a_backup_then_taken_over_loses_and_doubles_nothing() {
         let mut cuts = 0;
         for bytes in (0..).step_by(197) {
-            let Some((real, mut a, mut b)) = before_a_handover() else { return };
+            let Some((real, mut a)) = before_a_backup() else { return };
             let cut = Cut::new(&real);
             cut.left.store(bytes, SeqCst);
-            let end = real.over(&cut.net, &mut a, Goal::Look);
-            let whole = cut.left.load(SeqCst) > 0 && matches!(end, Ok(End::Replaced(..)));
-            // The network is back.
-            assert_eq!(real.hand_over(&mut a), Vec::<String>::new(), "cut after {bytes}");
-            all_moved(&real, &mut a, &mut b, &format!("cut after {bytes}"));
+            let end = real.over(&cut.net, &mut a, Goal::Full);
+            let whole = cut.left.load(SeqCst) > 0 && matches!(end, Ok(End::Synced(_)));
+            nothing_lost_after(&real, &mut a, &format!("cut after {bytes}"));
             cuts += 1;
             if whole {
                 break;
             }
         }
         assert!(cuts > 10, "only {cuts}");
-        println!("handover cut at {cuts} points");
-    }
-
-    #[test]
-    fn the_network_cut_and_the_other_device_not_waiting_leaves_what_was_not_sent_where_it_is() {
-        for bytes in (0..).step_by(311) {
-            let Some((real, mut a, mut b)) = before_a_handover() else { return };
-            let cut = Cut::new(&real);
-            cut.left.store(bytes, SeqCst);
-            let whole = matches!(real.over(&cut.net, &mut a, Goal::Look), Ok(End::Replaced(..)));
-            if !whole {
-                // "Don't wait", or its 40 seconds.
-                Session { wire: &real.wire, user: &real.user, token: &b.token }.now().unwrap();
-                let left = real.hand_over(&mut a);
-                assert!(left.iter().all(|n| n == "old" || n == "new"), "cut after {bytes}: {left:?}");
-                assert_eq!(a.files.names().iter().filter(|n| !left.contains(n)).count(), 0, "cut after {bytes}");
-            } else {
-                a.leave().unwrap();
-            }
-            synced(real.sync(&mut b, Goal::Full));
-            // Each profile's last sign-in is on the other device, or still on the first.
-            for (name, value) in [("new", "n"), ("old", "2"), ("same", "s")] {
-                let has = |d: &Device| d.files.names().contains(&name.to_string()) && d.login(name) == value;
-                assert!(has(&a) || has(&b), "cut after {bytes}: {name} is nowhere");
-            }
-            if whole {
-                break;
-            }
-        }
+        println!("backup cut at {cuts} points");
     }
 
     #[test]
@@ -2518,42 +2557,42 @@ mod tests {
     }
 
     #[test]
-    fn killed_at_any_step_of_a_handover_on_the_real_server_nothing_is_lost() {
+    fn killed_at_any_step_of_a_backup_on_the_real_server_nothing_is_lost() {
         for steps in 0.. {
-            let Some((real, mut a, mut b)) = before_a_handover() else { return };
+            let Some((real, mut a)) = before_a_backup() else { return };
             let fuse = Arc::new(AtomicI64::new(steps));
             a.files.fuse = fuse.clone();
-            let done = real.over(&Killed(&real.wire, fuse.clone()), &mut a, Goal::Look);
-            let whole = matches!(done, Ok(End::Replaced(..))) && a.leave().is_ok() && fuse.load(SeqCst) > 0;
+            let done = real.over(&Killed(&real.wire, fuse.clone()), &mut a, Goal::Full);
+            let whole = matches!(done, Ok(End::Synced(_))) && fuse.load(SeqCst) > 0;
             // wisp starts again.
             fuse.store(i64::MAX, SeqCst);
             a.files.empty_trash();
             a.files.wake();
-            assert_eq!(real.hand_over(&mut a), Vec::<String>::new(), "killed after {steps}");
-            all_moved(&real, &mut a, &mut b, &format!("killed after {steps}"));
+            nothing_lost_after(&real, &mut a, &format!("killed after {steps}"));
             if whole {
-                println!("handover killed at {steps} places");
+                println!("backup killed at {steps} places");
                 break;
             }
         }
     }
 
     #[test]
-    fn the_other_device_stops_waiting_while_this_one_still_reads() {
+    fn another_device_logs_in_while_this_one_is_backing_up() {
         let Some((real, mut a)) = Real::new() else { return };
-        a.sign_in("work", "w");
+        a.sign_in("work", "1");
         synced(real.sync(&mut a, Goal::Quiet));
-        a.files.note(Some("work"), "a").unwrap(); // open, and nothing in it changed
-        let mut b = real.login("PC");
-        let (url, user, token) = (real.wire.0.clone(), real.user.clone(), b.token.clone());
+        a.sign_in("work", "2");
+        let (url, user, root) = (real.wire.0.clone(), real.user.clone(), real.root.clone());
         a.meanwhile = Some(("work".into(), Box::new(move |_: &Device| {
-            Session { wire: &account::Net(url), user: &user, token: &token }.now().unwrap();
+            account::login(&account::Net(url), &user, &root, "PC").unwrap();
         })));
-        // It hears that it was taken over, not that the server has forgotten it.
-        assert_eq!(real.hand_over(&mut a), Vec::<String>::new());
-        assert!(a.files.names().is_empty(), "the profile is on both devices");
+        let Ok(End::Replaced(_, left)) = real.sync(&mut a, Goal::Full) else { panic!("it went on as if nothing happened") };
+        assert_eq!(names(&left), ["work"], "it was not sent, and stays");
+        a.leave().unwrap();
+        assert_eq!(a.all(), pairs(&[("work", "2")]));
+        let mut b = real.login("iPhone");
         synced(real.sync(&mut b, Goal::Full));
-        assert_eq!(b.all(), pairs(&[("work", "w")]));
+        assert_eq!(b.all(), pairs(&[("work", "1")]), "the last backup");
     }
 
     #[test]
@@ -2600,8 +2639,7 @@ mod tests {
         a.sign_in("work", "w");
         synced(real.sync(&mut a, Goal::Quiet));
         for _ in 0..15 {
-            let other = real.login("PC");
-            Session { wire: &real.wire, user: &real.user, token: &other.token }.now().unwrap();
+            real.login("PC");
         }
         assert!(matches!(real.sync(&mut a, Goal::Look), Ok(End::Replaced(..))));
     }
@@ -2648,18 +2686,18 @@ mod tests {
         let mut b = Device::new("", data);
         b.token = login.session;
         b.sign_in("two", "of b");
-        assert!(matches!(run(&mut b, Goal::Full), Ok(End::Waiting(Some(o))) if o.device == "Mac"));
-        assert!(matches!(run(&mut a, Goal::Look), Ok(End::Replaced(Some(o), t)) if o.device == "PC" && t.is_empty()));
         a.sign_in("late", "l"); // made offline, before it heard
-        assert!(matches!(run(&mut a, Goal::Look), Ok(End::Replaced(_, t)) if t.is_empty()));
-        a.leave().unwrap();
-        assert!(a.files.names().is_empty());
         synced(run(&mut b, Goal::Full));
-        assert_eq!(b.all(), pairs(&[("late", "l"), ("one", "one again"), ("two", "two"), ("two-2", "of b")]));
+        // It had not backed up "one again" and the deletion: the first stays, and is named.
+        assert!(matches!(run(&mut a, Goal::Look), Ok(End::Replaced(Some(o), t)) if o.device == "PC" && names(&t) == ["one"]));
+        a.leave().unwrap();
+        assert_eq!(a.all(), pairs(&[("one", "one again")]));
+        synced(run(&mut b, Goal::Full));
+        assert_eq!(b.all(), pairs(&[("late", "l"), ("one", "one"), ("three", "three"), ("two", "two"), ("two-2", "of b")]));
         assert!(network::load_checked(&b.files.root.join("two")).unwrap() == proxy());
         Session { wire: &wire, user: &user, token: &b.token }.erase(&root).unwrap();
         assert_eq!(run(&mut b, Goal::Full), Err(Fault::LoggedOut));
-        assert_eq!(b.all().len(), 4, "the account is gone, what is here is not");
+        assert_eq!(b.all().len(), 5, "the account is gone, what is here is not");
     }
 
     /// The same against `site/worker/dev.sh`, by a password change and by the recovery code.
@@ -2695,7 +2733,6 @@ mod tests {
             } else {
                 let b = account::login(&wire, &user, &root, "PC").unwrap().session;
                 let there = Session { wire: &wire, user: &user, token: &b };
-                there.now().unwrap();
                 there.password(&root, &newer, &data).unwrap();
                 b
             };

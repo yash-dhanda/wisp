@@ -5,7 +5,11 @@ private func aside<T: Sendable>(_ work: @escaping @Sendable () throws -> T) asyn
     try await Task.detached(priority: .userInitiated, operation: work).value
 }
 
-/// Keeps the profiles of this phone the same as the account's: who is logged in, when to sync, and the sync.
+/// Who is logged in, and the backup of this phone's profiles into the account.
+///
+/// **Profiles stay on the phone until they are backed up**: at the Back Up button, when wisp goes to the background with
+/// something changed, and at login and logout. Nothing runs on a timer. Whether another device logged in is asked once each
+/// time wisp is opened or comes back to the front.
 ///
 /// **What may remove a profile from this phone is only this:** the user (delete, or log out), a record that the server lists as
 /// gone, and `GET /state` answering 200 with exactly "replaced". Everything else that a request can come to is an
@@ -17,7 +21,7 @@ final class AccountKeeper: ObservableObject {
         case start
         /// The account is made, and the user has not said yet that the recovery code is saved.
         case code(String)
-        /// Logged in; the profiles are not here yet, or the other device is still sending.
+        /// Logged in; the profiles are not here yet.
         case joining
         /// wisp just started: the server is asked for a moment whether this is still the device, before pages open and change.
         case checking
@@ -31,12 +35,12 @@ final class AccountKeeper: ObservableObject {
 
     @Published private(set) var phase = Phase.start { didSet { hub.hushed = phase != .open } }
     @Published private(set) var note: AccountNote
-    /// The device this one waits for.
+    /// The device that took over, while this one is finishing.
     @Published private(set) var other: OtherDevice?
     /// "Getting your profiles: 3 of 40"
     @Published private(set) var progress: String?
     @Published private(set) var syncing = false
-    /// Why the last sync did not get through.
+    /// Why the last backup did not get through.
     @Published private(set) var problem: String?
     @Published private(set) var unsynced: [Unsynced] = []
     /// The server does not know this session any more. Everything stays and works.
@@ -58,15 +62,13 @@ final class AccountKeeper: ObservableObject {
     private var conflicts = false
     /// Records the server would not hand over: they are asked for again.
     private var missing = false
-    private var lastSync = Date.distantPast
-    private var soon: Date?
+    /// What is owed: a backup after a login, or a look when wisp comes to the front.
+    private var due: Depth?
     private var tail: Task<Void, Never>?
     private var current: Task<Void, Never>?
     private var loop: Task<Void, Never>?
     private var watching: [NSObjectProtocol] = []
 
-    // Tests turn these.
-    var beat = 30.0, every = 180.0
     /// Tests stop wisp here, between two steps, by throwing.
     var fuse: (String) throws -> Void = { _ in }
 
@@ -89,7 +91,7 @@ final class AccountKeeper: ObservableObject {
 
     deinit { loop?.cancel(); watching.forEach(NotificationCenter.default.removeObserver) }
 
-    /// Begin to sync by itself. Until then, and in the unit tests, nothing is asked.
+    /// Begin to look and back up by itself. Until then, and in the unit tests, nothing is asked.
     func start() {
         guard watching.isEmpty else { return }
         let on = { [weak self] (name: Notification.Name, work: @escaping @MainActor (AccountKeeper) -> Void) in
@@ -98,7 +100,7 @@ final class AccountKeeper: ObservableObject {
             }
         }
         watching = [on(UIApplication.didEnterBackgroundNotification) { $0.finishInBackground() },
-                    on(UIApplication.willEnterForegroundNotification) { $0.soon = Date(); $0.run() }]
+                    on(UIApplication.willEnterForegroundNotification) { $0.due = $0.due ?? .look; $0.run() }]
         if phase == .leaving { Task { await inTurn { try? self.leave() } } }
         if phase == .open, me != nil {
             phase = .checking
@@ -158,6 +160,7 @@ final class AccountKeeper: ObservableObject {
     // MARK: - What changes here
 
     func touch(_ name: String) {
+        objectWillChange.send()
         touches[name, default: 0] += 1
         if touched.insert(name).inserted || !profiles.flag(name, Profiles.used) { profiles.setFlag(name, Profiles.used, true) }
     }
@@ -183,19 +186,12 @@ final class AccountKeeper: ObservableObject {
         guard let id = profiles.accountID(name) else { return }
         let version = max(profiles.version(name), profiles.version(name, sending: true))
         if version > 0 { try? save { $0.deleted[id] = version } }
-        soonAgain()
     }
 
-    /// A page can change its logins without a word, so one that was awake at the last sync is read when it goes to sleep.
+    /// A page can change its logins without a word, so one that was open at the last backup is read again at the next.
     func slept(_ name: String) {
         if phase == .open, profiles.flag(name, Profiles.awake) { touched.insert(name) }
-        if touched.contains(name) { soonAgain() }
-    }
-
-    private func soonAgain() {
-        guard phase == .open, loop != nil else { return }
-        soon = Date() + 2
-        run()
+        objectWillChange.send()
     }
 
     // MARK: - When
@@ -225,12 +221,12 @@ final class AccountKeeper: ObservableObject {
         }
     }
 
-    /// Seconds until the next look, nil when there is nothing to ask.
+    /// Seconds until the next request, nil when there is nothing to ask.
     private func pause() -> Double? {
         switch phase {
         case .joining: return failures == 0 ? 2 : min(30, pauseAfter(failures, beat: 3))
         case .moving: return pauseAfter(max(failures, 1), beat: 5)
-        case .open: return max(0, min(pauseAfter(failures, beat: beat), soon?.timeIntervalSinceNow ?? .infinity))
+        case .open: return due == nil ? nil : failures == 0 ? 0 : pauseAfter(failures, beat: 5)
         case .start, .code, .checking, .moved, .leaving: return nil
         }
     }
@@ -240,20 +236,29 @@ final class AccountKeeper: ObservableObject {
             readVault()
             if !vaultClosed { phase = place() }
         }
-        if needsLogin { soon = nil; return }
-        // The page on screen may have changed without saying so: it is read, but that is not a change yet.
-        if let shown = hub.state.active, UIApplication.shared.applicationState == .active { touched.insert(shown) }
-        let changed = !touched.isEmpty || note.marks || !note.deleted.isEmpty || missing || note.synced == nil
-        let due = soon != nil || failures > 0 || Date().timeIntervalSince(lastSync) >= every
-        soon = nil
-        // A replaced device sends what was new on it whenever it gets through, so the list is read now and then anyway.
-        let stale = Date().timeIntervalSince(lastSync) >= every
-        await sync(changed && due || stale ? .quiet : .look)
+        if needsLogin { due = nil; return }
+        let depth = due ?? .look
+        due = nil
+        await sync(depth)
+        if failures > 0 { due = due ?? depth } // that one is still owed
+    }
+
+    /// Anything the account may not have: what the background is for.
+    private var changed: Bool { !unbacked.isEmpty || !touched.isEmpty || !hub.live.isEmpty || missing || note.synced == nil }
+
+    /// What is only on this device, by name.
+    var unbacked: [String] {
+        guard me != nil else { return [] }
+        let names = profiles.names().filter { name in
+            profiles.version(name) == 0 || profiles.flag(name, Profiles.used) || profiles.flag(name, Profiles.big)
+                || (hub.live[name] == nil && profiles.flag(name, Profiles.awake))
+        }
+        let deleted = note.deleted.count
+        return names + (note.marks ? ["bookmarks"] : []) + (deleted == 0 ? [] : ["\(deleted) deleted \(deleted == 1 ? "profile" : "profiles")"])
     }
 
     func finishInBackground() {
-        guard phase == .open, me != nil, !needsLogin else { return }
-        try? save { $0.unheard = true } // until this sync is through: wisp may be killed during it
+        guard phase == .open, me != nil, !needsLogin, changed else { return }
         var id = UIBackgroundTaskIdentifier.invalid
         let work = Task {
             await sync(.full)
@@ -267,11 +272,9 @@ final class AccountKeeper: ObservableObject {
     }
 
     enum Depth {
-        /// Only whether another device wants to take over.
+        /// Only whether another device took over.
         case look
-        /// What was used since the last time.
-        case quiet
-        /// Awake profiles too.
+        /// The backup: everything that was used, and the open profiles.
         case full
     }
 
@@ -288,7 +291,7 @@ final class AccountKeeper: ObservableObject {
             do { try await once(depth) } catch AccountFault.notActive { try await once(depth) } // it changed meanwhile
             if conflicts, phase == .open { // the server has another version than this phone thought: fetching it settles that
                 conflicts = false
-                try await once(depth == .look ? .quiet : depth)
+                try await once(.full)
             }
             failures = 0
             problem = nil
@@ -302,14 +305,13 @@ final class AccountKeeper: ObservableObject {
     private func failed(_ error: Error) {
         failures += 1
         problem = error.localizedDescription
-        try? save { $0.unheard = true }
         if error as? AccountFault == .loginAgain, !needsLogin {
             needsLogin = true
-            hub.say("wisp could not sync your account. Log in again in Settings.")
+            hub.say("wisp could not back up to your account. Log in again in Settings.")
         }
     }
 
-    // MARK: - One sync
+    // MARK: - One look or backup
 
     private func once(_ depth: Depth) async throws {
         guard let me else { return }
@@ -318,23 +320,9 @@ final class AccountKeeper: ObservableObject {
         try fuse("asked the state")
         if note.sorting, let data = secrets?.data { try await sort(data) }
         switch standing.state {
-        case .waiting:
-            guard phase == .joining else { throw AccountFault.notActive(.waiting) }
-            other = standing.other
         case .active:
             other = nil
             if phase == .joining || depth != .look { try await exchange(depth) }
-        case .handover: // at once, and all of it: the other device waits 40 seconds
-            try await exchange(.full)
-            var after = try await api.state(me)
-            // It may have stopped waiting. A release from a replaced device forgets its session, and then this iPhone would
-            // be told "Log in again" and go on with profiles that the other one has.
-            if after.state == .handover {
-                try await api.release(me)
-                try fuse("released")
-                after = try await api.state(me)
-            }
-            if after.state == .replaced { try await moveOut(after.other) }
         case .replaced:
             try await moveOut(standing.other)
         }
@@ -342,7 +330,6 @@ final class AccountKeeper: ObservableObject {
 
     private func exchange(_ depth: Depth) async throws {
         guard let me, let data = secrets?.data else { throw AccountFault.loginAgain }
-        let began = Date()
         let listed = try await api.records(me)
         let remote = Dictionary(listed.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         guard remote.count == listed.count else { throw AccountFault.unreadable }
@@ -362,12 +349,7 @@ final class AccountKeeper: ObservableObject {
         }
         try await push(me, data, remote, depth, &found)
         unsynced = found
-        lastSync = Date()
-        try save {
-            $0.synced = Date()
-            if depth == .full { $0.unheard = false }
-        }
-        if Date().timeIntervalSince(began) > 10 { soon = Date() } // another device may have come meanwhile
+        try save { $0.synced = Date() }
     }
 
     private struct Fetched: Sendable {
@@ -390,6 +372,8 @@ final class AccountKeeper: ObservableObject {
             case .older: found.append(Unsynced(name: name ?? "A profile", why: "The account has an older copy than this iPhone, so nothing was changed."))
             case .fetch: fetch.append(r)
             case .remove:
+                // Signed in here since the last backup: it stays, and is new to the account again.
+                if try await setApart(name!, theirs: nil) { continue }
                 hub.remove(name!)
                 try fuse("removed a deleted one")
             }
@@ -434,6 +418,7 @@ final class AccountKeeper: ObservableObject {
             found.append(Unsynced(name: profiles.named(id) ?? (id == RecordFile.common ? "Bookmarks" : "A profile"), why: "This wisp could not read it. Nothing was changed."))
             return
         }
+        var lock = false
         if let name = profiles.named(id) {
             // Sent from here, and the answer got lost: it is what this phone had then, and it may have changed since.
             if profiles.record(name, sending: true) == got.file {
@@ -449,22 +434,58 @@ final class AccountKeeper: ObservableObject {
                     return
                 }
             }
+            // The one that keeps the name must not go out without the proxy that this phone gave it.
+            if try await setApart(name, theirs: record.profile) { lock = hub.proxies.isProxied(name) && !record.profile.locked }
         }
         try fuse("before putting one in place")
-        try hub.takeIn(record, got.file, step: fuse)
+        let placed = try hub.takeIn(record, got.file, lock: lock, step: fuse)
+        if lock { touch(placed) }
         if note.deleted[id] != nil { try save { $0.deleted[id] = nil } }
         try fuse("put one in place")
     }
 
-    /// The bookmarks: the server's, and at the first time also those that were only here.
+    /// Before the account's copy takes its place, or it goes because it was deleted elsewhere: has this one signed in
+    /// somewhere since its last backup? Then it becomes a profile of its own, and true.
+    private func setApart(_ name: String, theirs: SharedProfile?) async throws -> Bool {
+        guard profiles.version(name) > 0, !profiles.flag(name, Profiles.waiting),
+              profiles.flag(name, Profiles.used) || profiles.flag(name, Profiles.awake) || hub.live[name] != nil else { return false }
+        let base = await base(of: name), now = try await hub.now(name, known: base?.profile)
+        let mine = signedIn(try (base?.with(now) ?? ProfileRecord(new: now)).profile)
+        if let base, mine == signedIn(base.profile) { return false }
+        if let theirs, mine == signedIn(theirs) { return false }
+        try profiles.setAccountID(name, RecordFile.newID()) // never backed up under this one
+        try profiles.dropRecord(name, sending: true)
+        touch(name)
+        try fuse("set one apart")
+        return true
+    }
+
+    private struct SignedIn: Equatable {
+        var cookies: [WebCookie]
+        var storage: [String: [String: String]]
+    }
+
+    private func signedIn(_ p: SharedProfile) -> SignedIn {
+        SignedIn(cookies: p.cookies.sorted { [$0.domain, $0.path, $0.name].joined(separator: "\n") < [$1.domain, $1.path, $1.name].joined(separator: "\n") }, storage: p.storage.filter { !$0.value.isEmpty })
+    }
+
+    /// The bookmarks: the server's, with what was added or removed here since the last backup.
     private func receive(_ got: CommonRecord, _ file: RecordFile) throws {
         if profiles.record(nil, sending: true) == file { return try profiles.sent(nil) }
         let mine = profiles.bookmarks() // not `hub.state`, which stands still while the account's screens are up
-        let extra = profiles.version(nil) == 0 ? mine.filter { m in !got.bookmarks.contains { $0.url == m.url } } : []
-        if !extra.isEmpty { try save { $0.marks = true } }
-        hub.setBookmarks(got.bookmarks + extra)
+        let first = profiles.version(nil) == 0
+        let base = first ? [] : profiles.record(nil).flatMap { f in (try? Self.plain(f, secrets?.keys ?? [])).flatMap { try? CommonRecord(json: $0) } }?.bookmarks ?? []
+        var merged = got.bookmarks
+        if first || note.marks {
+            let removed = Set(base.map(\.url)).subtracting(mine.map(\.url))
+            merged.removeAll { removed.contains($0.url) }
+            merged += mine.filter { m in !base.contains { $0.url == m.url } && !got.bookmarks.contains { $0.url == m.url } }
+        }
+        let ahead = merged != got.bookmarks
+        if ahead { try save { $0.marks = true } }
+        hub.setBookmarks(merged)
         try profiles.saveRecord(nil, file)
-        if extra.isEmpty { try save { $0.marks = false } }
+        if !ahead { try save { $0.marks = false } }
     }
 
     private func base(of name: String?) async -> ProfileRecord? {
@@ -566,8 +587,9 @@ final class AccountKeeper: ObservableObject {
     /// A request that was given up on can still arrive. So a version has one content until the server has answered for it:
     /// what was on its way goes again, as it was, before anything newer. True when the server took it.
     private func sendAgain(_ name: String?, _ id: String, _ version: Int, _ me: AccountAPI.Me) async throws -> Bool {
-        guard phase != .moving, let pending = profiles.record(name, sending: true), pending.id == id, pending.version == version else { return false }
-        try await api.put(me, pending)
+        guard let pending = profiles.record(name, sending: true), pending.id == id, pending.version == version else { return false }
+        // A replaced device may only add. "No" for the one it was sending means that it arrived: nobody else writes its id.
+        do { try await api.put(me, pending) } catch AccountFault.notActive(.replaced) where phase == .moving {}
         try fuse("sent again")
         try profiles.sent(name.map { find(id, $0) ?? $0 })
         return true
@@ -625,11 +647,10 @@ final class AccountKeeper: ObservableObject {
         phase = .moving
         other = who
         var kept: [Unsynced] = []
-        // Before the pages close: a cookie that lasts as long as its page is still there. While syncs were not getting through,
-        // an awake page may have changed with nothing to say so, and is compared too.
-        let doubtful = note.unheard ? [Profiles.used, Profiles.awake] : [Profiles.used]
+        // Before the pages close: a cookie that lasts as long as its page is still there. A page may change with nothing to say
+        // so, and nothing was asked of the server since: whatever was open since the last backup is compared.
         for name in profiles.names() where profiles.version(name) > 0 && !profiles.flag(name, Profiles.big)
-            && (doubtful.contains { profiles.flag(name, $0) } || (note.unheard && hub.live[name] != nil)) {
+            && (profiles.flag(name, Profiles.used) || profiles.flag(name, Profiles.awake) || hub.live[name] != nil) {
             let base = await base(of: name), now = try await hub.now(name, known: base?.profile)
             if let base, try await aside({ base.with(now).mark == base.mark }) { untouch(name) } else { kept.append(Unsynced(name: name, why: Self.late)) }
         }
@@ -739,7 +760,6 @@ final class AccountKeeper: ObservableObject {
             let keys = await LoginKeys.from(user: user, password: password)
             let l = try await self.api.login(user: user, keys: keys, device: self.device)
             guard let data = try? AccountKeys.open(keys.wrap, l.wrapped, AccountKeys.dataKey), data.count == 32 else { throw AccountFault.unreadable }
-            self.other = l.standing.state == .waiting ? l.standing.other : nil
             try await self.begin(user, l.session, data)
         }
     }
@@ -756,7 +776,6 @@ final class AccountKeeper: ObservableObject {
             guard let data = try? AccountKeys.open(recovery.wrap, wrapped, AccountKeys.dataKey), data.count == 32 else { throw AccountFault.unreadable }
             let keys = await LoginKeys.from(user: user, password: password)
             let l = try await self.api.recover(user: user, recovery: recovery, keys: keys, data: data, device: self.device)
-            self.other = nil // the recovery code never waits for another device
             try await self.begin(user, l.session, data)
         }
     }
@@ -788,8 +807,7 @@ final class AccountKeeper: ObservableObject {
         problem = nil
         failures = 0
         unsynced = []
-        lastSync = .distantPast
-        soon = Date()
+        due = .full
         try await sort(data)
         phase = place()
         run()
@@ -846,16 +864,7 @@ final class AccountKeeper: ObservableObject {
         run()
     }
 
-    /// Not waiting for the other device: what it has not sent stays behind.
-    func dontWait() async {
-        await inTurn {
-            guard let me = self.me else { return }
-            do { _ = try await self.api.now(me) } catch { self.failed(error) }
-        }
-        await sync(.quiet)
-    }
-
-    /// Back from "Getting the latest" to the first screen. Profiles that were here before stay; those of the account go again.
+    /// Back from "Getting your profiles" to the first screen. Profiles that were here before stay; those of the account go again.
     func cancelJoining() async {
         current?.cancel() // a download that hangs is not waited for
         await inTurn {

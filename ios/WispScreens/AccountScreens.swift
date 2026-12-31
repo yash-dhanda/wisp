@@ -141,7 +141,7 @@ final class AccountScreens: XCTestCase {
         app.signUp(atCode: { picture("\(look)-05-code") })
         settings()
         picture("\(look)-06-settings")
-        check(app.buttons["syncNow"], "settings: Sync Now")
+        check(app.buttons["syncNow"], "settings: Back Up")
         for name in ["Change Password", "Delete Account", "Log Out"] {
             check(app.buttons[name], "settings: \(name)")
             app.buttons[name].firstMatch.tap()

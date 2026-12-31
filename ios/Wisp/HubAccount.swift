@@ -97,12 +97,12 @@ extension Hub {
     /// A profile from the account, new here or in place of the one that is here. It is made out of sight, lock first, and then
     /// there in one step. Its cookies and storage stay sealed in its folder until it is first opened. Returns its name here.
     @discardableResult
-    func takeIn(_ got: ProfileRecord, _ file: RecordFile, step: (String) throws -> Void = { _ in }) throws -> String {
+    func takeIn(_ got: ProfileRecord, _ file: RecordFile, lock: Bool = false, step: (String) throws -> Void = { _ in }) throws -> String {
         let p = got.profile
         let made = Profiles(root: profiles.root.appendingPathComponent(Profiles.incoming, isDirectory: true))
         made.delete(p.name)
         try made.create(p.name)
-        if p.locked {
+        if p.locked || lock {
             made.setFlag(p.name, ProxyStore.lock, true)
             guard made.flag(p.name, ProxyStore.lock) else { throw ProxyProblem("Could not save the proxy.") }
         }

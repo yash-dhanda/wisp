@@ -1098,7 +1098,6 @@ impl App {
         if got.lite {
             self.mark(&name, Self::LITE, true)?;
         }
-        self.sync_soon(); // one without its proxy never loads a page, which would have asked for it
         Ok(name)
     }
 
@@ -1137,7 +1136,6 @@ impl App {
             }
         };
         self.touch(name, "l");
-        self.sync_soon();
         let note = if kept == list.len() { format!("Added {} to {name}.", plural(kept, "cookie")) } else { format!("Added {kept} of {} to {name}. The browser refused the others.", plural(list.len(), "cookie")) };
         self.share_ui("cookiesdone", &[("done", js_string(&note))]);
         Ok(())

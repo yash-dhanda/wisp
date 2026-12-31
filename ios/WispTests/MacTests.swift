@@ -13,8 +13,8 @@ final class MacTests: XCTestCase {
         defer { p.end() }
 
         await p.logIn(user)
-        XCTAssertEqual(p.keeper.phase, .joining, "the Mac still has them")
-        try await until("the Mac to hand over", 60) { await p.keeper.sync(.look); return p.keeper.phase == .open }
+        await p.keeper.sync(.full)
+        XCTAssertEqual(p.keeper.phase, .open)
         XCTAssertEqual(p.names, ["far", "work"])
         XCTAssertEqual(p.keeper.unsynced, [])
         XCTAssertEqual(p.hub.profiles.bookmarks().map(\.title), ["A"])
@@ -40,6 +40,9 @@ final class MacTests: XCTestCase {
         try p.make("from-phone", url: base + "/in?phone")
         try await open("from-phone", "phone", p)
         p.hub.closeAll() // what goes back to the Mac is what sleeping profiles have
+        let backedUp = await p.keeper.sync(.full)
+        XCTAssertTrue(backedUp, p.keeper.problem ?? "")
+        _ = try await URLSession.shared.data(from: URL(string: base + "/phone-done")!) // the Mac waits for this to log in
 
         try await until("the Mac to take over", 90) { await p.keeper.sync(.look); return p.keeper.phase == .moved }
         XCTAssertEqual(p.names, [])

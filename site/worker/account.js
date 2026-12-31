@@ -11,8 +11,6 @@ const CHUNK = MB; // a SQLite row in a Durable Object holds at most 2 MB
 const MAGIC = "WSA1";
 const USER = /^[a-z0-9][a-z0-9._-]{2,31}$/;
 const RECORD = /^[0-9a-f]{32}$/;
-const SEEN_MS = 45_000; // a device heard from this recently is probably still running
-const WAIT_MS = 40_000;
 const TRIES = 10;
 const LOCK_MS = 15 * 60_000;
 const OLD_SESSIONS = 10; // so many replaced and shut out devices still learn that they were
@@ -45,11 +43,11 @@ export class Account extends DurableObject {
     if (this.account()) return no("That username is taken.", 409, { code: "taken" });
     this.ctx.storage.transactionSync(() => {
       this.sql.exec("CREATE TABLE IF NOT EXISTS account (auth TEXT, recovery TEXT, wrapped TEXT, wrapped_recovery TEXT, fails INTEGER, locked INTEGER)");
-      this.sql.exec("CREATE TABLE IF NOT EXISTS session (id TEXT PRIMARY KEY, state TEXT, device TEXT, at INTEGER, seen INTEGER)");
+      this.sql.exec("CREATE TABLE IF NOT EXISTS session (id TEXT PRIMARY KEY, state TEXT, device TEXT, at INTEGER)");
       this.sql.exec("CREATE TABLE IF NOT EXISTS record (id TEXT PRIMARY KEY, version INTEGER, size INTEGER, at INTEGER, gone INTEGER)");
       this.sql.exec("CREATE TABLE IF NOT EXISTS part (id TEXT, n INTEGER, bytes BLOB, PRIMARY KEY (id, n))");
       this.sql.exec("INSERT INTO account VALUES (?, ?, ?, ?, 0, 0)", a, r, wrapped, wrapped_recovery);
-      this.sql.exec("INSERT INTO session VALUES (?, 'active', ?, ?, ?)", session, device, Date.now(), Date.now());
+      this.sql.exec("INSERT INTO session VALUES (?, 'active', ?, ?)", session, device, Date.now());
     });
     return ok({ session: token }, 201);
   }
@@ -76,7 +74,8 @@ export class Account extends DurableObject {
   }
 
   async login({ auth, device }) {
-    return (await this.refuse("auth", auth, "password")) ?? this.enter(device);
+    const next = await newSession(); // first: nothing may come between checking the password and letting in
+    return (await this.refuse("auth", auth, "password")) ?? this.enter(next, device);
   }
 
   async openRecovery({ recovery_auth }) {
@@ -84,12 +83,12 @@ export class Account extends DurableObject {
   }
 
   async recover({ recovery_auth, auth, wrapped, device }) {
-    const a = await hash(auth);
+    const [a, next] = [await hash(auth), await newSession()];
     const refused = await this.refuse("recovery", recovery_auth, "recovery code");
     if (refused) return refused;
     this.sql.exec("UPDATE account SET auth = ?, wrapped = ?, fails = 0, locked = 0", a, wrapped);
     this.shutOut();
-    return this.enter(device);
+    return this.enter(next, device);
   }
 
   /**
@@ -97,62 +96,37 @@ export class Account extends DurableObject {
    * honest device among them must learn that it was replaced, not only that it has to log in again.
    */
   shutOut(but = "") {
-    this.sql.exec("UPDATE session SET at = ? WHERE state IN ('active', 'waiting') AND id != ?", Date.now(), but);
+    this.sql.exec("UPDATE session SET at = ? WHERE state = 'active' AND id != ?", Date.now(), but);
     this.sql.exec("UPDATE session SET state = 'shut' WHERE id != ?", but);
   }
 
-  /** A new session: active at once, or waiting while the device that is active now is still there to send its changes. */
-  async enter(device) {
-    const token = newToken();
-    const id = await hash(token);
+  /**
+   * A new session, the one device from now on. The one before is not asked for anything: it backs up when its user
+   * says or leaves wisp, and finds out here when it next looks.
+   */
+  enter({ token, id }, device) {
     const now = Date.now();
-    this.settle();
-    const active = this.active();
-    const wait = active && active.seen > now - SEEN_MS;
     this.ctx.storage.transactionSync(() => {
-      this.sql.exec("UPDATE session SET state = 'replaced', at = ? WHERE state = 'waiting'", now); // only the newest one waits
-      if (!wait) this.sql.exec("UPDATE session SET state = 'replaced', at = ? WHERE state = 'active'", now);
-      this.sql.exec("INSERT INTO session VALUES (?, ?, ?, ?, ?)", id, wait ? "waiting" : "active", device, now, now);
+      this.sql.exec("UPDATE session SET state = 'replaced', at = ? WHERE state = 'active'", now);
+      this.sql.exec("INSERT INTO session VALUES (?, 'active', ?, ?)", id, device, now);
       this.sql.exec("DELETE FROM session WHERE state IN ('replaced', 'shut') AND id NOT IN (SELECT id FROM session WHERE state IN ('replaced', 'shut') ORDER BY at DESC LIMIT ?)", OLD_SESSIONS);
     });
     return ok({ session: token, wrapped: this.account().wrapped, ...this.describe(id) });
   }
 
-  active() { return this.sql.exec("SELECT * FROM session WHERE state = 'active'").toArray()[0]; }
-  waiting() { return this.sql.exec("SELECT * FROM session WHERE state = 'waiting'").toArray()[0]; }
-
-  promote(id) {
-    const now = Date.now();
-    this.ctx.storage.transactionSync(() => {
-      this.sql.exec("UPDATE session SET state = 'replaced', at = ? WHERE state = 'active'", now);
-      this.sql.exec("UPDATE session SET state = 'active', at = ? WHERE id = ?", now, id);
-    });
-  }
-
-  /** The waiting device's time is up. */
-  settle() {
-    const w = this.waiting();
-    if (w && (w.at + WAIT_MS <= Date.now() || !this.active())) this.promote(w.id);
-  }
-
   /** What `GET /state` says about a session. One that is shut out hears "replaced", which every wisp knows. */
   describe(id) {
-    const me = this.sql.exec("SELECT * FROM session WHERE id = ?", id).toArray()[0];
-    const next = this.waiting();
-    const state = me.state === "active" && next ? "handover" : me.state === "shut" ? "replaced" : me.state;
-    const other = state === "waiting" || state === "replaced" ? this.active() : state === "handover" ? next : null;
-    return { state, other: other ? { device: other.device, at: other.at } : null };
+    if (this.sql.exec("SELECT state FROM session WHERE id = ?", id).one().state === "active") return { state: "active", other: null };
+    const other = this.sql.exec("SELECT device, at FROM session WHERE state = 'active'").toArray()[0];
+    return { state: "replaced", other: other ?? null };
   }
 
-  /** The session of a token, now seen, or null. */
+  /** The session of a token, or null. Nothing is written: a look costs no row. */
   async session(token) {
     const id = await hash(token);
     if (!this.account()) return null;
-    this.settle();
     const me = this.sql.exec("SELECT state FROM session WHERE id = ?", id).toArray()[0];
-    if (!me) return null;
-    this.sql.exec("UPDATE session SET seen = ? WHERE id = ?", Date.now(), id);
-    return { id, shut: me.state === "shut", ...this.describe(id) };
+    return me ? { id, shut: me.state === "shut", ...this.describe(id) } : null;
   }
 
   /** Whether a token is of any use, asked before a big body is read. */
@@ -171,25 +145,20 @@ export class Account extends DurableObject {
     if (this.busy()) return no("Too many requests. Wait a minute.", 429);
     const { id, state, other, shut } = s;
     if (method === "GET" && path === "/state") return ok({ state, other });
+    // Logging out. One that was taken over meanwhile is not forgotten: it has to be able to learn that,
+    // or it keeps its profiles.
     if (method === "POST" && path === "/release") {
-      // Not one that was taken over meanwhile: it has to be able to learn that, or it keeps its profiles.
-      this.sql.exec("DELETE FROM session WHERE id = ? AND state = 'waiting'", id);
-      if (state === "handover") this.promote(this.waiting().id); // this one is "replaced" now, and can still ask why
-      else if (state === "active") this.sql.exec("DELETE FROM session WHERE id = ?", id);
+      if (state === "active") this.sql.exec("DELETE FROM session WHERE id = ?", id);
       return ok();
     }
-    if (method === "POST" && path === "/now" && state !== "replaced") {
-      if (state === "waiting") this.promote(id);
-      return ok(this.describe(id));
-    }
-    const works = state === "active" || state === "handover";
+    const works = state === "active";
     const record = path.startsWith("/records/") ? path.slice(9) : null;
     if (record !== null && !RECORD.test(record)) return no("Not found", 404);
     // Not a 403: a wisp whose earlier answer got lost takes that for "the server has it already", and would remove the profile.
     // This says "not saved", whatever is here, so the profile stays on the device.
     if (method === "PUT" && record && shut) return no("The password was changed. Log in again to save this.", 409, { version: 0 });
     if (method === "PUT" && record && (works || state === "replaced")) return this.put(record, version, bytes, works);
-    if (!works) return no(state === "waiting" ? "The other device is still sending its changes." : "You logged in on another device.", 403, { state, other });
+    if (!works) return no("You logged in on another device.", 403, { state, other });
     if (method === "POST" && path === "/password") {
       const a = await hash(body.auth);
       const refused = await this.refuse("auth", body.old_auth, "password");
@@ -250,7 +219,7 @@ export class Account extends DurableObject {
   async erase(token, { auth }) {
     const s = await this.session(token);
     if (!s) return unknown();
-    if (s.state !== "active" && s.state !== "handover") return no("You logged in on another device.", 403, { state: s.state });
+    if (s.state !== "active") return no("You logged in on another device.", 403, { state: s.state });
     const refused = await this.refuse("auth", auth, "password");
     if (refused) return refused;
     await this.ctx.storage.deleteAll();
@@ -259,6 +228,7 @@ export class Account extends DurableObject {
 }
 
 const newToken = () => b64(crypto.getRandomValues(new Uint8Array(32)));
+const newSession = async () => { const token = newToken(); return { token, id: await hash(token) }; };
 
 // What a request may say: exact lengths, for these are all made by wisp. 32 bytes, and 32 sealed ones (4 + 12 + 32 + 16).
 const KEY = /^[A-Za-z0-9_-]{43}$/;

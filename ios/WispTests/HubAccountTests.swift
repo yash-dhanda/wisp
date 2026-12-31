@@ -109,12 +109,12 @@ final class HubAccountTests: XCTestCase {
         p.keeper.codeSaved()
         XCTAssertEqual(p.keeper.phase, .open)
         XCTAssertNil(try p.vault.load()?.recovery)
-        let all = await p.keeper.sync(.quiet)
+        let all = await p.keeper.sync(.full)
         check(all)
         XCTAssertEqual(live, 2)
         XCTAssertEqual(p.names, ["home", "work"])
         server.forget()
-        await p.keeper.sync(.quiet)
+        await p.keeper.sync(.full)
         XCTAssertEqual(server.asked, ["GET /state", "GET /records"], "nothing changed, nothing is sent")
         for h in server.headers { XCTAssertFalse(h.lowercased().contains("cookie:")); XCTAssertFalse(h.components(separatedBy: "\r\n")[0].contains("yash")) }
     }
@@ -165,7 +165,7 @@ final class HubAccountTests: XCTestCase {
         _ = await p.keeper.makeAccount("yash-1", "correct horse")
         guard case .code(let code) = p.keeper.phase else { return XCTFail() }
         p.keeper.codeSaved()
-        await p.keeper.sync(.quiet)
+        await p.keeper.sync(.full)
         let bad = await p.keeper.changePassword("not it at all", "new password 1")
         XCTAssertEqual(bad, "The username or password is not right.")
         let good = await p.keeper.changePassword("correct horse", "new password 1")
@@ -178,69 +178,124 @@ final class HubAccountTests: XCTestCase {
         XCTAssertEqual(wrong, "The username or recovery code is not right.")
         let back = await q.keeper.recover("yash-1", code: code.lowercased(), "new password 2")
         XCTAssertNil(back)
-        await q.keeper.sync(.quiet)
+        await q.keeper.sync(.full)
         XCTAssertEqual(q.names, ["work"])
     }
 
     // MARK: two devices
 
-    func testLoggingInElsewhereMovesTheProfiles() async throws {
+    func testLoggingInElsewhereTakesOverAtOnceWithTheLastBackup() async throws {
         let p = phone(), q = phone("Two")
-        try p.make("work"); try p.make("home", url: "https://home.example/in")
-        p.hub.setPinned("home", true); p.hub.setLite("work", true)
-        try p.hub.profiles.setAdsOn("work", ["a.example"])
-        p.hub.setBookmarks([Page(url: "https://b.example/", title: "B")]); p.keeper.touchBookmarks()
+        try p.make("changed", url: "https://old.example/"); try p.make("same")
         await p.signUp("yash-1")
         await p.keeper.sync(.full)
-        try p.make("late") // not sent yet
-
+        p.hub.profiles.setLastUrl("changed", "https://new.example/"); p.keeper.touch("changed")
+        try p.make("made-since")
         await q.logIn("yash-1")
-        XCTAssertEqual(q.keeper.phase, .joining)
-        XCTAssertEqual(q.keeper.other?.device, "One")
-        await q.keeper.sync(.look)
-        XCTAssertEqual(q.keeper.phase, .joining, "the first one is still sending")
-        XCTAssertEqual(q.names, [])
-
-        await p.keeper.sync(.look)
-        XCTAssertEqual(p.keeper.phase, .moved)
-        XCTAssertEqual(p.keeper.note.moved?.device, "Two")
-        XCTAssertEqual(p.names, [])
-        XCTAssertEqual(p.keeper.note.kept, [])
-        XCTAssertEqual(p.hub.profiles.bookmarks(), [])
-        XCTAssertNil(try p.vault.load())
-        p.restart()
-        XCTAssertEqual(p.keeper.phase, .moved)
-
-        await q.keeper.sync(.look)
-        XCTAssertEqual(q.keeper.phase, .open)
-        XCTAssertEqual(q.names, ["home", "late", "work"])
-        XCTAssertTrue(q.hub.profiles.flag("home", Profiles.pinned))
-        XCTAssertTrue(q.hub.profiles.flag("work", Profiles.lite))
-        XCTAssertEqual(q.hub.profiles.adsOn("work"), ["a.example"])
-        XCTAssertEqual(q.hub.profiles.lastUrl("home"), "https://home.example/in")
-        XCTAssertEqual(q.hub.profiles.bookmarks().map(\.title), ["B"])
-        server.forget()
         await q.keeper.sync(.full)
-        XCTAssertFalse(server.asked.contains { $0.hasPrefix("PUT") }, "what came is not sent back")
-    }
-
-    func testNotWaiting() async throws {
-        let p = phone(), q = phone("Two")
-        await p.signUp("yash-1")
-        await q.logIn("yash-1")
-        await q.keeper.dontWait()
-        XCTAssertEqual(q.keeper.phase, .open)
-        try p.make("only-here")
+        XCTAssertEqual(q.keeper.phase, .open, "nothing is waited for")
+        XCTAssertEqual(q.names, ["changed", "same"])
+        XCTAssertEqual(q.hub.profiles.lastUrl("changed"), "https://old.example/")
         await p.keeper.sync(.look)
         XCTAssertEqual(p.keeper.phase, .moved)
-        XCTAssertEqual(live, 1, "a profile the server never had was sent first")
-        XCTAssertEqual(p.names, [])
-        await q.keeper.sync(.quiet)
-        XCTAssertEqual(q.names, ["only-here"])
+        XCTAssertEqual(p.names, ["changed"], "what was never backed up stays")
+        XCTAssertEqual(p.keeper.note.kept.map(\.name), ["changed"])
+        await q.keeper.sync(.full)
+        XCTAssertEqual(q.names, ["changed", "made-since", "same"], "one the account never had is added to it")
     }
 
-    /// The recovery code is for when the other device cannot be trusted or reached: it never waits for it.
-    func testTheRecoveryCodeDoesNotWaitForTheOtherDevice() async throws {
+    func testNothingIsSentUntilABackup() async throws {
+        let p = phone()
+        try p.make("work")
+        p.keeper.start()
+        await p.signUp("yash-1")
+        try await Task.sleep(for: .seconds(1))
+        server.forget()
+        p.hub.profiles.setLastUrl("work", "https://new.example/"); p.keeper.touch("work")
+        p.keeper.slept("work")
+        try await Task.sleep(for: .seconds(4))
+        XCTAssertEqual(server.asked, [])
+        XCTAssertEqual(p.keeper.unbacked, ["work"])
+        await p.keeper.sync(.full)
+        XCTAssertEqual(p.keeper.unbacked, [])
+    }
+
+    /// Logged in again with changes that were never backed up, and the account has moved on meanwhile: both stay.
+    private func apart(_ there: (Phone) async throws -> Void) async throws -> Phone {
+        let p = phone(), q = phone("Two")
+        try p.make("work", url: "https://one.example/")
+        await p.signUp("yash-1")
+        await p.keeper.sync(.full)
+        server.change("yash-1") { $0!.sessions = [:] } // the session is gone, and this phone does not hear of the other
+        await p.keeper.sync(.look)
+        XCTAssertTrue(p.keeper.needsLogin)
+        let store = try await p.hub.cookieStore(for: "work")
+        await store.httpCookieStore.setCookie(HTTPCookie(properties: [.name: "sid", .value: "mine", .domain: "one.example", .path: "/", .expires: Date() + 3600])!)
+        p.keeper.touch("work")
+        p.hub.setBookmarks([Page(url: "https://kept.example/", title: "Kept")]); p.keeper.touchBookmarks()
+        await q.logIn("yash-1")
+        await q.keeper.sync(.full)
+        q.hub.setBookmarks([Page(url: "https://theirs.example/", title: "Theirs")]); q.keeper.touchBookmarks()
+        try await there(q)
+        let all = await q.keeper.sync(.full)
+        XCTAssertTrue(all)
+        p.keeper.askAgain()
+        await p.logIn("yash-1")
+        await p.keeper.sync(.full)
+        return p
+    }
+
+    private func cookies(_ p: Phone, _ name: String) async throws -> [String] {
+        if p.hub.profiles.flag(name, Profiles.waiting) {
+            let file = try XCTUnwrap(p.hub.profiles.record(name))
+            let record = await p.keeper.open(file)
+            return try XCTUnwrap(record).profile.cookies.map(\.value)
+        }
+        return await (try p.hub.cookieStore(for: name)).httpCookieStore.allCookies().map(\.value)
+    }
+
+    func testWhatWasNeverBackedUpStaysBesideTheNewerCopy() async throws {
+        let p = try await apart { q in q.hub.profiles.setLastUrl("work", "https://two.example/"); q.keeper.touch("work") }
+        XCTAssertEqual(p.names, ["work", "work-2"])
+        XCTAssertEqual(p.hub.profiles.lastUrl("work"), "https://two.example/")
+        let kept = try await cookies(p, "work-2")
+        XCTAssertEqual(kept, ["mine"])
+        XCTAssertEqual(p.hub.state.bookmarks.map(\.url).sorted(), ["https://kept.example/", "https://theirs.example/"])
+        XCTAssertEqual(live, 2)
+    }
+
+    func testWhatWasNeverBackedUpOutlivesADeletionElsewhere() async throws {
+        let p = try await apart { q in q.hub.delete("work") }
+        XCTAssertEqual(p.names, ["work"])
+        let kept = try await cookies(p, "work")
+        XCTAssertEqual(kept, ["mine"])
+        XCTAssertEqual(live, 1)
+    }
+
+    func testAProxyGivenHereLocksTheAccountsCopyTooWhenBothStay() async throws {
+        let p = phone(), q = phone("Two")
+        try p.make("work")
+        await p.signUp("yash-1")
+        await p.keeper.sync(.full)
+        server.change("yash-1") { $0!.sessions = [:] }
+        await p.keeper.sync(.look)
+        XCTAssertNil(p.hub.setProxy("work", ProxySpec(kind: .socks5, host: "proxy.example", port: 1080)))
+        let store = try await p.hub.cookieStore(for: "work")
+        await store.httpCookieStore.setCookie(HTTPCookie(properties: [.name: "sid", .value: "mine", .domain: "one.example", .path: "/", .expires: Date() + 3600])!)
+        p.keeper.touch("work")
+        await q.logIn("yash-1")
+        await q.keeper.sync(.full)
+        q.hub.profiles.setLastUrl("work", "https://two.example/"); q.keeper.touch("work")
+        await q.keeper.sync(.full)
+        p.keeper.askAgain()
+        await p.logIn("yash-1")
+        await p.keeper.sync(.full)
+        XCTAssertEqual(p.names, ["work", "work-2"])
+        XCTAssertTrue(p.hub.proxies.isProxied("work"), "it must not go out without the proxy")
+        XCTAssertTrue(p.hub.proxies.isProxied("work-2"))
+    }
+
+    func testTheRecoveryCodeShutsTheOtherDeviceOut() async throws {
         let p = phone(), q = phone("Two")
         try p.make("work")
         _ = await p.keeper.makeAccount("yash-1", "correct horse")
@@ -252,7 +307,7 @@ final class HubAccountTests: XCTestCase {
         let back = await q.keeper.recover("yash-1", code: code, "a brand new password")
         XCTAssertNil(back)
         XCTAssertNil(q.keeper.other)
-        await q.keeper.sync(.quiet)
+        await q.keeper.sync(.full)
         XCTAssertEqual(q.keeper.phase, .open)
         XCTAssertEqual(q.names, ["work"])
 
@@ -287,8 +342,11 @@ final class HubAccountTests: XCTestCase {
         await q.keeper.cancelJoining()
         XCTAssertEqual(q.keeper.phase, .start)
         XCTAssertEqual(q.names, ["mine"])
+        // The login had taken over by then: the first one hears it, and what it backed up is in the account.
         await p.keeper.sync(.look)
-        XCTAssertEqual(p.keeper.phase, .open, "the first one stays")
+        XCTAssertEqual(p.keeper.phase, .moved)
+        XCTAssertEqual(p.names, [])
+        XCTAssertEqual(live, 1)
     }
 
     // MARK: what syncs
@@ -304,7 +362,7 @@ final class HubAccountTests: XCTestCase {
         XCTAssertNil(p.hub.setProxy("c", dead))
         p.hub.setBookmarks([Page(url: "https://b.example/", title: "B")]); p.keeper.touchBookmarks()
         _ = try await p.hub.adopt(SharedProfile(name: "shared", locked: true))
-        let all = await p.keeper.sync(.quiet)
+        let all = await p.keeper.sync(.full)
         check(all)
         XCTAssertTrue(p.keeper.note.deleted.isEmpty)
         server.pass(60)
@@ -335,7 +393,7 @@ final class HubAccountTests: XCTestCase {
         q.hub.open("work")
         XCTAssertTrue(q.hub.live.isEmpty)
         q.hub.rename("work", "job")
-        await q.keeper.sync(.quiet)
+        await q.keeper.sync(.full)
         let r = try XCTUnwrap(server.account("yash-1")?.records[id])
         XCTAssertEqual(r.version, 3)
         let back = try XCTUnwrap(JSONSerialization.jsonObject(with: RecordFile(id: id, version: 3, sealed: r.bytes).open(data)) as? [String: Any])
@@ -353,7 +411,7 @@ final class HubAccountTests: XCTestCase {
         let gone = p.hub.profiles.accountID("gone")!, older = p.hub.profiles.accountID("older")!
         try p.hub.profiles.saveRecord("older", RecordFile(id: older, version: 5, sealed: p.hub.profiles.record("older")!.sealed))
         server.change("yash-1") { $0!.records[gone] = .init(version: 2, bytes: Data(), gone: true) }
-        await p.keeper.sync(.quiet)
+        await p.keeper.sync(.full)
         XCTAssertEqual(p.names, ["older"])
         XCTAssertEqual(p.keeper.unsynced.map(\.name), ["older"])
         XCTAssertEqual(p.hub.profiles.version("older"), 5)
@@ -459,7 +517,7 @@ final class HubAccountTests: XCTestCase {
         await p.keeper.sync(.look)
         XCTAssertEqual(p.keeper.phase, .moved)
         XCTAssertEqual(p.names, [])
-        await q.keeper.sync(.quiet)
+        await q.keeper.sync(.full)
         XCTAssertEqual(q.names, ["new-1", "new-2", "sent"])
     }
 
@@ -520,7 +578,7 @@ final class HubAccountTests: XCTestCase {
             XCTAssertEqual(p.names, ["work"], body)
             XCTAssertEqual(p.keeper.note.kept.map(\.name), ["work"], body)
             XCTAssertEqual(p.hub.profiles.lastUrl("work"), "https://new.example/", body)
-            await q.keeper.sync(.quiet)
+            await q.keeper.sync(.full)
             XCTAssertEqual(q.names, n != 7 ? ["new", "work"] : ["work"], body)
         }
     }
@@ -543,19 +601,13 @@ final class HubAccountTests: XCTestCase {
         for body in [html, "{}", #"{"version":true}"#, #"{"version":7}"#] { // DELETE: it is sent again until the server says so
             server.play { $0.hasPrefix("DELETE /records") ? .answer(200, body) : nil }
             if p.hub.profiles.exists("gone") { p.hub.delete("gone") }
-            await p.keeper.sync(.quiet)
+            await p.keeper.sync(.full)
             XCTAssertEqual(p.keeper.note.deleted.count, 1, body)
         }
         server.play(nil)
-        await p.keeper.sync(.quiet)
+        await p.keeper.sync(.full)
         XCTAssertEqual(live, 1)
         XCTAssertTrue(p.keeper.note.deleted.isEmpty)
-        // /release: it is not done, and nothing goes, until /state says replaced.
-        await q.logIn("yash-1")
-        server.play { $0 == "POST /release" ? .answer(200, html) : nil }
-        await p.keeper.sync(.look)
-        XCTAssertEqual(p.names, ["work"])
-        XCTAssertNotEqual(p.keeper.phase, .moved)
         // Erasing the account and a new password: not done.
         server.play { $0 == "DELETE " || $0 == "POST /password" ? .answer(200, html) : nil }
         let erased = await p.keeper.deleteAccount("correct horse"), changed = await p.keeper.changePassword("correct horse", "another password")
@@ -563,6 +615,7 @@ final class HubAccountTests: XCTestCase {
         XCTAssertEqual(p.keeper.phase, .open)
         XCTAssertNotNil(try p.vault.load()?.session)
         server.play(nil)
+        await q.logIn("yash-1")
         await p.keeper.sync(.look)
         XCTAssertEqual(p.keeper.phase, .moved)
         XCTAssertEqual(p.names, [])
@@ -591,7 +644,7 @@ final class HubAccountTests: XCTestCase {
         await p.signUp("yash-1")
         try p.make("work", url: "https://one.example/")
         server.play { $0.hasPrefix("PUT") ? .breakAfter : nil }
-        await p.keeper.sync(.quiet)
+        await p.keeper.sync(.full)
         p.hub.profiles.setLastUrl("work", "https://two.example/"); p.keeper.touch("work")
         server.play(nil)
         server.pass(60)
@@ -629,10 +682,10 @@ final class HubAccountTests: XCTestCase {
         await p.keeper.sync(.full)
         p.hub.profiles.setLastUrl("work", "https://two.example/"); p.keeper.touch("work")
         server.play { $0.hasPrefix("PUT") ? .breakAfter : nil }
-        await p.keeper.sync(.quiet)
+        await p.keeper.sync(.full)
         p.hub.profiles.setLastUrl("work", "https://three.example/"); p.keeper.touch("work") // and on it goes
         server.play(nil)
-        let all = await p.keeper.sync(.quiet)
+        let all = await p.keeper.sync(.full)
         check(all)
         XCTAssertEqual(p.hub.profiles.lastUrl("work"), "https://three.example/", "its own older version does not replace it")
         XCTAssertEqual(p.hub.profiles.version("work"), 3)
@@ -649,7 +702,7 @@ final class HubAccountTests: XCTestCase {
         check(!all)
         XCTAssertEqual(p.keeper.unsynced.map(\.name), ["big"])
         server.forget()
-        await p.keeper.sync(.quiet)
+        await p.keeper.sync(.full)
         XCTAssertFalse(server.asked.contains { $0.hasPrefix("PUT") }, "not tried again before it changes")
         let end = await p.keeper.logOut()
         guard case .unsaved(let names, _) = end else { return XCTFail() }
@@ -688,7 +741,7 @@ final class HubAccountTests: XCTestCase {
             server.pass(60)
             await p.logIn("yash-1")
             await p.keeper.sync(.look)
-            await p.keeper.sync(.quiet)
+            await p.keeper.sync(.full)
             XCTAssertEqual(Set(p.hub.profiles.bookmarks().map(\.url)), [a.url, b.url], what)
         }
     }
@@ -739,7 +792,7 @@ final class HubAccountTests: XCTestCase {
         XCTAssertEqual(q.names, ["b"])
         XCTAssertEqual(q.keeper.unsynced.count, 1)
         server.play(nil)
-        let later = await q.keeper.sync(.quiet)
+        let later = await q.keeper.sync(.full)
         check(later)
         XCTAssertEqual(q.names, ["a", "b"])
     }
@@ -803,7 +856,7 @@ final class HubAccountTests: XCTestCase {
         server.pass(60)
         await p.logIn("yash-1")
         await p.keeper.sync(.look)
-        await p.keeper.sync(.quiet)
+        await p.keeper.sync(.full)
         XCTAssertEqual(p.names, ["a", "a-2"])
         XCTAssertEqual(p.hub.profiles.lastUrl("a"), "https://theirs.example/")
         XCTAssertEqual(p.hub.profiles.lastUrl("a-2"), "https://mine.example/", "not taken for the same one, and not lost")
@@ -818,7 +871,7 @@ final class HubAccountTests: XCTestCase {
         await p.keeper.sync(.full)
         let id = p.hub.profiles.accountID("a")!
         server.change("yash-1") { $0!.records[id] = nil }
-        await p.keeper.sync(.quiet)
+        await p.keeper.sync(.full)
         XCTAssertEqual(p.names, ["a"])
         XCTAssertNotEqual(p.hub.profiles.accountID("a"), id)
         XCTAssertEqual(p.hub.profiles.version("a"), 1)
@@ -1097,7 +1150,7 @@ final class HubAccountTests: XCTestCase {
         XCTAssertEqual(q.keeper.phase, .open)
         XCTAssertLessThan(took, 60)
         server.forget()
-        await q.keeper.sync(.quiet)
+        await q.keeper.sync(.full)
         XCTAssertEqual(server.asked.count, 2)
         let out = await q.keeper.logOut()
         XCTAssertEqual(out, .done)

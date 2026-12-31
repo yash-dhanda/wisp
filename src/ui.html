@@ -500,7 +500,7 @@
       <p class="note" id="o-dns-note" role="status" hidden></p>
     </div>
     <div id="o-acct-box" hidden>
-      <button class="btn" id="o-acct" title="Your account, syncing and logging out">Account…</button>
+      <button class="btn" id="o-acct" title="Your account, backing up and logging out">Account…</button>
       <p class="note" id="o-acct-note" role="status"></p>
     </div>
     <button class="btn" id="o-scripts" title="Userscripts: add, switch on and off, update">Scripts…</button>
@@ -662,7 +662,7 @@
         <input class="tx" id="a-pass" type="password" autocomplete="off" spellcheck="false">
         <button type="button" class="link" id="a-to-forgot">Forgot your password?</button>
       </div>
-      <p class="note" id="a-stay">Your other device is logged out when you log in here. Downloads do not come along, and sites that keep their login in IndexedDB (WhatsApp Web, for one) ask you to sign in again.</p>
+      <p class="note" id="a-stay"><b>Press Back up on your other device first:</b> this one gets what was last backed up, and the other is logged out. Downloads do not come along, and sites that keep their login in IndexedDB (WhatsApp Web, for one) ask you to sign in again.</p>
       <div class="btns">
         <button type="button" class="btn" data-a="close">Cancel</button>
         <button type="submit" class="btn primary" id="a-login-go">Log in</button>
@@ -708,7 +708,6 @@
       <div class="btns">
         <button type="button" class="btn" id="a-skip" hidden>Use wisp now</button>
         <button type="button" class="btn" id="a-again" hidden>Try again</button>
-        <button type="button" class="btn" id="a-now" hidden>Don't wait</button>
       </div>
     </div>
 
@@ -716,10 +715,11 @@
       <dl class="kv" id="a-facts"></dl>
       <p class="ferr" id="a-problem" hidden></p>
       <ul class="names" id="a-troubles" hidden></ul>
+      <p class="note" id="a-unbacked" hidden></p>
       <p class="note" id="a-done" role="status" hidden></p>
       <div class="grid">
         <button type="button" class="btn primary" id="a-relog" hidden>Log in again</button>
-        <button type="button" class="btn primary" id="a-sync">Sync now</button>
+        <button type="button" class="btn primary" id="a-sync">Back up</button>
         <button type="button" class="btn" id="a-to-password">Change password</button>
         <button type="button" class="btn" id="a-to-logout">Log out</button>
       </div>
@@ -1935,7 +1935,7 @@
   const A_VIEWS = ['make', 'login', 'forgot', 'code', 'wait', 'account', 'password', 'logout', 'leave', 'erase'];
   const A_TITLES = { make: 'Make an account', login: 'Log in', forgot: 'Forgotten password', code: 'Your recovery code', wait: 'Logging in', account: 'Account', password: 'Change password', logout: 'Log out of wisp?', leave: 'Logging out', erase: 'Delete the account?' };
   const A_PASS = ['a-new-pass', 'a-new-pass2', 'a-pass', 'a-f-code', 'a-f-pass', 'a-f-pass2', 'a-p-old', 'a-p-new', 'a-p-new2', 'a-e-pass'];
-  const A_GO = ['a-make-go', 'a-login-go', 'a-forgot-go', 'a-password-go', 'a-erase-go', 'a-now', 'a-skip', 'a-again'];
+  const A_GO = ['a-make-go', 'a-login-go', 'a-forgot-go', 'a-password-go', 'a-erase-go', 'a-skip', 'a-again'];
   const acctErr = m => { $('a-err').hidden = !m; $('a-err').textContent = m || ''; };
   const profiles = n => n === 1 ? '1 profile' : n + ' profiles';
   const when = ms => new Date(ms).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
@@ -1977,22 +1977,24 @@
     $('a-intro').hidden = !intro; $('a-intro').textContent = intro;
     if (v === 'code') $('a-code').replaceChildren(...(s.code.match(/.{1,20}(?:-|$)/g) || [s.code]).flatMap((t, i) => i ? [el('br'), t] : [t]));
     if (v === 'wait') {
-      const other = s.other || 'your other device', [what, done, all] = s.step;
+      const [what, done, all] = s.step;
       const failed = s.problem && !s.syncing;
       $('a-wait-line').hidden = !!failed;
-      $('a-wait-text').textContent = s.gate === 'wait' ? 'Getting the latest from ' + other + '…' : what === 'Getting' ? 'Getting your profiles: ' + done + ' of ' + all : 'Getting your profiles…';
-      $('a-wait-note').textContent = failed ? 'That did not work yet: ' + s.problem + ' wisp tries again by itself.' : s.gate === 'wait' ? other + ' is still sending what changed there. This takes 40 seconds at most.' : 'Each is ready to open once it is here. Its logins are put in place when you first open it.';
-      $('a-now').hidden = s.gate !== 'wait';
+      $('a-wait-text').textContent = what === 'Getting' ? 'Getting your profiles: ' + done + ' of ' + all : 'Getting your profiles…';
+      $('a-wait-note').textContent = failed ? 'That did not work yet: ' + s.problem + ' wisp tries again by itself.' : 'Each is ready to open once it is here. Its logins are put in place when you first open it.';
       $('a-skip').hidden = $('a-again').hidden = !failed;
     }
     if (v === 'account') {
       const one = (t, d) => [el('dt', { textContent: t }), el('dd', { textContent: d })];
       const [what, done, all] = s.step;
-      $('a-facts').replaceChildren(...one('Username', s.user), ...one('This device', s.device), ...one('Last sync', s.syncing ? (what ? what + ' ' + done + ' of ' + all + '…' : 'Syncing…') : s.synced ? when(s.synced) : 'Not yet'));
-      const bad = s.out ? 'The server does not know this device any more. Your profiles are still here, and are not synced until you log in again, or make a new account if this one was deleted.' : s.problem ? 'The last sync did not work: ' + s.problem + ' wisp tries again by itself.' : s.troubles.length ? 'Not everything is synced:' : '';
+      $('a-facts').replaceChildren(...one('Username', s.user), ...one('This device', s.device), ...one('Last backup', s.syncing ? (what ? what + ' ' + done + ' of ' + all + '…' : 'Backing up…') : s.synced ? when(s.synced) : 'Not yet'));
+      const bad = s.out ? 'The server does not know this device any more. Your profiles are still here, and are not backed up until you log in again, or make a new account if this one was deleted.' : s.problem ? 'The last backup did not work: ' + s.problem : s.troubles.length ? 'Not everything is backed up:' : '';
       $('a-problem').hidden = !bad; $('a-problem').textContent = bad;
       $('a-troubles').hidden = !s.troubles.length;
       $('a-troubles').replaceChildren(...s.troubles.map(([n, why]) => el('li', { textContent: (n ? n + ': ' : '') + why })));
+      const only = s.unbacked;
+      $('a-unbacked').hidden = s.out;
+      $('a-unbacked').textContent = only.length ? 'Not backed up yet, so only on this device: ' + (only.length > 6 ? only.slice(0, 6).join(', ') + ' and ' + (only.length - 6) + ' more' : only.join(', ')) + '. wisp backs up when you press Back up, and when you quit it.' : (s.open ? 'Backed up. What you do in open profiles from now on is only on this device until the next backup.' : 'Everything is backed up.') + ' wisp backs up when you press Back up, and when you quit it.';
       $('a-relog').hidden = !s.out; $('a-sync').hidden = s.out; $('a-sync').disabled = s.syncing;
       $('a-to-password').disabled = $('a-to-erase').disabled = s.out;
     }
@@ -2067,8 +2069,8 @@
   }
   function acctNote() {
     const s = A.s, n = s.troubles.length;
-    const bad = s.out ? 'Not syncing: log in again.' : s.problem ? 'Not synced: ' + s.problem : n ? (n === 1 ? '1 profile is' : n + ' profiles are') + ' not synced.' : '';
-    const text = bad || (s.syncing ? 'Syncing…' : s.synced ? 'Synced ' + when(s.synced) : '');
+    const bad = s.out ? 'Not backing up: log in again.' : s.problem ? 'Not backed up: ' + s.problem : n ? (n === 1 ? '1 profile is' : n + ' profiles are') + ' not backed up.' : '';
+    const text = bad || (s.syncing ? 'Backing up…' : s.unbacked.length ? 'Not everything is backed up: ' + (s.synced ? 'last backup ' + when(s.synced) : 'no backup yet') : s.synced ? 'Backed up ' + when(s.synced) : '');
     if ($('o-acct-note').textContent !== text) $('o-acct-note').textContent = text;
     $('o-acct-note').classList.toggle('bad', !!bad);
   }
@@ -2118,7 +2120,6 @@
     $('a-copy').textContent = ok ? 'Copied' : 'Could not copy';
     setTimeout(() => { $('a-copy').textContent = 'Copy code'; }, 2000);
   };
-  $('a-now').onclick = () => post('acct_now');
   $('a-skip').onclick = () => post('acct_skip');
   $('a-again').onclick = $('a-sync').onclick = () => post('acct_sync');
   $('a-relog').onclick = () => acctView('login');
@@ -2131,7 +2132,7 @@
   $('a-retry').onclick = () => post('acct_retry');
   for (const b of document.querySelectorAll('[data-a="close"]')) b.onclick = () => b.closest('form') ? acctView('account') : acctClose();
   for (const b of document.querySelectorAll('[data-a="back"]')) b.onclick = () => acctView('account');
-  $('o-acct').onclick = e => acctOpen('account', e.currentTarget);
+  $('o-acct').onclick = e => { acctOpen('account', e.currentTarget); post('acct_show'); };
 
   // Called from Rust after every state change. `extra` is missing from an older wisp: treat it as empty.
   function render(all, live, active, address, max, extra) {

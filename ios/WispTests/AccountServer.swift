@@ -4,7 +4,7 @@ import Foundation
 /// The account server (site/worker/account.js) in the test's own process, with the same rules, for what the real one never
 /// does: odd answers, answers that get lost, and time that a test moves.
 final class AccountServer: @unchecked Sendable {
-    struct Session { var state: String; var device: String; var at: Double; var seen: Double; var order: Int }
+    struct Session { var state: String; var device: String; var at: Double }
     struct Record { var version: Int; var bytes: Data; var gone = false }
     struct Account {
         var auth: String, recovery: String, wrapped: String, wrappedRecovery: String
@@ -31,7 +31,7 @@ final class AccountServer: @unchecked Sendable {
     private var server: LocalServer!
     private let lock = NSLock()
     private var accounts: [String: Account] = [:]
-    private var clock = 0.0, count = 0
+    private var clock = 0.0
     private var log: [String] = [], heads: [String] = []
     private var trick: (@Sendable (String) -> Trick?)?
     private var held: [() -> Void] = []
@@ -100,42 +100,22 @@ final class AccountServer: @unchecked Sendable {
 
     private func one(_ a: Account, _ state: String) -> String? { a.sessions.first { $0.value.state == state }?.key }
 
-    private func promote(_ a: inout Account, _ id: String) {
-        if let was = one(a, "active") { a.sessions[was]!.state = "replaced"; a.sessions[was]!.at = clock }
-        a.sessions[id]!.state = "active"
-        a.sessions[id]!.at = clock
-    }
-
     /// A new password, by the old one or the recovery code: every session but `but` is out, and nothing more is saved by it.
     private func shutOut(_ a: inout Account, but: String = "") {
         for id in a.sessions.keys where id != but { a.sessions[id]!.state = "shut" }
     }
 
-    private func settle(_ a: inout Account) {
-        guard let w = one(a, "waiting") else { return }
-        if a.sessions[w]!.at + 40_000 <= clock || one(a, "active") == nil { promote(&a, w) }
-    }
-
     private func describe(_ a: Account, _ id: String) -> [String: Any] {
-        var state = a.sessions[id]!.state
-        if state == "shut" { state = "replaced" }
-        let next = one(a, "waiting")
-        if state == "active", next != nil { state = "handover" }
-        let other = state == "handover" ? next : state == "active" ? nil : one(a, "active")
+        let state = a.sessions[id]!.state == "active" ? "active" : "replaced"
+        let other = state == "active" ? nil : one(a, "active")
         return ["state": state, "other": other.map { ["device": a.sessions[$0]!.device, "at": a.sessions[$0]!.at] as [String: Any] } ?? NSNull()]
     }
 
+    /// The device that logs in is the one, at once.
     private func enter(_ a: inout Account, _ device: String) -> Reply {
-        settle(&a)
         let token = newToken()
-        count += 1
-        if let w = one(a, "waiting") { a.sessions[w]!.state = "replaced" }
-        var wait = false
-        if let active = one(a, "active") {
-            wait = a.sessions[active]!.seen > clock - 45_000
-            if !wait { a.sessions[active]!.state = "replaced"; a.sessions[active]!.at = clock }
-        }
-        a.sessions[token] = Session(state: wait ? "waiting" : "active", device: device, at: clock, seen: clock, order: count)
+        if let was = one(a, "active") { a.sessions[was]!.state = "replaced"; a.sessions[was]!.at = clock }
+        a.sessions[token] = Session(state: "active", device: device, at: clock)
         return json(describe(a, token).merging(["session": token, "wrapped": a.wrapped]) { x, _ in x })
     }
 
@@ -148,7 +128,7 @@ final class AccountServer: @unchecked Sendable {
                 if accounts[user] != nil { return no(409, "That username is taken.", ["code": "taken"]) }
                 var a = Account(auth: m["auth"]!, recovery: m["recovery_auth"]!, wrapped: m["wrapped"]!, wrappedRecovery: m["wrapped_recovery"]!)
                 let token = newToken()
-                a.sessions[token] = Session(state: "active", device: m["device"]!, at: clock, seen: clock, order: 0)
+                a.sessions[token] = Session(state: "active", device: m["device"]!, at: clock)
                 accounts[user] = a
                 return json(["session": token], 201)
             }
@@ -164,21 +144,16 @@ final class AccountServer: @unchecked Sendable {
         }
         let user = h["x-wisp-user"] ?? "", token = String((h["authorization"] ?? "").dropFirst(7))
         guard var a = accounts[user] else { return no(401, "Log in again.") }
-        settle(&a)
         guard a.sessions[token] != nil else { return no(401, "Log in again.") }
-        a.sessions[token]!.seen = clock
         var erased = false
         defer { accounts[user] = erased ? nil : a }
         let state = describe(a, token)["state"] as! String
-        let works = state == "active" || state == "handover"
+        let works = state == "active"
         if method == "PUT", a.sessions[token]!.state == "shut" { return no(409, "The password was changed. Log in again to save this.", ["version": 0]) }
         switch (method, path) {
         case ("GET", "/state"): return json(describe(a, token))
-        case ("POST", "/now") where state != "replaced":
-            if state == "waiting" { promote(&a, token) }
-            return json(describe(a, token))
         case ("POST", "/release"):
-            if state == "handover" { promote(&a, one(a, "waiting")!) } else { a.sessions[token] = nil }
+            if works { a.sessions[token] = nil }
             return json([:])
         case ("DELETE", ""):
             guard works else { return no(403, "You logged in on another device.", ["state": state]) }

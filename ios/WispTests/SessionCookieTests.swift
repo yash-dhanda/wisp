@@ -578,6 +578,7 @@ final class SessionCookieTests: XCTestCase {
         await p.keeper.sync(.full)
         let carried = try await visit("work", "/back", on: p.hub)
         XCTAssertEqual(carried, "sid=mine", "logged in again, the profile comes back signed in")
+        await p.keeper.sync(.full) // only what was backed up leaves this phone
         await q.logIn("yash-1")
         await p.keeper.sync(.look)
         XCTAssertEqual(p.keeper.phase, .moved)

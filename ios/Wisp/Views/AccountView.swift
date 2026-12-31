@@ -83,7 +83,7 @@ private struct StartView: View {
             Said {
                 Text("Welcome to wisp").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
                 if account.needsLogin {
-                    Text("Log in again to go on syncing. Your profiles stay on this iPhone.")
+                    Text("Log in again to go on backing up. Your profiles stay on this iPhone.")
                 } else if count > 0 {
                     Text("Make an account to keep using wisp. Your \(count == 1 ? "profile moves" : "\(count) profiles move") into it, and you can log in with the same username and password on your other devices.")
                 } else {
@@ -212,7 +212,7 @@ private struct LogInView: View {
                 SecureField("Password", text: $password).textContentType(.password).submitLabel(.go).onSubmit(go).accessibilityIdentifier("password")
             }
             Go(title: "Log In", busy: busy, problem: problem, action: go)
-            Section { NavigationLink("Forgot Password?", value: WayIn.recover) } footer: { Text("Logging in here logs your other device out. " + whatStaysBehind) }
+            Section { NavigationLink("Forgot Password?", value: WayIn.recover) } footer: { Text("Press Back Up on your other device first: this one gets what was last backed up, and the other is logged out. " + whatStaysBehind) }
         }
         .disabled(busy)
         .navigationTitle("Log In")
@@ -335,18 +335,7 @@ private struct JoiningView: View {
         ScrollView {
             VStack(spacing: 20) {
                 ProgressView().controlSize(.large).padding(.top, 60)
-                if let other = account.other {
-                    Text("Getting the latest from \(other.device)…").font(.title3.bold())
-                    Text("It has up to 40 seconds to send its last changes.").foregroundStyle(.secondary)
-                    Button("Don’t Wait") {
-                        hurried = true
-                        Task { await account.dontWait(); hurried = false }
-                    }
-                    .buttonStyle(.bordered).controlSize(.large).disabled(hurried)
-                    Text("Changes it has not sent yet stay behind.").font(.footnote).foregroundStyle(.secondary)
-                } else {
-                    Text(account.progress ?? "Getting your profiles…").font(.title3.bold()).monospacedDigit()
-                }
+                Text(account.progress ?? "Getting your profiles…").font(.title3.bold()).monospacedDigit()
                 if let problem = account.problem {
                     Text(problem).foregroundStyle(.red)
                     Button("Try Again") { Task { await account.sync(.look) } }.buttonStyle(.bordered).controlSize(.large)
@@ -416,7 +405,7 @@ struct AccountSection: View {
         Section {
             LabeledContent("Username", value: account.user)
             LabeledContent("This Device", value: account.device)
-            LabeledContent("Last Sync") {
+            LabeledContent("Last Backup") {
                 if let at = account.note.synced { Text(at, format: .relative(presentation: .named)) } else { Text("Not yet") }
             }
             if account.needsLogin {
@@ -424,7 +413,7 @@ struct AccountSection: View {
             } else {
                 Button { Task { await account.sync(.full) } } label: {
                     HStack {
-                        Text(account.syncing ? account.progress ?? "Syncing…" : "Sync Now").monospacedDigit()
+                        Text(account.syncing ? account.progress ?? "Backing Up…" : "Back Up").monospacedDigit()
                         Spacer()
                         if account.syncing { ProgressView() }
                     }
@@ -433,6 +422,7 @@ struct AccountSection: View {
                 .accessibilityIdentifier("syncNow")
             }
             if let problem = account.problem { Text(problem).foregroundStyle(.red).accessibilityIdentifier("syncProblem") }
+            if !account.needsLogin { Text(backedUp).font(.footnote).foregroundStyle(.secondary).accessibilityIdentifier("unbacked") }
             if !account.unsynced.isEmpty { UnsyncedList(list: account.unsynced) }
             NavigationLink("Change Password") { ChangePasswordView() }
             NavigationLink("Log Out") { LogOutView() }
@@ -442,6 +432,13 @@ struct AccountSection: View {
         } footer: {
             Text(sharingWarning)
         }
+    }
+
+    private var backedUp: String {
+        let only = account.unbacked
+        if !only.isEmpty { return "Not backed up yet, so only on this device: \(only.joined(separator: ", ")). wisp backs up when you press Back Up, and when you leave it." }
+        if !account.hub.live.isEmpty { return "Backed up. What you do in open profiles from now on is only on this device until the next backup." }
+        return "Everything is backed up."
     }
 }
 
@@ -499,7 +496,7 @@ private struct LogOutView: View {
     var body: some View {
         Form {
             Section {
-                Text("wisp syncs, then removes your profiles from this iPhone. Log in again to get them back, here or on another device.")
+                Text("wisp backs up, then removes your profiles from this iPhone. Log in again to get them back, here or on another device.")
             } footer: {
                 Text(whatStaysBehind)
             }
@@ -518,7 +515,7 @@ private struct LogOutView: View {
             if busy {
                 HStack(spacing: 10) {
                     ProgressView()
-                    Text(account.progress ?? "Syncing…").monospacedDigit()
+                    Text(account.progress ?? "Backing Up…").monospacedDigit()
                 }
             }
         }

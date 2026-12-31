@@ -26,7 +26,7 @@ final class AccountWorkerTests: XCTestCase {
         return p
     }
 
-    func testTwoDevicesHandOver() async throws {
+    func testTwoDevicesTakeOver() async throws {
         let p = phone("One"), q = phone("Two")
         try p.make("work", url: "https://one.example/"); try p.make("home"); try p.make("gone")
         p.hub.setBookmarks([Page(url: "https://b.example/", title: "B")]); p.keeper.touchBookmarks()
@@ -36,9 +36,10 @@ final class AccountWorkerTests: XCTestCase {
         p.hub.delete("gone")
         p.hub.profiles.setLastUrl("work", "https://two.example/"); p.keeper.touch("work")
         try q.make("work", url: "https://phone.example/")
+        await p.keeper.sync(.full) // "press Back Up on your other device first"
         await q.logIn(user)
-        XCTAssertEqual(q.keeper.phase, .joining)
-        XCTAssertEqual(q.keeper.other?.device, "One")
+        await q.keeper.sync(.full)
+        XCTAssertEqual(q.keeper.phase, .open)
         await p.keeper.sync(.look)
         XCTAssertEqual(p.keeper.phase, .moved)
         XCTAssertEqual(p.keeper.note.moved?.device, "Two")
@@ -50,9 +51,9 @@ final class AccountWorkerTests: XCTestCase {
         XCTAssertEqual(q.hub.profiles.lastUrl("work-2"), "https://phone.example/")
         XCTAssertEqual(q.hub.profiles.bookmarks().map(\.title), ["B"])
 
-        // And back, without waiting.
+        // And back.
         await p.logIn(user)
-        await p.keeper.dontWait()
+        await p.keeper.sync(.full)
         XCTAssertEqual(p.keeper.phase, .open)
         XCTAssertEqual(p.names, ["home", "work", "work-2"])
         await q.keeper.sync(.look)
@@ -73,7 +74,7 @@ final class AccountWorkerTests: XCTestCase {
         XCTAssertEqual(wrong, "The username or password is not right.")
         let back = await p.keeper.recover(user, code: code, "another password")
         XCTAssertNil(back)
-        await p.keeper.sync(.quiet)
+        await p.keeper.sync(.full)
         XCTAssertEqual(p.names, ["work"])
         let changed = await p.keeper.changePassword("another password", "correct horse")
         XCTAssertNil(changed)
@@ -91,7 +92,7 @@ final class AccountWorkerTests: XCTestCase {
         await p.signUp(user)
         await p.keeper.sync(.full)
         await q.logIn(user)
-        await q.keeper.dontWait()
+        await q.keeper.sync(.full)
         _ = await q.keeper.deleteAccount("correct horse")
         for n in q.names { q.hub.remove(n) }
         try q.make("other")
@@ -101,7 +102,7 @@ final class AccountWorkerTests: XCTestCase {
         XCTAssertTrue(p.keeper.needsLogin)
         XCTAssertEqual(p.names, ["mine"])
         await p.logIn(user)
-        await p.keeper.dontWait()
+        await p.keeper.sync(.full)
         XCTAssertEqual(p.names, ["mine", "other"])
         XCTAssertEqual(p.keeper.unsynced, [])
         XCTAssertEqual(p.hub.profiles.version("mine"), 1)

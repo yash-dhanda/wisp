@@ -118,9 +118,9 @@ final class TwoDeviceScreens: XCTestCase {
 
     private var syncButton: XCUIElement { app.buttons["syncNow"].firstMatch }
 
-    /// The button says "Sync Now" again, and can be tapped.
+    /// The button says "Back Up" again, and can be tapped.
     private func waitSynced(_ seconds: TimeInterval) {
-        let idle = NSPredicate(format: "label == %@ AND enabled == true", "Sync Now")
+        let idle = NSPredicate(format: "label == %@ AND enabled == true", "Back Up")
         expectation(for: idle, evaluatedWith: syncButton)
         waitForExpectations(timeout: seconds)
     }
@@ -187,7 +187,11 @@ final class TwoDeviceScreens: XCTestCase {
         closeSettings()
         set("a-ready")
 
-        // The other one logs in.
+        // The other one logs in. This one hears it the next time it comes to the front.
+        waitFor("b-arrived", 600)
+        XCUIDevice.shared.press(.home)
+        sleep(2)
+        app.activate()
         XCTAssertTrue(text("You logged in on").waitForExistence(timeout: 600), "it says that the profiles moved")
         XCTAssertFalse(find.exists)
         XCTAssertFalse(app.webViews.firstMatch.exists)
