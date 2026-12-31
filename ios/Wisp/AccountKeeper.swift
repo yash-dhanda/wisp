@@ -372,9 +372,11 @@ final class AccountKeeper: ObservableObject {
             case .older: found.append(Unsynced(name: name ?? "A profile", why: "The account has an older copy than this iPhone, so nothing was changed."))
             case .fetch: fetch.append(r)
             case .remove:
+                // As it is by now: the ones before it took time, and names may have changed meanwhile.
+                guard let now = profiles.named(r.id) else { break }
                 // Signed in here since the last backup: it stays, and is new to the account again.
-                if try await setApart(name!, theirs: nil) { continue }
-                hub.remove(name!)
+                if try await setApart(now, theirs: nil) { continue }
+                if let now = profiles.named(r.id) { hub.remove(now) }
                 try fuse("removed a deleted one")
             }
         }
@@ -454,9 +456,13 @@ final class AccountKeeper: ObservableObject {
     /// Before the account's copy takes its place, or it goes because it was deleted elsewhere: has this one signed in
     /// somewhere since its last backup? Then it becomes a profile of its own, and true.
     private func setApart(_ name: String, theirs: SharedProfile?) async throws -> Bool {
-        guard profiles.version(name) > 0, !profiles.flag(name, Profiles.waiting),
-              profiles.flag(name, Profiles.used) || profiles.flag(name, Profiles.awake) || hub.live[name] != nil else { return false }
-        let base = await base(of: name), now = try await hub.now(name, known: base?.profile)
+        // Version 0 was never backed up, but maybe for an answer that got lost: then what was on its way is what to compare with.
+        let unanswered = profiles.version(name) == 0
+        guard !profiles.flag(name, Profiles.waiting),
+              unanswered || profiles.flag(name, Profiles.used) || profiles.flag(name, Profiles.awake) || hub.live[name] != nil else { return false }
+        var base = await base(of: name)
+        if unanswered, let sent = profiles.record(name, sending: true) { base = await open(sent) }
+        let now = try await hub.now(name, known: base?.profile)
         let mine = signedIn(try (base?.with(now) ?? ProfileRecord(new: now)).profile)
         if let base, mine == signedIn(base.profile) { return false }
         if let theirs, mine == signedIn(theirs) { return false }
@@ -915,6 +921,7 @@ final class AccountKeeper: ObservableObject {
             do {
                 try self.save { $0.leaving = true }
                 try self.fuse("leaving")
+                self.phase = .leaving // no page is used while the server takes its time
                 if let me = self.me { try? await self.api.release(me) }
                 try self.leave()
                 return .done
@@ -925,6 +932,8 @@ final class AccountKeeper: ObservableObject {
     /// What the account does not have, by name. `known`: the last sync got through, so only what changed since it was read.
     /// Otherwise everything that the account may not have, awake pages too.
     private func unsaved(known: Bool) -> [String] {
+        // The server does not know this phone any more: the account may be deleted, so nothing may be anywhere but here.
+        if needsLogin { return profiles.names() + (note.marks || !profiles.bookmarks().isEmpty ? ["bookmarks"] : []) }
         let flags = known ? [Profiles.used, Profiles.big] : [Profiles.used, Profiles.awake, Profiles.big]
         let names = profiles.names().filter { name in profiles.version(name) == 0 || flags.contains { profiles.flag(name, $0) } || (!known && hub.live[name] != nil) }
         let deleted = note.deleted.count
