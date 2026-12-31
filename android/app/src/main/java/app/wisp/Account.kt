@@ -189,7 +189,7 @@ class Account(private val app: Application, private val context: Context, privat
             // When the server cannot be reached, only what changed since the last sync is in question.
             val left = runCatching { round() }.getOrElse { e ->
                 val dirty = onMain { profiles.names().filter { !clean(it) || hub.isAwake(it) || text(it, "version") == null } }
-                (dirty + listOfNotNull(BOOKMARKS.takeIf { sharedUnsaved() })).ifEmpty { if (profiles.names().isEmpty()) throw e else emptyList() }
+                (dirty + listOfNotNull(BOOKMARKS.takeIf { sharedUnsaved() }, "deleted profiles".takeIf { gone().isNotEmpty() })).ifEmpty { if (profiles.names().isEmpty()) throw e else emptyList() }
             }
             if (left.isNotEmpty()) { show { it.copy(unsaved = left) }; return@job }
         }
@@ -266,8 +266,10 @@ class Account(private val app: Application, private val context: Context, privat
     /** The user deletes a profile: the server is told at the next sync. */
     fun deleting(name: String) {
         val id = text(name, "id") ?: return
-        val version = text(name, "version") ?: return
-        prefs.edit().putStringSet("gone", gone() + "$id:$version").commit()
+        val version = text(name, "version")
+        val sent = text(name, "sent").orEmpty() // on its way, or its answer got lost: it may be on the server
+        if (version == null && sent.isEmpty()) return
+        prefs.edit().putStringSet("gone", gone() + ("$id:${version ?: 0}" + if (sent.isEmpty()) "" else ":$sent")).commit()
     }
 
     private fun gone(): Set<String> = prefs.getStringSet("gone", emptySet()).orEmpty()
@@ -279,7 +281,26 @@ class Account(private val app: Application, private val context: Context, privat
         String(AccountCrypto.openRecord(data!!, text(name, "id")!!, text(name, "sealed")!!.toLong(), file(name, "record").readBytes()))
     }.getOrNull()
 
+    internal fun keyForTest() = data
+
+    internal fun forgetForTest() { clearState(); keepDraft(null); state = AccountState() }
+
+    /** A test looks at a profile just after a newer version of it is written down. */
+    internal var noted: (String) -> Unit = {}
+
     private val placing = HashMap<String, MutableList<() -> Unit>>()
+    private val unplaced = HashSet<String>() // whose sites would not take their storage
+    private val told = HashSet<String>() // and the user has read that
+
+    /** True when `name` waits for site data that will not go in: the next time it is opened, it opens without. */
+    fun tell(name: String) = (name in unplaced).also { if (it) told.add(name) }
+
+    /** The user opens a profile again whose site data could not be written: without it, and the account keeps its copy. */
+    fun openWithout(name: String): Boolean {
+        if (!told.remove(name) || !unplaced.remove(name) || !pending(name)) return false
+        file(name, "without").createNewFile(); file(name, "pending").delete(); touched(name)
+        return true
+    }
 
     /** Put the waiting logins of `name` into its browser, then `done`. Before any page of it loads. Main thread. */
     fun place(name: String, done: () -> Unit) {
@@ -287,21 +308,27 @@ class Account(private val app: Application, private val context: Context, privat
         val got = record(name)?.let { runCatching { SharedProfile.fromJson(it) }.getOrNull() }
         if (got == null) return done() // it stays waiting: nothing may be thrown away
         val waiting = mutableListOf(done).also { placing[name] = it }
+        val version = text(name, "sealed")
         fun end(ok: Boolean) {
             placing.remove(name)
+            // A newer copy arrived meanwhile, into a new browser: that one is placed before anyone goes on.
+            if (pending(name) && text(name, "sealed") != version) return place(name) { waiting.forEach { it() } }
             if (ok && profiles.exists(name)) file(name, "pending").delete()
             waiting.forEach { it() }
         }
         try {
             val engine = profiles.engineId(name)
             ProfileData.putCookies(ProfileStore.getInstance().getOrCreateProfile(engine).cookieManager, got.cookies) {
-                ProfileData.writeStorage(context, engine, got.storage) { end(true) }
+                ProfileData.writeStorage(context, engine, got.storage) { n ->
+                    if (n == got.storage.size) unplaced.remove(name) else unplaced.add(name)
+                    end(n == got.storage.size)
+                }
             }
         } catch (e: Throwable) { Log.w("wisp", "could not put a profile's logins in place"); end(false) }
     }
 
     /** The user signs a profile out: logins that were still waiting must not come back. */
-    fun signedOut(name: String) { if (profiles.exists(name)) { file(name, "pending").delete(); touched(name) } }
+    fun signedOut(name: String) { if (profiles.exists(name)) { file(name, "pending").delete(); file(name, "without").delete(); touched(name) } }
 
     // ---- logging in ----
 
@@ -340,7 +367,7 @@ class Account(private val app: Application, private val context: Context, privat
     /** The profile is no longer any account's: the next one it joins takes it as new. */
     private fun unlink(name: String) {
         if (pending(name)) return // its logins exist only in the record
-        for (f in listOf("id", "version", "hash", "sent", "name", "local", "record", "sealed", "clean", "unsent")) file(name, f).delete()
+        for (f in listOf("id", "version", "hash", "sent", "name", "local", "record", "sealed", "clean", "unsent", "without")) file(name, f).delete()
     }
 
     private fun clearState() {
@@ -394,7 +421,7 @@ class Account(private val app: Application, private val context: Context, privat
             val safe = runCatching {
                 if (text(name, "version") == null) send(name, lastWords = true)
                 else if (onMain { clean(name) && !hub.isAwake(name) && !file(name, "unsent").exists() }) true
-                else content(name)?.let { AccountRecord.hash(it.second) == text(name, "hash") } == true
+                else content(name)?.let { it.whole && AccountRecord.hash(it.plain) == text(name, "hash") } == true
             }.getOrDefault(false)
             if (safe) leaving.add(name)
         }
@@ -435,11 +462,22 @@ class Account(private val app: Application, private val context: Context, privat
             if (AccountRecord.SHARED_ID !in listed) for (f in listOf("version", "hash", "sent")) sharedFile(f).delete()
         }
         val joining = !prefs.getBoolean("joined", false)
+        val left = ArrayList<String>() // need a proxy, which this WebView cannot use
         for (e in list) {
             if (e.id == AccountRecord.SHARED_ID) { pullShared(e, joining); continue }
             val deleted = gone().firstOrNull { it.startsWith(e.id) }
             if (deleted != null) {
-                if (e.version <= deleted.substringAfter(':').toLong()) continue
+                val parts = deleted.split(':')
+                if (e.version <= parts[1].toLong()) continue
+                // Our own send whose answer got lost is not a change from another device: it stays deleted.
+                if (parts.size > 2 && !e.gone) {
+                    val got = request("GET", "/records/${e.id}")
+                    val plain = String(AccountCrypto.openRecord(data!!, e.id, got.version ?: throw IOException(NONSENSE), got.body))
+                    if (AccountRecord.hash(plain) in parts[2].split(' ')) {
+                        onMain { prefs.edit().putStringSet("gone", gone() - deleted + "${e.id}:${got.version}").commit() }
+                        continue
+                    }
+                }
                 prefs.edit().putStringSet("gone", gone() - deleted).commit() // changed elsewhere after it was deleted here
             }
             var here = onMain { profiles.names().firstOrNull { text(it, "id") == e.id } }
@@ -453,6 +491,11 @@ class Account(private val app: Application, private val context: Context, privat
             val version = sealed.version ?: throw IOException(NONSENSE)
             if (version < e.version) throw IOException("The server offered an older copy of a profile. Nothing was changed.")
             val plain = String(AccountCrypto.openRecord(data!!, e.id, version, sealed.body))
+            // A new one is not added at all: its lock would stop every other profile here, and without the lock it would go direct.
+            if (here == null && !ProxyNet.supported()) {
+                val p = SharedProfile.fromJson(plain)
+                if (p.locked || p.proxy.kind != ProxyKind.None) { left.add(p.name); continue }
+            }
             var lock = false
             // Signed in here since the last backup, and the account has something else: both stay.
             here?.let { mine ->
@@ -469,6 +512,7 @@ class Account(private val app: Application, private val context: Context, privat
             }
         }
         prefs.edit().putBoolean("joined", true).commit()
+        if (left.isNotEmpty()) onMain { hub.say("${left.joinToString()} needs a proxy, which this phone's Android System WebView cannot use, so it was left in the account.") }
     }
 
     /** A newer profile from the server. Its settings go in now, its logins when it is first opened. Main thread. */
@@ -478,19 +522,28 @@ class Account(private val app: Application, private val context: Context, privat
         fun note(name: String) {
             file(name, "id").writeText(id); file(name, "version").writeText("$version"); file(name, "hash").writeText(hash)
             file(name, "record").writeBytes(sealed); file(name, "sealed").writeText("$version"); file(name, "name").writeText(got.name); file(name, "local").writeText(name)
-            file(name, "clean").createNewFile(); file(name, "unsent").delete()
+            file(name, "clean").createNewFile(); file(name, "unsent").delete(); file(name, "without").delete()
         }
         // Our own upload whose answer got lost: what is here is what the server has.
-        if (here != null && hash in text(here, "sent").orEmpty().split(' ')) return note(here)
+        // What was changed or renamed here since is not in it: the profile stays to be backed up, under the name it has now.
+        if (here != null && hash in text(here, "sent").orEmpty().split(' ')) {
+            file(here, "version").writeText("$version"); file(here, "hash").writeText(hash)
+            file(here, "record").writeBytes(sealed); file(here, "sealed").writeText("$version")
+            file(here, "clean").delete(); file(here, "sent").delete()
+            return
+        }
         if (here == null && profiles.exists(got.name) && text(got.name, "id") == null) {
             hub.rename(got.name, ProfileBundle.freeName(profiles, got.name)) // the one only this phone has gets -2
         }
         var name = here ?: ProfileBundle.freeName(profiles, got.name)
-        val renamed = here != null && text(here, "name") != got.name
+        val renamed = here != null && text(here, "name").let { it != null && it != got.name }
         if (renamed) ProfileBundle.freeName(profiles, got.name).let { if (hub.rename(name, it)) name = it }
         hub.applyRecord(name, got, AccountRecord.adsOn(plain), isNew = here == null)
+        // Before the version is written down: stopped in between, the profile must not look complete with an empty browser.
+        file(name, "pending").createNewFile()
         note(name)
-        if (got.cookies.isEmpty() && got.storage.isEmpty()) file(name, "pending").delete() else file(name, "pending").createNewFile()
+        noted(name)
+        if (got.cookies.isEmpty() && got.storage.isEmpty()) file(name, "pending").delete()
     }
 
     private fun sharedFile(f: String) = File(profiles.root, ".account_$f")
@@ -538,8 +591,11 @@ class Account(private val app: Application, private val context: Context, privat
         return left
     }
 
+    /** `whole` is false when a site did not answer and there was nothing to keep for it. */
+    private class Content(val name: String, val plain: String, val whole: Boolean)
+
     /** The record of `name` as it should be now, and the name it has in the account. Null when it cannot be read. */
-    private fun content(name: String): Pair<String, String>? {
+    private fun content(name: String): Content? {
         val base = record(name)
         val old = base?.let { runCatching { SharedProfile.fromJson(it) }.getOrNull() }
         val logins = if (pending(name)) old?.let { Logins(it.cookies, it.storage) } ?: return null else logins(name, old)
@@ -548,7 +604,7 @@ class Account(private val app: Application, private val context: Context, privat
             // The name in the record changes only when the user renamed the profile here, not when this phone added -2 to it.
             val called = if (old != null && text(name, "local") == name) text(name, "name") ?: name else name
             val p = hub.pack(name, called, logins.cookies, logins.storage)
-            called to AccountRecord.write(p, profiles.adsOn(name), base)
+            Content(called, AccountRecord.write(p, profiles.adsOn(name), base), logins.whole)
         }
     }
 
@@ -559,7 +615,7 @@ class Account(private val app: Application, private val context: Context, privat
     private fun signedInSince(name: String, theirs: String?): Boolean {
         fun signedIn(text: String) = SharedProfile.fromJson(text).let { p -> p.cookies.toSet() to p.storage }
         return runCatching {
-            val mine = signedIn(content(name)!!.second)
+            val mine = signedIn(content(name)!!.plain)
             mine != record(name)?.let(::signedIn) && (theirs == null || mine != signedIn(theirs))
         }.getOrDefault(true)
     }
@@ -571,9 +627,13 @@ class Account(private val app: Application, private val context: Context, privat
         // Marked before it is read: a change made while it is being sent takes the mark off again. An open one never has it.
         onMain { if (!hub.isAwake(name)) file(name, "clean").createNewFile() }
         try {
-            val (called, plain) = content(name) ?: run { onMain { unsent(name) }; return false }
+            val now = content(name) ?: run { onMain { unsent(name) }; return false }
+            val called = now.name; val plain = now.plain
             val hash = AccountRecord.hash(plain)
-            if (before > 0 && text(name, "hash") == hash) { onMain { file(name, "local").writeText(name); file(name, "unsent").delete() }; return true }
+            if (before > 0 && text(name, "hash") == hash) {
+                onMain { file(name, "name").writeText(called); file(name, "local").writeText(name); if (now.whole) file(name, "unsent").delete() else unsent(name) }
+                return now.whole
+            }
             val bytes = plain.toByteArray()
             val sealed = if (bytes.size > AccountCrypto.UNPACKED_MAX) null else AccountCrypto.sealRecord(data!!, id, before + 1, bytes)
             if (sealed == null || sealed.size > MAX_RECORD) { onMain { unsent(name) }; return false }
@@ -591,11 +651,18 @@ class Account(private val app: Application, private val context: Context, privat
                 }
             }
             onMain {
-                if (!profiles.exists(name)) return@onMain
-                file(name, "version").writeText("${before + 1}"); file(name, "hash").writeText(hash); file(name, "record").writeBytes(sealed); file(name, "sealed").writeText("${before + 1}")
-                file(name, "name").writeText(called); file(name, "local").writeText(name); file(name, "unsent").delete(); file(name, "sent").delete()
+                // Found by its id: it may have been renamed or deleted while it was being sent.
+                val folder = profiles.names().firstOrNull { text(it, "id") == id }
+                if (folder == null) {
+                    prefs.edit().putStringSet("gone", gone().filterNot { it.startsWith(id) }.toSet() + "$id:${before + 1}").commit()
+                    return@onMain
+                }
+                file(folder, "version").writeText("${before + 1}"); file(folder, "hash").writeText(hash); file(folder, "record").writeBytes(sealed); file(folder, "sealed").writeText("${before + 1}")
+                file(folder, "name").writeText(called); file(folder, "local").writeText(name); file(folder, "unsent").delete(); file(folder, "sent").delete()
+                if (folder != name) file(folder, "clean").delete() // its new name is still to be sent
+                if (!now.whole) unsent(folder)
             }
-            return true
+            return now.whole
         } catch (e: Throwable) { onMain { touched(name) }; throw e }
     }
 
@@ -615,6 +682,7 @@ class Account(private val app: Application, private val context: Context, privat
         val hash = AccountRecord.hash(plain)
         if (sharedFile("hash").takeIf { it.isFile }?.readText() == hash) return true
         val before = sharedFile("version").takeIf { it.isFile }?.readText()?.toLongOrNull() ?: 0
+        if (plain.toByteArray().size > AccountCrypto.UNPACKED_MAX) return false // the others could not read it
         val sealed = AccountCrypto.sealRecord(data!!, AccountRecord.SHARED_ID, before + 1, plain.toByteArray())
         sharedFile("sent").writeText(hash)
         try { saved(request("PUT", "/records/${AccountRecord.SHARED_ID}", sealed, before + 1), before + 1) }
@@ -623,7 +691,7 @@ class Account(private val app: Application, private val context: Context, privat
         return true
     }
 
-    private class Logins(val cookies: List<WebCookie>, val storage: Map<String, Map<String, String>>)
+    private class Logins(val cookies: List<WebCookie>, val storage: Map<String, Map<String, String>>, val whole: Boolean = true)
 
     /** Every cookie and what the sites saved. A site that does not answer keeps what the record had for it. */
     private fun logins(name: String, old: SharedProfile?): Logins {
@@ -639,10 +707,16 @@ class Account(private val app: Application, private val context: Context, privat
         // WebView does not say which sites have saved something (getOrigins leaves localStorage out): ask those in the history and those with a cookie.
         val cookied = cookies.mapNotNull { originOf("https://${it.domain}/") }
         val origins = await<List<String>> { done -> s.profile.webStorage.getOrigins { map -> done(AccountRecord.origins(old?.storage?.keys.orEmpty(), cookied, visited.mapNotNull(::originOf) + map.orEmpty().keys.mapNotNull { originOf(it.toString()) })) } }
+        var whole = true
         val storage = await<Map<String, Map<String, String>>> { done ->
-            ProfileData.readStorage(context, s.engine, origins) { all, silent -> done(AccountRecord.storage(old?.storage.orEmpty(), all, origins, silent)) }
+            ProfileData.readStorage(context, s.engine, origins) { all, silent ->
+                whole = silent.all { it in old?.storage.orEmpty() }
+                // Opened without its site data: what the account has stays, until the site saves something here.
+                val kept = if (file(name, "without").exists()) old?.storage.orEmpty() else emptyMap()
+                done(kept + AccountRecord.storage(old?.storage.orEmpty(), all, origins, silent))
+            }
         }
-        return Logins(cookies, storage)
+        return Logins(cookies, storage, whole)
     }
 
     // ---- the wire ----

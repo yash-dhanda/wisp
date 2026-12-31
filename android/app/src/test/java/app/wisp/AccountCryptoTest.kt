@@ -72,6 +72,16 @@ class AccountCryptoTest {
         assertTrue("it is not packed: ${sealed.size} bytes", sealed.size < 1_000)
     }
 
+    @Test fun aRecordThatIsCutOffOrNotPackedIsNotOpened() {
+        val r = v["record"] as Map<*, *>
+        val id = r["id"] as String
+        val packed = hex(r["packed"] as String)
+        fun locked(inside: ByteArray) = AccountCrypto.seal(AccountCrypto.recordKey(b("data"), id), inside, "record $id 1")
+        assertEquals(r["text"], String(AccountCrypto.openRecord(b("data"), id, 1, locked(packed))))
+        for (bad in listOf(packed.copyOf(packed.size - 3), (r["text"] as String).toByteArray()))
+            assertThrows(GeneralSecurityException::class.java) { AccountCrypto.openRecord(b("data"), id, 1, locked(bad)) }
+    }
+
     @Test fun aRecordThatUnpacksPastTheLimitIsNotOpened() {
         val id = "0".repeat(32)
         fun lock(n: Int) = AccountCrypto.sealRecord(b("data"), id, 1, ByteArray(n))

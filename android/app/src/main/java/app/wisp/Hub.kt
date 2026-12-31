@@ -260,7 +260,11 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
             message = "Names use letters, digits, - and _ only."
             return publish()
         }
-        if (account.pending(name)) return account.place(name) { if (!account.pending(name)) open(name) else say("Could not put $name's logins in place.") }
+        if (account.pending(name) && !account.openWithout(name)) return account.place(name) {
+            if (!account.pending(name)) open(name)
+            else if (account.tell(name)) say("Could not put $name's site data in place. Open it again to open it without: your account keeps its copy.")
+            else say("Could not put $name's logins in place.")
+        }
         val link = pending
         val wasAwake = live.containsKey(name)
         runCatching { wake(name, link) }.onFailure {

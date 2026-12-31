@@ -19,7 +19,10 @@ object ProxyNet {
     private const val TEST_MS = 20_000
 
     /** Whether this WebView can take an app-wide proxy at all. */
-    fun supported(): Boolean = runCatching { WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE) }.getOrDefault(false)
+    /** A test says this WebView cannot. */
+    @Volatile internal var without = false
+
+    fun supported(): Boolean = !without && runCatching { WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE) }.getOrDefault(false)
 
     /**
      * Point WebView's app-wide proxy at wisp's own forwarder on 127.0.0.1:`port`, or take the override away for null.

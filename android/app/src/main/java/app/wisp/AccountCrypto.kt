@@ -92,6 +92,8 @@ object AccountCrypto {
                 if (out.size() + n > UNPACKED_MAX) throw GeneralSecurityException("too big once unpacked")
                 out.write(buffer, 0, n)
             }
+            // A whole record ends without the extra byte: one that used it up was cut off.
+            if (inflater.remaining == 0) throw GeneralSecurityException("not a whole record")
             return out.toByteArray()
         } catch (_: DataFormatException) { throw GeneralSecurityException("not a record") } finally { inflater.end() }
     }

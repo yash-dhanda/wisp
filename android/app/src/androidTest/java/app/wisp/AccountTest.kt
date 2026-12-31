@@ -17,10 +17,13 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import kotlin.concurrent.thread
 import java.util.Base64
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -123,6 +126,12 @@ class AccountTest {
         SystemClock.sleep(500)
         val pic = ui.takeScreenshot() ?: return
         File(app.filesDir, "shots").apply { mkdirs() }.let { File(it, "$name.png") }.outputStream().use { pic.compress(Bitmap.CompressFormat.PNG, 90, it) }
+    }
+
+    /** A test that failed leaves its account and profiles: the next one starts without them. */
+    @Before fun startClean() {
+        ProxyNet.without = false
+        main { hub.account.noted = {}; hub.account.forgetForTest(); hub.profiles.names().forEach { hub.delete(it) } }
     }
 
     @Test fun theScreensLeadFromNothingToAnAccountAndOut() {
@@ -373,6 +382,13 @@ class AccountTest {
         @Volatile var down = false
         /** Passed to the server, but its answer never comes back. */
         @Volatile var lost: String? = null
+        /** The same for a save of this record, and the connection just drops. */
+        @Volatile var cut: String? = null
+        /** The answer to a save waits here; `held` says it is waiting. */
+        @Volatile var hold: CountDownLatch? = null
+        @Volatile var held = false
+        /** Answered in the server's place: one record, as version and sealed bytes. */
+        @Volatile var newer: Triple<String, Long, ByteArray>? = null
         private val socket = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
         val api = "http://127.0.0.1:${socket.localPort}/api/account"
 
@@ -399,9 +415,13 @@ class AccountTest {
             if (noShared && method == "PUT" && path.endsWith(AccountRecord.SHARED_ID)) return answer(409, null, """{"error":"Another version was saved first.","version":0}""".toByteArray())
             list?.takeIf { method == "GET" && path.endsWith("/records") }?.let { return answer(200, null, it.toByteArray()) }
             save?.takeIf { method == "PUT" }?.let { return answer(200, null, it.toByteArray()) }
+            newer?.takeIf { method == "GET" && path.endsWith("/records/${it.first}") }?.let { return answer(200, "${it.second}", it.third) }
+            newer?.takeIf { method == "GET" && path.endsWith("/records") }?.let { return answer(200, null, """{"records":[{"id":"${it.first}","version":${it.second}}]}""".toByteArray()) }
             if (on && method == "PUT") return answer(409, null, """{"error":"Another version was saved first.","version":0}""".toByteArray())
             val pass = listOf("Authorization", "X-Wisp-User", "X-Wisp-Version", "Content-Type").mapNotNull { k -> head.header(k)?.let { k to it } }
             Http.send(Route.Direct, method, server.removeSuffix("/api/account") + path, pass, body.takeIf { it.isNotEmpty() }).use { r ->
+                if (method == "PUT" && !path.endsWith(AccountRecord.SHARED_ID)) hold?.let { held = true; it.await(60, TimeUnit.SECONDS); held = false }
+                if (method == "PUT" && cut?.let(path::endsWith) == true) return
                 if (lost?.let(path::endsWith) == true) return answer(503, null, """{"error":"Down."}""".toByteArray())
                 answer(r.status, r.header("X-Wisp-Version"), r.bytes(8_000_000))
             }
@@ -622,6 +642,267 @@ class AccountTest {
             main { hub.removeBookmark(page) }
             cleanUp()
         }
+    }
+
+    // ---- the second review's findings (docs/android-accounts-findings.md) ----
+
+    private fun serverRecord(user: String, id: String): Map<*, *> = Device(user).let { d -> d.logIn(); d.read(id).also { d.call("POST", "/release") } }
+
+    private fun syncFails() = assertTrue("the sync says it failed", asked("a sync") { done -> hub.account.sync(done) } != null)
+
+    /** A6: a save that arrived, though its answer did not, must not count as a backup of what changed after it. */
+    private fun afterALostAnswer(change: () -> Unit, check: (Map<*, *>) -> Unit) {
+        ready()
+        Clash().use { clash ->
+            main { hub.account.api = clash.api }
+            val user = someone("l")
+            openAndBackedUp(user)
+            main { hub.sleep("work") }
+            val id = text("work", "id")!!
+            signIn("work", "sent")
+            main { hub.account.touched("work") }
+            clash.cut = id
+            syncFails()
+            clash.cut = null
+            change()
+            sync()
+            check(serverRecord(user, id))
+            loggedIn { hub.account.logIn(user, password) }
+            cleanUp()
+        }
+    }
+
+    @Test fun aSignInAfterALostAnswerIsStillBackedUp() = afterALostAnswer({ signIn("work", "later"); main { hub.account.touched("work") } }) {
+        assertEquals(listOf("sid=later"), cookies(it))
+    }
+
+    @Test fun aRenameAfterALostAnswerIsStillBackedUp() = afterALostAnswer({ main { assertTrue(hub.rename("work", "job")) } }) {
+        assertEquals("job", it["name"])
+        assertEquals(listOf("job"), hub.profiles.names())
+    }
+
+    /** A7: `name` is backed up, the server's answer waits, and `meanwhile` happens. */
+    private fun whileBeingSent(name: String, clash: Clash, meanwhile: () -> Unit) {
+        val latch = CountDownLatch(1)
+        clash.hold = latch
+        main { hub.account.sync() }
+        waitFor("the save to reach the server") { clash.held }
+        main { meanwhile() }
+        clash.hold = null
+        latch.countDown()
+        sync()
+        sync()
+    }
+
+    private fun duringASend(fresh: Boolean, meanwhile: (String) -> Unit, check: (Device, String) -> Unit) {
+        ready()
+        Clash().use { clash ->
+            main { hub.account.api = clash.api }
+            val user = someone("m")
+            openAndBackedUp(user)
+            val name = if (fresh) "fresh" else "work"
+            if (fresh) main { hub.profiles.create(name); hub.profiles.setLastUrl(name, "http://127.0.0.1:9/") } else { main { hub.sleep(name) } }
+            signIn(name, "new")
+            main { hub.account.touched(name) }
+            var id: String? = null
+            whileBeingSent(name, clash) { id = text(name, "id"); meanwhile(name) }
+            assertNull(hub.account.state.syncError)
+            val other = Device(user)
+            other.logIn()
+            check(other, id!!)
+            other.call("POST", "/release")
+            loggedIn { hub.account.logIn(user, password) }
+            cleanUp()
+        }
+    }
+
+    private fun gone(d: Device, id: String) = assertTrue("it stays deleted on the server", runCatching { d.call("GET", "/records/$id") }.isFailure)
+
+    @Test fun aNewProfileDeletedWhileBeingSentStaysDeleted() = duringASend(true, { hub.delete(it) }) { d, id ->
+        assertEquals(listOf("work"), hub.profiles.names())
+        gone(d, id)
+    }
+
+    @Test fun aSavedProfileDeletedWhileBeingSentStaysDeleted() = duringASend(false, { hub.delete(it) }) { d, id ->
+        assertEquals(emptyList<String>(), hub.profiles.names())
+        gone(d, id)
+    }
+
+    @Test fun aProfileRenamedWhileBeingSentIsSavedUnderItsNewName() = duringASend(false, { assertTrue(hub.rename(it, "job")) }) { d, id ->
+        assertEquals(listOf("job"), hub.profiles.names())
+        assertEquals("job", d.read(id)["name"])
+    }
+
+    @Test fun aProfileDeletedAfterALostFirstAnswerStaysDeleted() {
+        ready()
+        Clash().use { clash ->
+            main { hub.account.api = clash.api }
+            val user = someone("f")
+            openAndBackedUp(user)
+            main { hub.profiles.create("fresh"); hub.profiles.setLastUrl("fresh", "http://127.0.0.1:9/"); hub.account.touched("fresh") }
+            signIn("fresh", "new")
+            val latch = CountDownLatch(1)
+            clash.hold = latch
+            var first: Result<String?>? = null
+            main { hub.account.sync { first = Result.success(it) } }
+            waitFor("the save to reach the server") { clash.held }
+            val id = text("fresh", "id")!!
+            clash.cut = id
+            latch.countDown()
+            clash.hold = null
+            waitFor("that sync to end") { first != null }
+            assertTrue("its answer never came", first!!.getOrNull() != null)
+            clash.cut = null
+            main { hub.delete("fresh") }
+            sync()
+            sync()
+            assertEquals(listOf("work"), hub.profiles.names())
+            val other = Device(user)
+            other.logIn()
+            gone(other, id)
+            other.call("POST", "/release")
+            loggedIn { hub.account.logIn(user, password) }
+            cleanUp()
+        }
+    }
+
+    /** A profile the account has, not opened here yet, whose record says `change`. */
+    private fun waitingProfile(user: String, change: (MutableMap<Any?, Any?>) -> Unit): String {
+        main { hub.account.required = false; hub.profiles.create("work"); hub.profiles.setLastUrl("work", "http://127.0.0.1:9/") }
+        signIn("work", "kept")
+        makeAccount(user)
+        loggedOut()
+        val d = Device(user)
+        d.logIn()
+        val id = d.named("work")
+        d.write(id, d.records().getValue(id) + 1, LinkedHashMap<Any?, Any?>(d.read(id)).also(change))
+        d.call("POST", "/release")
+        loggedIn { hub.account.logIn(user, password) }
+        assertTrue(hub.account.pending("work"))
+        return id
+    }
+
+    private fun placeWork() {
+        var done = false
+        main { hub.account.place("work") { done = true } }
+        waitFor("the placing to end", 120) { done }
+    }
+
+    @Test fun siteStorageThatCouldNotBeWrittenStaysInTheAccount() {
+        ready()
+        main { hub.account.api = server }
+        val user = someone("q")
+        val big = "x".repeat(11_000_000) // more than a site may keep
+        val id = waitingProfile(user) { it["storage"] = listOf(listOf(site, listOf(listOf("big", big)))) }
+        placeWork()
+        assertTrue("it is not counted as put in place", hub.account.pending("work"))
+
+        // Opening says so; opening again opens it without, and the account keeps its copy.
+        main { hub.open("work") }
+        waitFor("to be told") { main { !hub.isAwake("work") && "site data" in hub.state.value.message.orEmpty() } }
+        main { hub.open("work") }
+        waitFor("it to open") { main { hub.isAwake("work") && "work" !in hub.state.value.loading } }
+        main { hub.sleep("work") }
+        sync()
+        assertTrue(serverRecord(user, id)["storage"].toString().contains(big.take(100)))
+        loggedIn { hub.account.logIn(user, password) }
+        cleanUp()
+    }
+
+    @Test fun aNewerCopyThatArrivesWhileLoginsArePlacedIsPlacedToo() {
+        ready()
+        Clash().use { clash ->
+            main { hub.account.api = clash.api }
+            val user = someone("w")
+            val many = (1..200).map { listOf("https://s$it.example.com", listOf(listOf("k", "v"))) }
+            val id = waitingProfile(user) { it["storage"] = many }
+            val d = Device(user) // the key, without taking the phone's place: read from what the phone already has
+            val root = AccountCrypto.root(user, password)
+            d.key = main { hub.account.keyForTest()!! }
+            val version = text("work", "version")!!.toLong()
+            val had = Json.read(String(AccountCrypto.openRecord(d.key, id, version, hub.profiles.fileOf("work", "account_record").readBytes()))) as Map<*, *>
+            val next = LinkedHashMap<Any?, Any?>(had)
+            next["cookies"] = (next["cookies"] as List<*>).map { c -> (c as List<*>).toMutableList().also { it[1] = "newer" } }
+            next["storage"] = emptyList<Any>()
+            var done = false
+            main { hub.account.place("work") { done = true } }
+            clash.newer = Triple(id, version + 1, AccountCrypto.sealRecord(d.key, id, version + 1, Json.write(next).toString().toByteArray()))
+            main { hub.account.sync() }
+            waitFor("the newer copy") { text("work", "version") == "${version + 1}" }
+            assertTrue("the first placing is still going", !done)
+            waitFor("both placings", 120) { done }
+            assertTrue(!hub.account.pending("work"))
+            assertEquals("sid=newer", main { cookieManager("work").getCookie("$site/") })
+            clash.newer = null
+            cleanUp()
+        }
+    }
+
+    @Test fun loggingOutWithoutTheServerAsksAboutDeletions() {
+        ready()
+        Clash().use { clash ->
+            main { hub.account.required = false; hub.account.api = clash.api; hub.profiles.create("work"); hub.profiles.create("other") }
+            makeAccount(someone("o"))
+            clash.down = true
+            main { hub.delete("other"); hub.account.logOut() }
+            waitFor("the answer to log out") { hub.account.state.busy == null && (hub.account.state.unsaved.isNotEmpty() || !hub.account.state.active) }
+            assertEquals(listOf("deleted profiles"), hub.account.state.unsaved)
+            clash.down = false
+            main { hub.account.keepProfiles() }
+            cleanUp()
+        }
+    }
+
+    @Test fun aProxiedProfileIsLeftInTheAccountByAWebViewThatCannotUseProxies() {
+        ready()
+        main { hub.account.api = server }
+        val user = someone("y")
+        main { hub.account.required = false; hub.profiles.create("work") }
+        makeAccount(user)
+        val d = Device(user)
+        d.logIn()
+        d.write("cd".repeat(16), 1, mapOf("wisp" to "1", "name" to "far", "flags" to "lock", "proxy" to listOf("socks5", "127.0.0.1", "9", "", ""), "history" to emptyList<Any>(), "cookies" to emptyList<Any>(), "storage" to emptyList<Any>()))
+        d.call("POST", "/release")
+        try {
+            ProxyNet.without = true
+            loggedIn { hub.account.logIn(user, password) }
+            assertEquals(listOf("work"), hub.profiles.names())
+            assertTrue(main { hub.state.value.message.orEmpty() }, "far" in main { hub.state.value.message.orEmpty() })
+            main { hub.open("work") }
+            waitFor("the plain profile to open") { main { hub.isAwake("work") } }
+        } finally { ProxyNet.without = false }
+        sync()
+        assertEquals("it comes once it can", listOf("far", "work"), hub.profiles.names())
+        cleanUp()
+    }
+
+    @Test fun aNewerProfileIsMarkedAsWaitingBeforeItsVersionIsWrittenDown() {
+        ready()
+        main { hub.account.api = server }
+        val user = someone("z")
+        var seen: Boolean? = null
+        main { hub.account.noted = { seen = hub.account.pending(it) } }
+        try {
+            waitingProfile(user) { }
+            assertEquals(true, seen)
+        } finally { main { hub.account.noted = {} } }
+        cleanUp()
+    }
+
+    @Test fun aSiteThatNeverAnswersIsNotCountedAsBackedUp() {
+        ready()
+        main { hub.account.api = server }
+        val user = someone("v")
+        // Written this way WebView loads it under another address, so its page never counts as the site's.
+        main { hub.account.required = false; hub.profiles.create("work"); hub.profiles.setLastUrl("work", "http://127.1:9/") }
+        signIn("work", "kept")
+        makeAccount(user)
+        assertEquals(listOf("work"), main { hub.account.notBackedUp() })
+        main { hub.account.logOut() }
+        waitFor("the answer to log out", 120) { hub.account.state.busy == null && (hub.account.state.unsaved.isNotEmpty() || !hub.account.state.active) }
+        assertEquals(listOf("work"), hub.account.state.unsaved)
+        main { hub.account.keepProfiles() }
+        cleanUp()
     }
 
     @Test fun profilesFollowTheAccountBetweenTwoDevices() {
