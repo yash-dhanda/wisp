@@ -1,6 +1,7 @@
 //! macOS-only parts. One file per feature; main.rs calls them by the names declared here.
 
 pub mod adblock;
+pub mod ask;
 pub mod downloads;
 pub mod handoff;
 pub mod mem;

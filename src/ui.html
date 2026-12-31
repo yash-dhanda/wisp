@@ -343,6 +343,13 @@
   .upd { display: flex; align-items: center; gap: 6px; margin: 6px 0 0; padding: 6px 6px 6px 12px; font-size: 12px; background: var(--layer); border-radius: var(--r-card); box-shadow: var(--card); }
   .upd[hidden] { display: none; }
   .upd span { flex: 1; min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
+  .ask { margin: 6px 0 0; padding: 10px 12px; font-size: 13px; background: var(--layer); border-radius: var(--r-card); box-shadow: var(--card); }
+  .ask b, .ask p { overflow-wrap: anywhere; }
+  .ask p { margin: 6px 0 10px; max-height: 40vh; overflow: auto; white-space: pre-wrap; }
+  .ask input[type=text] { width: 100%; box-sizing: border-box; margin: 0 0 10px; }
+  .ask label { display: block; margin: 0 0 10px; color: var(--muted); }
+  .ask div { display: flex; justify-content: flex-end; gap: 6px; }
+  .ask [hidden], .ask[hidden] { display: none; }
   .upd .btn { height: 26px; padding: 0 10px; }
   .upd .icon { width: 26px; height: 26px; color: var(--muted); }
   .opts { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; font-size: 12px; color: var(--muted); }
@@ -477,6 +484,15 @@
   <button class="btn" id="dl-show" title="Shows the file in Finder">Show</button>
   <button class="btn" id="dl-stop" title="Stops this profile's downloads">Stop</button>
   <button class="icon" id="dl-x" aria-label="Hide this" title="Hide">✕</button>
+</div>
+
+<!-- macOS: what a page asks with alert, confirm or prompt. The other engines show their own. -->
+<div id="ask" class="ask" role="alertdialog" aria-labelledby="ask-who" aria-describedby="ask-text" hidden>
+  <b id="ask-who"></b>
+  <p id="ask-text" tabindex="0"></p>
+  <input id="ask-in" type="text" aria-labelledby="ask-text" autocomplete="off" spellcheck="false">
+  <label id="ask-more"><input type="checkbox" id="ask-hush"> Stop this page from asking</label>
+  <div><button class="btn" id="ask-no">Cancel</button> <button class="btn primary" id="ask-yes">OK</button></div>
 </div>
 
 <div id="list" role="region" aria-label="Profiles"></div>
@@ -952,6 +968,37 @@
     $('dl-show').onclick = () => post('dl_show');
     $('dl-x').onclick = () => { $('dl').hidden = true; };
   }
+  // A page asks something and stands still until it is answered. `number` 0: nothing (any more).
+  let asked = { number: 0 };
+  function asks(number, name, kind, host, text, preset, again) {
+    asked = { number, name };
+    $('ask').hidden = !number;
+    if (!number) return;
+    $('ask-who').textContent = (host || 'This page') + (kind === 'alert' ? ' says:' : ' asks:');
+    $('ask-text').textContent = text;
+    $('ask-in').hidden = kind !== 'prompt';
+    $('ask-in').value = preset;
+    $('ask-no').hidden = kind === 'alert';
+    $('ask-more').hidden = !again;
+    $('ask-hush').checked = false;
+    const at = kind === 'prompt' ? $('ask-in') : $('ask-yes');
+    at.focus();
+    if (kind === 'prompt') at.select();
+  }
+  function said(yes) {
+    const number = asked.number, hush = $('ask-hush').checked ? 'hush' : '';
+    if (!number) return;
+    asks(0);
+    post(['said:' + number, yes ? 'yes' : 'no', hush, $('ask-in').value].join('\t'));
+  }
+  $('ask-yes').onclick = () => said(true);
+  $('ask-no').onclick = () => said(false);
+  $('ask').onkeydown = e => {
+    if (e.isComposing || !(e.key === 'Escape' || e.key === 'Enter' && e.target === $('ask-in'))) return;
+    e.preventDefault();
+    e.stopPropagation();
+    said(e.key === 'Enter');
+  };
   const MAC = () => document.documentElement.dataset.os === 'mac';
 
   const ICONS = {
@@ -2275,6 +2322,7 @@
           pull: x.pull !== false, updates: typeof x.updates === 'boolean' ? x.updates : null, update: typeof x.update === 'string' ? x.update : '',
           dns: Array.isArray(x.dns) && x.dns.length === 3 && typeof x.dns[0] === 'string' ? x.dns : null, busy: typeof x.busy === 'string' ? x.busy : '' };
     P = new Set(S.pinned); L = new Set(S.lite); LD = new Set(S.loading);
+    if (asked.number && asked.name !== S.active) asks(0);
     hub();
     showAds();
     $('star').disabled = !S.star;

@@ -76,6 +76,8 @@ Paste several links together and wisp offers them one at a time; none is opened 
 
 A profile is one page: a link or script that asks for a new window opens in that same page.
 Sign-in popups that report back to the page that opened them may not finish.
+On macOS a page's own questions ("Are you sure?") show in the sidebar, with the site's name; one from a profile that is not on
+screen is answered with no, and a page that keeps asking can be told to stop.
 
 ## Downloads (macOS)
 

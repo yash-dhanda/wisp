@@ -288,6 +288,9 @@ enum Msg {
     /// A DNS service the user chose was tried: its address, and why it cannot be used.
     #[cfg(windows)]
     Dns(String, Result<(), String>),
+    /// A page of this profile asks the user something (see `mac::ask`).
+    #[cfg(target_os = "macos")]
+    Ask(String, mac::ask::Question),
 }
 
 /// The app icon at 64 px, raw RGBA (assets/icon-64.rgba, rendered from assets/wisp.svg). The exe
@@ -1090,6 +1093,10 @@ impl App {
             eprintln!("downloads are off: {e}");
         }
         #[cfg(target_os = "macos")]
+        if let Err(e) = mac::ask::allow(&view, name, self.proxy.clone()) {
+            eprintln!("pages cannot ask anything: {e}");
+        }
+        #[cfg(target_os = "macos")]
         if net.is_on() {
             mac::proxy::close_side_doors(&view).map_err(|e| format!("Proxy: {e}"))?;
             mac::handoff::close(&view).map_err(|e| format!("Proxy: {e}"))?;
@@ -1134,6 +1141,8 @@ impl App {
     /// Put a profile to sleep, or stop it from waking if it is queued. Its data stays on disk,
     /// and so does the address it was on, so waking it again lands on the same page.
     fn close(&mut self, name: &str) {
+        #[cfg(target_os = "macos")]
+        mac::ask::closed(name); // first: a page that waits for an answer says nothing
         if let Some(p) = self.live.remove(name) {
             self.keep_session(name, &p.view);
             #[cfg(target_os = "macos")]
@@ -1149,6 +1158,8 @@ impl App {
     fn shut(&mut self, name: &str) {
         self.queue.retain(|n| n != name);
         self.keep_title(name);
+        #[cfg(target_os = "macos")]
+        mac::ask::closed(name);
         #[cfg(target_os = "macos")]
         if mac::downloads::closed(name) {
             let _ = self.ui.evaluate_script("$('dl').hidden = true");
@@ -1734,6 +1745,13 @@ impl App {
         if self.account_cmd(cmd, arg) || (!self.may_use() && !matches!(cmd, "ready" | "drag")) {
             return Ok(());
         }
+        // A page that waits for an answer goes nowhere else.
+        #[cfg(target_os = "macos")]
+        if matches!(cmd, "go" | "back" | "fwd" | "reload") {
+            if mac::ask::refuse(|name| self.active.as_deref() == Some(name)) {
+                let _ = self.ui.evaluate_script("asks(0)");
+            }
+        }
         match cmd {
             "open" => self.open(arg, None)?,
             "close" => self.close(arg),
@@ -1937,6 +1955,15 @@ impl App {
             "back" => drop(self.active_view().map(|v| v.evaluate_script("history.back()")).transpose()?),
             "fwd" => drop(self.active_view().map(|v| v.evaluate_script("history.forward()")).transpose()?),
             "reload" => drop(self.active_view().map(|v| v.reload()).transpose()?),
+            // The answer to a page's question: its number, "yes" or "no", "hush" or nothing, and the text.
+            #[cfg(target_os = "macos")]
+            "said" => {
+                let mut said = arg.splitn(4, '\t');
+                let number = said.next().and_then(|n| n.parse().ok()).ok_or("bad answer")?;
+                let (yes, hush) = (said.next() == Some("yes"), said.next() == Some("hush"));
+                mac::ask::reply(number, yes.then(|| said.next().unwrap_or_default()), hush);
+                self.active_view().map(WebView::focus).transpose()?;
+            }
             #[cfg(target_os = "macos")]
             "dl_stop" => drop(mac::downloads::stop(arg)),
             #[cfg(target_os = "macos")]
@@ -1955,6 +1982,17 @@ impl App {
             }
         }
         Ok(())
+    }
+
+    /// Show what a page asks. One that is not on screen is told no: its question would be about nothing the user sees.
+    #[cfg(target_os = "macos")]
+    fn page_asks(&mut self, name: &str, q: &mac::ask::Question) {
+        if self.active.as_deref() != Some(name) || !self.may_use() {
+            return mac::ask::reply(q.number, None, false);
+        }
+        let text = userscripts::js_string;
+        let _ = self.ui.focus();
+        let _ = self.ui.evaluate_script(&format!("asks({},{},{},{},{},{},{})", q.number, text(name), text(q.kind), text(&q.host), text(&q.text), text(&q.preset), q.again));
     }
 
     /// Say in the sidebar how a download of `name` stands.
@@ -2003,6 +2041,9 @@ impl App {
             self.star(),
             self.hub_extra()
         );
+        // The questions of a page that is no longer on screen are over; the sidebar hides them by itself.
+        #[cfg(target_os = "macos")]
+        mac::ask::refuse(|name| self.active.as_deref() != Some(name));
         let note = self.net_note();
         let error = if error.is_empty() { &note } else { error };
         let js = format!(
@@ -2049,6 +2090,11 @@ impl App {
                     return;
                 }
                 Ok(())
+            }
+            #[cfg(target_os = "macos")]
+            Msg::Ask(name, question) => {
+                self.page_asks(&name, &question);
+                return;
             }
             #[cfg(target_os = "macos")]
             Msg::Download(name, news) => {
@@ -2542,7 +2588,7 @@ fn main() -> Res {
             return Ok(());
         }
         #[cfg(any(windows, target_os = "macos"))]
-        ["--apptest"] | ["--apptest", "second-lock" | "proxy-change" | "share-route" | "accounts" | "upgrade" | "library" | "scripts" | "downloads" | "outside" | "screens" | "iphone" | "stress"] => {
+        ["--apptest"] | ["--apptest", "second-lock" | "proxy-change" | "share-route" | "accounts" | "upgrade" | "library" | "scripts" | "downloads" | "outside" | "asks" | "screens" | "iphone" | "stress"] => {
             if let Err(failed) = apptest::run(args.get(1).map_or("", String::as_str)) {
                 println!("FAIL {failed}");
                 std::process::exit(1);

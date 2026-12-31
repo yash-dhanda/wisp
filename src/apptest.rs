@@ -31,6 +31,9 @@ mod library;
 #[cfg(target_os = "macos")]
 #[path = "apptest/outside.rs"]
 mod outside;
+#[cfg(target_os = "macos")]
+#[path = "apptest/asks.rs"]
+mod asks;
 #[path = "apptest/scripts.rs"]
 mod scripts;
 #[cfg(target_os = "macos")]
@@ -85,6 +88,8 @@ pub fn run(only: &str) -> Check {
         #[cfg(target_os = "macos")]
         "downloads" => lab.downloads(),
         #[cfg(target_os = "macos")]
+        "asks" => lab.asks(),
+        #[cfg(target_os = "macos")]
         "outside" => lab.outside(),
         _ => lab.checks().and_then(|()| lab.bookmarks()).and_then(|()| lab.files()).and_then(|()| lab.scripts()).and_then(|()| lab.accounts(false)).and_then(|()| lab.upgrade()).and_then(|()| lab.screens()),
     };
@@ -120,7 +125,7 @@ impl Lab {
     /// Downloads, where wisp takes care of them itself, and what the system sends by itself.
     fn files(&mut self) -> Check {
         #[cfg(target_os = "macos")]
-        self.downloads().and_then(|()| self.outside())?;
+        self.downloads().and_then(|()| self.outside()).and_then(|()| self.asks())?;
         Ok(())
     }
 

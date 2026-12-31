@@ -1426,6 +1426,7 @@ mod proxy {
 
         check("netset none puts the profile to sleep, and its next page does not touch the old proxy", || {
             ui(app, "open:px-http")?;
+            settle(1000); // a page still on its way would be counted below
             let (before, loads) = (http.seen(), hits(site, "e2e-http"));
             ui(app, "netset:px-http\tnone\t\t\t\t")?;
             ensure(!dir("px-http").join("network").exists(), || "the network file is still there".into())?;
