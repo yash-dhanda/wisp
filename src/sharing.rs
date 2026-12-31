@@ -418,28 +418,39 @@ fn add_found(todo: &mut VecDeque<(String, Vec<(String, String)>)>, found: Vec<St
     *todo = first;
 }
 
-/// The cookies of the view's profile, as many as a shared profile holds.
-pub fn cookies(view: &WebView) -> Res<Vec<Cookie>> {
-    Ok(all_cookies(view)?.into_iter().take(share::COOKIES_MAX).collect())
+/// Where a profile's cookies are: a webview of it.
+pub trait Jar {
+    fn all(&self) -> Res<Vec<Cookie>>;
+    fn set(&self, c: &Cookie);
 }
 
-/// Every one of them.
-fn all_cookies(view: &WebView) -> Res<Vec<Cookie>> {
-    #[cfg(windows)]
-    let all = crate::win::cookies(view, COOKIES_LIMIT)?;
-    #[cfg(not(windows))]
-    let all: Vec<Cookie> = view.cookies()?.iter().filter_map(Cookie::from_view).collect();
-    Ok(all)
+impl Jar for WebView {
+    fn all(&self) -> Res<Vec<Cookie>> {
+        #[cfg(windows)]
+        let all = crate::win::cookies(self, COOKIES_LIMIT)?;
+        #[cfg(not(windows))]
+        let all: Vec<Cookie> = self.cookies()?.iter().filter_map(Cookie::from_view).collect();
+        Ok(all)
+    }
+
+    fn set(&self, c: &Cookie) {
+        #[cfg(windows)]
+        let put = crate::win::set_cookie(self, c);
+        #[cfg(not(windows))]
+        let put = self.set_cookie(&c.to_view());
+        let _ = put; // one it refuses is seen missing in `put_cookies`
+    }
+}
+
+/// Every cookie of the view's profile. Only what is sent to someone is cut to what a share holds.
+pub fn cookies(view: &impl Jar) -> Res<Vec<Cookie>> {
+    view.all()
 }
 
 /// Put `list` into the view's profile. How many the browser really kept.
-pub fn put_cookies(view: &WebView, list: &[Cookie]) -> Res<usize> {
+pub fn put_cookies(view: &impl Jar, list: &[Cookie]) -> Res<usize> {
     for c in list {
-        #[cfg(windows)]
-        let put = crate::win::set_cookie(view, c);
-        #[cfg(not(windows))]
-        let put = view.set_cookie(&c.to_view());
-        let _ = put; // one it refuses is seen missing below
+        view.set(c);
     }
     let kept: std::collections::HashSet<_> = cookies(view)?.into_iter().map(|c| (c.name, c.domain, c.path)).collect();
     Ok(list.iter().filter(|c| kept.contains(&(c.name.clone(), c.domain.clone(), c.path.clone()))).count())
@@ -729,7 +740,7 @@ impl App {
         let id = self.sharing.quiet_id();
         let porter = self.porter(name, id, network::locked(&self.root.join(name)))?;
         // All of them: a profile with too many is named (`sync`), never cut short and called saved.
-        let cookies = all_cookies(&porter.view)?;
+        let cookies = cookies(&porter.view)?;
         let todo = self.share_sites(name, &cookies);
         self.begin(id, name, porter, todo, false, Then::Read { cookies, reply })
     }
@@ -857,7 +868,8 @@ impl App {
         let count = self.share_count(name);
         self.share_busy("shareout", &if count.is_empty() { format!("Collecting {name}'s logins…") } else { format!("{count}collecting its logins…") });
         let porter = self.porter(name, id, network::locked(&self.root.join(name)))?;
-        let list = cookies(&porter.view)?;
+        let mut list = cookies(&porter.view)?;
+        list.truncate(share::COOKIES_MAX);
         let todo = self.share_sites(name, &list);
         self.begin(id, name, porter, todo, false, Then::Send { choice, cookies: list })
     }
@@ -1213,6 +1225,24 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_profiles_own_cookies_are_not_cut_to_what_a_share_holds() {
+        #[derive(Default)]
+        struct Fake(std::cell::RefCell<Vec<Cookie>>);
+        impl Jar for Fake {
+            fn all(&self) -> Res<Vec<Cookie>> {
+                Ok(self.0.borrow().clone())
+            }
+            fn set(&self, c: &Cookie) {
+                self.0.borrow_mut().push(c.clone());
+            }
+        }
+        let many: Vec<Cookie> = (0..share::COOKIES_MAX + 7).map(|i| Cookie { name: format!("c{i}"), domain: "example.com".into(), path: "/".into(), ..Cookie::default() }).collect();
+        let new_store = Fake::default();
+        assert_eq!(put_cookies(&new_store, &many).unwrap(), many.len(), "all that were put in are there");
+        assert_eq!(cookies(&new_store).unwrap().len(), many.len(), "a move reads them all");
+    }
 
     #[test]
     fn a_link_is_not_cancelled_directly_after_its_profile_is_gone() {
