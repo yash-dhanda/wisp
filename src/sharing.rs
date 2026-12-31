@@ -279,6 +279,12 @@ impl Sharing {
         self.job.as_ref().is_some_and(|j| j.name == name && !matches!(j.then, Then::Send { .. } | Then::Read { .. }))
     }
 
+    /// Whether the porter is at `name` with a job that goes on by that name. One that reads for the
+    /// account is not: it is given up first (`yield_read`).
+    pub fn holds(&self, name: &str) -> bool {
+        self.job.as_ref().is_some_and(|j| j.name == name && !matches!(j.then, Then::Read { .. }))
+    }
+
     /// Whether the porter puts the logins of a profile of the account in place.
     pub fn placing(&self) -> bool {
         self.job.as_ref().is_some_and(|j| matches!(j.then, Then::Place { .. }))
