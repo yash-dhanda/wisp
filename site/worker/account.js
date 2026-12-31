@@ -28,7 +28,8 @@ export class Account extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
     this.sql = ctx.storage.sql;
-    this.rate = { at: 0, n: 0 };
+    // Requests of the one device, and of all the others: those cannot use up its allowance.
+    this.rates = { mine: { at: 0, n: 0 }, others: { at: 0, n: 0 } };
   }
 
   account() {
@@ -132,18 +133,18 @@ export class Account extends DurableObject {
   /** Whether a token is of any use, asked before a big body is read. */
   async knows(token) { return !!(await this.session(token)); }
 
-  busy() {
-    const now = Date.now();
-    if (now - this.rate.at > 60_000) this.rate = { at: now, n: 0 };
-    return ++this.rate.n > 3000;
+  busy(whose) {
+    const now = Date.now(), rate = this.rates[whose];
+    if (now - rate.at > 60_000) Object.assign(rate, { at: now, n: 0 });
+    return ++rate.n > 3000;
   }
 
   /** Everything a logged-in device asks. `bytes` is a record's new content. */
   async ask(token, method, path, { body, bytes, version } = {}) {
     const s = await this.session(token);
     if (!s) return unknown(); // not counted: anybody can send these, and the allowance is the owner's
-    if (this.busy()) return no("Too many requests. Wait a minute.", 429);
     const { id, state, other, shut } = s;
+    if (this.busy(state === "active" ? "mine" : "others")) return no("Too many requests. Wait a minute.", 429);
     if (method === "GET" && path === "/state") return ok({ state, other });
     // Logging out. One that was taken over meanwhile is not forgotten: it has to be able to learn that,
     // or it keeps its profiles.

@@ -186,6 +186,20 @@ const checks = {
     await Promise.all(Array.from({ length: 24 }, async () => { while (left-- > 0) await junk.state(); }));
     assert.equal(await a.one.state(), "active");
   },
+  async "a device that was shut out cannot use up the owner's allowance"() {
+    const a = await made(), replaced = await made();
+    const thief = (await login(a, "thief")).device;
+    const owner = new Device(a.user, (await recover(a))[1].session);
+    await login(replaced, "second"); // its first device is only replaced, not shut out
+    const second = (await login(replaced, "third")).device;
+    for (const [other, mine] of [[thief, owner], [replaced.one, second]]) {
+      let left = 3001;
+      await Promise.all(Array.from({ length: 24 }, async () => { while (left-- > 0) await other.state(); }));
+      assert.equal(await mine.state(), "active");
+      assert.equal((await mine.do("GET", "/records"))[0], 200);
+      assert.equal((await other.do("GET", "/state"))[0], 429, "and what is not the one device is still limited");
+    }
+  },
   async "a made-up session is refused before its profile is read"() {
     const a = await made();
     const bytes = Buffer.alloc(6 * 1024 * 1024, "x"); // read, this would be a 400
