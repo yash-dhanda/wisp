@@ -1179,7 +1179,7 @@ impl App {
                 quiet::hidden(&p.view);
             }
             if let Some(site) = p.view.url().ok().and_then(|url| share::origin_of(&url)) {
-                self.account.seen.entry(name.to_string()).or_default().insert(site);
+                let _ = self.account.files.saw(name, &site); // lost: only sites with a cookie are asked
             }
             self.touch(name, "l");
         }
@@ -2302,8 +2302,17 @@ fn main() -> Res {
             return Ok(());
         }
         #[cfg(any(windows, target_os = "macos"))]
-        ["--apptest"] | ["--apptest", "second-lock" | "proxy-change" | "accounts" | "iphone"] => {
+        ["--apptest"] | ["--apptest", "second-lock" | "proxy-change" | "accounts" | "iphone" | "stress"] => {
             if let Err(failed) = apptest::run(args.get(1).map_or("", String::as_str)) {
+                println!("FAIL {failed}");
+                std::process::exit(1);
+            }
+            return Ok(());
+        }
+        // The wisp that the stress test kills.
+        #[cfg(any(windows, target_os = "macos"))]
+        ["--apptest", "stress-kill", root, round] => {
+            if let Err(failed) = apptest::stress::child(Path::new(root), round.parse()?) {
                 println!("FAIL {failed}");
                 std::process::exit(1);
             }

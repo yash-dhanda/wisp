@@ -21,7 +21,7 @@ use crate::{
     vault::{Secrets, Vault},
 };
 use std::{
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::HashSet,
     fs, io,
     path::Path,
     sync::mpsc::{self, Sender},
@@ -91,8 +91,6 @@ pub struct Syncing {
     look_at: Option<Instant>,
     /// Changed since a sync read them.
     touched: HashSet<String>,
-    /// The sites each profile was on since wisp started: where to look for what they saved.
-    pub seen: HashMap<String, BTreeSet<String>>,
     /// The server does not know this device any more.
     logged_out: bool,
     /// Use wisp although what the account has could not be fetched yet.
@@ -134,7 +132,6 @@ impl Syncing {
             fails: 0,
             look_at: None,
             touched: HashSet::new(),
-            seen: HashMap::new(),
             logged_out: false,
             skip: false,
             leave: Leave::No,

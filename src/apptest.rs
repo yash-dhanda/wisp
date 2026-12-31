@@ -20,6 +20,9 @@ use tao::{
     window::WindowBuilder,
 };
 
+#[path = "apptest/stress.rs"]
+pub mod stress;
+
 const LIMIT: Duration = Duration::from_secs(12);
 /// A host that exists nowhere: only a proxy that maps it to the local site can load it.
 const FAR: &str = "wisp-app-test.invalid";
@@ -57,6 +60,7 @@ pub fn run(only: &str) -> Check {
         "second-lock" => lab.second_lock(),
         "proxy-change" => lab.proxy_change(),
         "accounts" | "iphone" => lab.accounts(only == "iphone"),
+        "stress" => lab.stress(),
         _ => lab.checks().and_then(|()| lab.accounts(false)),
     };
     if result.is_err() {

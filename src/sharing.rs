@@ -778,10 +778,9 @@ impl App {
         #[cfg(not(windows))]
         let data = String::new();
         let mut all = sites(Some(place.trim()), list, &data);
-        // Where it was since wisp started, and what the account knows of it: a site can have saved
-        // something without leaving a cookie.
-        let seen = self.account.seen.get(name).into_iter().flatten().cloned();
-        for origin in seen.chain(self.known_sites(name)) {
+        // Where it was, and what the account knows of it: a site can have saved something without
+        // leaving a cookie.
+        for origin in self.account.files.seen(name).into_iter().chain(self.known_sites(name)) {
             if all.len() < SITES_MAX && !all.contains(&origin) {
                 all.push(origin);
             }

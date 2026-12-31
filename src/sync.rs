@@ -13,6 +13,7 @@
 //! - `account_sending`: version of what is on its way, and the mark of everything that was tried as
 //!   that version, so that an answer that got lost is recognised.
 //! - `account_missed`: sites whose saved data could not be put into the web view.
+//! - `account_seen`: sites it was on, to be asked for their saved data.
 //!
 //! Every write replaces a whole file, and they are in such an order that wisp can be killed between
 //! any two. **A profile is removed only by `remove`, and only for what the server said in full.**
@@ -39,6 +40,9 @@ const RECORD: &str = "account_record";
 const CHANGED: &str = "account_changed";
 const SENDING: &str = "account_sending";
 const MISSED: &str = "account_missed";
+const SEEN: &str = "account_seen";
+/// Sites remembered for a profile; as many as are asked for their saved data.
+const SEEN_MAX: usize = 200;
 /// Records fetched at the same time.
 const AT_ONCE: usize = 6;
 /// After a round that took this long, another device may have come meanwhile.
@@ -366,6 +370,23 @@ impl Files {
     pub fn miss(&self, name: &str, origins: &[String]) -> io::Result<()> {
         let file = self.root.join(name).join(MISSED);
         if origins.is_empty() { self.unlink(&file) } else { self.jot(&file, origins.join("\n").as_bytes()) }
+    }
+
+    /// The sites a profile was on: where to look for what they saved. On disk, for wisp can end
+    /// before the backup that asks them, and a site need not leave a cookie that names it.
+    pub fn seen(&self, name: &str) -> Vec<String> {
+        fs::read_to_string(self.root.join(name).join(SEEN)).unwrap_or_default().lines().map(str::to_string).collect()
+    }
+
+    /// A page of `site` was up in the profile. Newest last; the oldest go when there are too many.
+    pub fn saw(&self, name: &str, site: &str) -> io::Result<()> {
+        let mut all = self.seen(name);
+        if all.iter().any(|s| s == site) {
+            return Ok(());
+        }
+        all.push(site.to_string());
+        let from = all.len().saturating_sub(SEEN_MAX);
+        self.jot(&self.root.join(name).join(SEEN), all[from..].join("\n").as_bytes())
     }
 
     /// What the folder of a profile says about it.
