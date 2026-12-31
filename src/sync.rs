@@ -16,7 +16,8 @@
 //! - `account_seen`: sites it was on, to be asked for their saved data.
 //!
 //! The record of what belongs to no profile is in `.account/common`, with the bookmarks as they are
-//! now beside it (`bookmarks`). Its letter `e`: they were edited while they were being sent.
+//! now beside it (`bookmarks`). Its letters also: `e`, they were edited while they were being sent;
+//! `o`, the server has dropped it or gone back on it, and what is here may be the only good copy.
 //!
 //! Every write replaces a whole file, and they are in such an order that wisp can be killed between
 //! any two. **A profile is removed only by `remove`, and only for what the server said in full.**
@@ -103,6 +104,8 @@ pub struct Item {
     pub logins: bool,
     pub awake: bool,
     pub big: bool,
+    /// The shared record only: the server has less than this device saw.
+    pub older: bool,
     pub sending: Option<(u64, Vec<String>)>,
 }
 
@@ -113,7 +116,7 @@ impl Item {
 
     /// It has something the server does not have, or may not have.
     pub fn unsaved(&self) -> bool {
-        self.changed() || self.awake || self.big
+        self.changed() || self.awake || self.big || self.older
     }
 
     /// What to call it to the user.
@@ -243,7 +246,7 @@ impl Files {
         let letters = fs::read_to_string(dir.join(CHANGED)).unwrap_or_default();
         let sending = fs::read_to_string(dir.join(SENDING)).ok().and_then(|t| t.split_once(' ').and_then(|(v, m)| Some((v.parse().ok()?, m.split(' ').map(str::to_string).collect()))));
         let on = |letter| letters.contains(letter);
-        Item { name, id, version, mark, waits, used, settings: on('s'), logins: on('l'), awake: on('a'), big: on('b'), sending }
+        Item { name, id, version, mark, waits, used, settings: on('s'), logins: on('l'), awake: on('a'), big: on('b'), older: on('o'), sending }
     }
 
     /// The name of the profile whose record is `id`.
@@ -877,12 +880,23 @@ impl<D: Desk> Sync<'_, D> {
         let (items, removed) = self.desk.files(|f| Ok((f.items(), f.removed())))?;
         let mine = |id: &str| items.iter().find(|i| i.id == id);
         let mut fetch = Vec::new();
+        // No wisp deletes the shared record, and a server that keeps to its rules never has less of it
+        // than it had. One that does is not believed: nothing is taken, sent or forgotten, or an older
+        // copy would pass for a newer one from then on.
+        let seen = mine(COMMON).map_or(0, |i| i.version);
+        let back = list.get(COMMON).is_some_and(|r| r.gone) || (seen > 0 && list.get(COMMON).is_none_or(|r| r.version < seen));
+        if back {
+            self.desk.files(|f| if f.has_common() { f.note(None, "so") } else { Ok(()) })?;
+            trouble(mine(COMMON), "The server no longer has the copy this device last saw, so nothing was changed.");
+        }
         for (id, r) in &list {
+            if back && *id == COMMON {
+                continue;
+            }
             match pull(mine(id), removed.get(*id).copied(), r) {
                 Pull::Nothing => {}
                 Pull::Fetch => fetch.push(*r),
                 // Deleted elsewhere. What was never backed up goes up again instead, as a profile of its own.
-                Pull::Remove if *id == COMMON => self.desk.files(|f| f.discard(None))?,
                 Pull::Remove => {
                     // As it is now: the ones before it took time, and the user goes on.
                     let there = id.to_string();
@@ -928,7 +942,7 @@ impl<D: Desk> Sync<'_, D> {
         }
 
         // One the server does not know, not even as deleted, is new to it.
-        let lost: Vec<Option<String>> = self.desk.files(|f| Ok(f.items()))?.into_iter().filter(|i| i.version > 0 && !list.contains_key(i.id.as_str())).map(|i| i.name).collect();
+        let lost: Vec<Option<String>> = self.desk.files(|f| Ok(f.items()))?.into_iter().filter(|i| i.version > 0 && i.id != COMMON && !list.contains_key(i.id.as_str())).map(|i| i.name).collect();
         for name in lost {
             let data = self.data;
             self.desk.files(move |f| f.renew(name.as_deref(), &data, &data))?;
@@ -936,7 +950,7 @@ impl<D: Desk> Sync<'_, D> {
 
         // What changed here.
         let mut send: Vec<(Item, u64, bool)> = Vec::new();
-        for item in self.desk.files(|f| Ok(f.items()))? {
+        for item in self.desk.files(|f| Ok(f.items()))?.into_iter().filter(|i| !(back && i.id == COMMON)) {
             let there = list.get(item.id.as_str()).copied();
             let lost = there.is_none();
             let look = item.changed() || lost || goal == Goal::Full;
@@ -1131,7 +1145,9 @@ impl<D: Desk> Sync<'_, D> {
             // or deleted meanwhile is noted as changed under its new name, or as deleted.
             let name = item.name.clone();
             let Some(item) = self.desk.files(move |f| Ok(f.dir(name.as_deref()).is_dir().then(|| f.item(name))))? else { continue };
-            let why = if item.version == 0 {
+            let why = if item.older {
+                Some("The server no longer had the copy this device last saw.".to_string())
+            } else if item.version == 0 {
                 self.last_send(&item)?
             } else if item.big {
                 Some("It was too big to back up.".to_string())
@@ -2039,21 +2055,63 @@ mod tests {
         }
     }
 
+    /// Bookmarks backed up twice, and what the server kept of the first time.
+    fn saved_twice(wire: &Fake) -> (Device, (u64, Vec<u8>, bool)) {
+        let mut a = Device::new("a", account::random()).with(wire, "active");
+        mark(&a, &["old"]);
+        synced(a.sync(wire, Goal::Full));
+        let old = wire.kept.lock().unwrap().records[COMMON].clone();
+        mark(&a, &["new"]);
+        synced(a.sync(wire, Goal::Full));
+        (a, old)
+    }
+
+    fn named(end: Result<End, Fault>) {
+        let Ok(End::Synced(left)) = end else { panic!("{end:?}") };
+        assert_eq!(names(&left), [SHARED]);
+    }
+
+    /// A server that was tampered with cannot bring an older copy back, neither as it is nor after it
+    /// first left the record out or called it deleted.
     #[test]
-    fn bookmarks_the_server_lost_are_not_taken_for_saved() {
+    fn an_older_copy_of_the_bookmarks_is_refused_however_the_server_goes_about_it() {
+        type Tamper = fn(&mut Kept, (u64, Vec<u8>, bool));
+        let ways: [Tamper; 3] = [
+            |kept, old| drop(kept.records.insert(COMMON.into(), old)),
+            |kept, _| drop(kept.records.remove(COMMON)),
+            |kept, _| drop(kept.records.insert(COMMON.into(), (9, Vec::new(), true))),
+        ];
+        for (way, tamper) in ways.into_iter().enumerate() {
+            let wire = Fake::default();
+            let (mut a, old) = saved_twice(&wire);
+            tamper(&mut wire.kept.lock().unwrap(), old.clone());
+            let puts = wire.kept.lock().unwrap().puts;
+            named(a.sync(&wire, Goal::Full));
+            assert_eq!(marks(&a), ["new"], "way {way}");
+            assert_eq!(wire.kept.lock().unwrap().puts, puts, "way {way}: sent as new, it would forget what was seen");
+            assert_eq!(a.files.unsaved(), [SHARED], "way {way}: logging out asks first");
+            // Then the older copy, which by now would count as newer had anything been forgotten.
+            wire.kept.lock().unwrap().records.insert(COMMON.into(), old);
+            named(a.sync(&wire, Goal::Full));
+            assert_eq!(marks(&a), ["new"], "way {way}");
+            // Also when another device is then said to have taken over: what is only here stays.
+            wire.set(&a.token, "replaced");
+            let Ok(End::Replaced(_, left)) = a.sync(&wire, Goal::Look) else { panic!() };
+            assert_eq!(names(&left), [SHARED], "way {way}");
+            a.leave().unwrap();
+            assert_eq!(marks(&a), ["new"], "way {way}");
+        }
+    }
+
+    #[test]
+    fn a_server_that_is_right_again_is_believed_again() {
         let wire = Fake::default();
-        let mut a = with_bookmarks(&wire);
-        synced(a.sync(&wire, Goal::Full));
-        assert!(a.files.unsaved().is_empty());
-        wire.kept.lock().unwrap().records.remove(COMMON);
-        wire.lie(|method, _| (method == "PUT").then(|| Err("The connection to the server was lost.".into())));
-        assert!(a.sync(&wire, Goal::Quiet).is_err());
-        assert_eq!(a.files.unsaved(), [SHARED]);
-        a.leave().unwrap();
-        assert_eq!(bookmarks(&a).as_deref(), Some(BOOKMARKS));
-        wire.honest();
+        let (mut a, old) = saved_twice(&wire);
+        let good = wire.kept.lock().unwrap().records.insert(COMMON.into(), old).unwrap();
+        named(a.sync(&wire, Goal::Full));
+        wire.kept.lock().unwrap().records.insert(COMMON.into(), good);
         synced(a.sync(&wire, Goal::Quiet));
-        assert!(a.files.unsaved().is_empty() && wire.kept.lock().unwrap().records.contains_key(COMMON));
+        assert!(a.files.unsaved().is_empty());
     }
 
     /// Every device has the bookmarks under the one id, so "not from you any more" says nothing about ours.

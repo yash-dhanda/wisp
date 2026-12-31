@@ -70,6 +70,10 @@ need the server.
   `GET /records`, which lists deleted ones too.
 - A list of records counts only with status 200 and a `records` list whose every entry has a valid id and version. Anything else ends the
   sync with nothing changed: an unreadable answer must not look like an empty account.
+- The shared record is never deleted by a wisp and never goes back. A server that leaves it out, calls it deleted or
+  lists a lower version than the device has seen is not believed: the device takes nothing, sends nothing (sent as
+  version 1 it would forget what it has seen), keeps its copy and says so. A device that never saw the record cannot
+  tell an old copy from a new one.
 - Bookmarks, home page and search (the shared record) follow the same rules as a profile: when they could not be saved, log out names them and
   asks, and a replaced device keeps them.
 - Logins that wait sealed for a profile's first opening can only be read with the old `data` key. Before that key goes (another account,
