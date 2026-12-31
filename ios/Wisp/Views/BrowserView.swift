@@ -100,7 +100,7 @@ struct BrowserView: View {
                             .background(s.scriptRuns ? Color.accentColor : .clear, in: RoundedRectangle(cornerRadius: 7))
                     }
                     .disabled(!s.scriptCan)
-                    .accessibilityLabel("Script button")
+                    .accessibilityLabel("Page script")
                     .accessibilityValue(s.scriptRuns ? "Running" : "Off")
                 }
                 // The switcher button shows how many profiles are awake, like a browser's tab count. Held, it offers the one before.

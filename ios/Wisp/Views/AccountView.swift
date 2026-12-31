@@ -146,7 +146,9 @@ private struct ScriptButtonChoice: View {
 
     var body: some View {
         Section {
-            Toggle("Have the script button", isOn: Binding(get: { button.have }, set: { hub.setScriptButton($0) })).tint(.blue)
+            Toggle("Have it", isOn: Binding(get: { button.have }, set: { hub.setScriptButton($0) })).tint(.blue)
+        } header: {
+            Text("Script Button")
         } footer: {
             Text("wisp has a script button by the page's controls. " + scriptButtonWarning)
         }

@@ -112,7 +112,7 @@ final class FeatureScreens: XCTestCase {
         app.launch()
         for way in ["Log In", "Make an Account"] {
             tap(app.buttons[way], way)
-            let have = app.switches["Have the script button"]
+            let have = app.switches["Have it"]
             XCTAssertTrue(have.waitForExistence(timeout: 8), "\(way) does not ask")
             for _ in 0..<4 where !have.isHittable { app.swipeUp() }
             XCTAssertEqual(have.value as? String, "1", "yes is chosen")
@@ -121,7 +121,7 @@ final class FeatureScreens: XCTestCase {
             picture(way)
             if way == "Log In" { tap(app.navigationBars.buttons.element(boundBy: 0), "back") }
         }
-        let have = app.switches["Have the script button"]
+        let have = app.switches["Have it"]
         have.switches.firstMatch.tap()
         XCTAssertEqual(have.value as? String, "0")
         app.terminate()
@@ -129,7 +129,7 @@ final class FeatureScreens: XCTestCase {
         app.signUp("yash-2") // setUp has the first name
         create("work")
         go(site.base + "one")
-        XCTAssertFalse(app.buttons["Script button"].exists, "no was not kept")
+        XCTAssertFalse(app.buttons["Page script"].exists, "no was not kept")
     }
 
     func testTheScriptButtonPressesOnlyWhenAskedAndOnListedWebsites() {
@@ -138,7 +138,7 @@ final class FeatureScreens: XCTestCase {
         XCTAssertTrue(shows("/button"))
         let pressed = app.webViews.buttons["pressed"]
         XCTAssertFalse(pressed.waitForExistence(timeout: 3), "it ran unasked")
-        let button = app.buttons["Script button"]
+        let button = app.buttons["Page script"]
         XCTAssertEqual(button.value as? String, "Off")
         tap(button, "the script button")
         XCTAssertEqual(button.value as? String, "Running")
@@ -158,12 +158,41 @@ final class FeatureScreens: XCTestCase {
         tap(app.buttons["Done"], "Done")
         XCTAssertEqual(button.value as? String, "Running")
         settings()
-        let have = app.switches["Have the script button"]
+        let have = app.switches["Have it"]
         for _ in 0..<4 where !have.isHittable { app.swipeUp() }
         have.switches.firstMatch.tap()
         XCTAssertFalse(app.textFields["Paste a link"].exists, "the list is offered without the button")
         tap(app.buttons["Done"], "Done")
         XCTAssertFalse(button.exists, "the button is still there")
+    }
+
+    func testThePageMenuTheCardAndSettingsHaveWhatAndroidHas() {
+        create("work")
+        go(site.base + "one")
+        XCTAssertTrue(shows("/one"))
+        create("home")
+        tap(app.buttons["Menu"], "Menu")
+        tap(app.buttons["Page"], "Page")
+        for item in ["Forward", "Open in Another Profile", "Print or Save as PDF…"] {
+            XCTAssertTrue(app.buttons[item].waitForExistence(timeout: 5), "\(item) is missing")
+        }
+        picture("page menu")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.05, dy: 0.1)).tap()
+        settings()
+        let downloads = app.buttons["Downloads…"]
+        for _ in 0..<4 where !downloads.isHittable { app.swipeUp() }
+        XCTAssertTrue(app.switches["Search with Google"].exists, "no search switch")
+        XCTAssertTrue(app.switches["Pull down to refresh"].exists, "no pull switch")
+        tap(downloads, "Downloads")
+        XCTAssertTrue(app.navigationBars["Downloads"].waitForExistence(timeout: 5))
+        tap(app.navigationBars.buttons.element(boundBy: 0), "back")
+        tap(app.buttons["Done"], "Done")
+        button(containing: "Show profiles").tap()
+        app.buttons["card-work"].press(forDuration: 1.2)
+        tap(app.buttons["Clear Data"], "Clear Data")
+        picture("clear")
+        tap(app.buttons["Clear Data"], "Clear Data, again")
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "signed out of every site")).firstMatch.waitForExistence(timeout: 8))
     }
 
     func testAUserscriptIsInstalledRunsAndCanBeTurnedOff() {
