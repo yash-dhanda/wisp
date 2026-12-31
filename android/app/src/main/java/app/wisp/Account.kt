@@ -85,6 +85,17 @@ class Account(private val app: Application, private val context: Context, privat
     init {
         // wisp was stopped before the code was saved: it is shown again.
         if (session != null) unseen()?.let { state = state.copy(recovery = AccountCrypto.recoveryText(it.code)) }
+        // wisp was stopped while logging out. Posted: the rest of wisp is still being made.
+        if (prefs.contains(LEAVING)) main.post { finishLogOut() }
+    }
+
+    /** Take off the profiles of a log out that the server was told of. Main thread. */
+    private fun finishLogOut() {
+        val names = prefs.getStringSet(LEAVING, null) ?: return
+        hub.forgetAccountProfiles(names.filter(profiles::exists))
+        clearState() // the mark goes with it
+        state = AccountState()
+        hub.publish()
     }
 
     private fun show(change: (AccountState) -> AccountState) {
@@ -203,8 +214,11 @@ class Account(private val app: Application, private val context: Context, privat
             if (left.isNotEmpty()) { show { it.copy(unsaved = left) }; return@job }
         }
         if (session == null) return@job // another device took over during that backup
+        // Written down before the server is told: stopped in between, these must never join whoever logs in next.
+        onMain { prefs.edit().putStringSet(LEAVING, profiles.names().toSet()).commit() }
         runCatching { request("POST", "/release") }
-        onMain { hub.forgetAccountProfiles(profiles.names()); clearState(); state = AccountState(); hub.publish() }
+        releasing()
+        onMain { finishLogOut() }
     }
 
     fun keepProfiles() = show { it.copy(unsaved = emptyList()) }
@@ -297,6 +311,9 @@ class Account(private val app: Application, private val context: Context, privat
 
     internal fun forgetForTest() { clearState(); keepDraft(null); state = AccountState() }
 
+    /** A test stops wisp here, with the server told and the profiles not yet taken off. */
+    internal var releasing: () -> Unit = {}
+
     /** A test looks at a profile just after a newer version of it is written down. */
     internal var noted: (String) -> Unit = {}
 
@@ -345,6 +362,7 @@ class Account(private val app: Application, private val context: Context, privat
     // ---- logging in ----
 
     private fun signedIn(user: String, token: String, key: ByteArray) {
+        onMain { finishLogOut() }
         if (data?.contentEquals(key) != true) { onMain { for (n in profiles.names()) unlink(n); clearState() } }
         data = key
         session = token
@@ -805,6 +823,7 @@ class Account(private val app: Application, private val context: Context, privat
     private fun <T> onMain(work: () -> T): T = if (Looper.myLooper() == Looper.getMainLooper()) work() else await { done -> done(work()) }
 
     private companion object {
+        const val LEAVING = "leaving"
         const val BOOKMARKS = "the bookmarks" // no profile can have a space in its name
         const val NONSENSE = "The server's answer made no sense."
         const val RETRY_MS = 5_000L

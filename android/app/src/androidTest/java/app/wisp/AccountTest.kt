@@ -131,7 +131,7 @@ class AccountTest {
     /** A test that failed leaves its account and profiles: the next one starts without them. */
     @Before fun startClean() {
         ProxyNet.without = false
-        main { hub.account.noted = {}; hub.account.forgetForTest(); hub.profiles.names().forEach { hub.delete(it) } }
+        main { hub.account.noted = {}; hub.account.releasing = {}; hub.account.forgetForTest(); hub.profiles.names().forEach { hub.delete(it) } }
     }
 
     @Test fun theScreensLeadFromNothingToAnAccountAndOut() {
@@ -466,6 +466,63 @@ class AccountTest {
             assertNull(asked("the account to go") { done -> hub.account.deleteAccount(second, done) })
         }
     }
+
+    /** Account A with "work", and wisp stopped in the middle of logging out of it. Returns account B, which is empty. */
+    private fun stoppedWhileLoggingOut(): String {
+        val other = someone("z")
+        main { hub.account.required = false; hub.account.api = server }
+        makeAccount(other)
+        loggedOut()
+        main { hub.profiles.create("work") }
+        signIn("work", "kept")
+        makeAccount(someone("g"))
+        main { hub.account.releasing = { throw IllegalStateException("stopped") }; hub.account.logOut(force = true) }
+        waitFor("the stop") { hub.account.state.busy == null && hub.account.state.error != null }
+        main { hub.account.releasing = {} }
+        return other
+    }
+
+    @Test fun profilesOfALogOutThatWasCutShortNeverJoinAnotherAccount() {
+        ready()
+        val other = stoppedWhileLoggingOut()
+        loggedIn { hub.account.logIn(other, password) }
+        sync()
+        assertEquals(emptyList<String>(), hub.profiles.names())
+        val check = Device(other)
+        check.logIn()
+        assertEquals(emptyList<String>(), check.records().keys.filter { it != AccountRecord.SHARED_ID })
+        check.call("POST", "/release")
+        loggedIn { hub.account.logIn(other, password) }
+        cleanUp()
+    }
+
+    @Test fun aLogOutThatWasCutShortIsFinishedAtTheNextStart() {
+        ready()
+        stoppedWhileLoggingOut()
+        assertEquals(listOf("work"), hub.profiles.names())
+        val next = main { Account(app, app, hub) }
+        waitFor("the profiles to go") { main { hub.profiles.names().isEmpty() } }
+        assertNull(main { next.state.user })
+    }
+
+    private fun renamedOrDeletedWhileItsLoginsArePlaced(change: () -> Unit, left: List<String>) {
+        ready()
+        main { hub.account.api = server }
+        val user = someone("y")
+        val many = (1..200).map { listOf("https://s$it.example.com", listOf(listOf("k", "v"))) }
+        waitingProfile(user) { it["storage"] = many }
+        var done = false
+        main { hub.open("work"); hub.account.place("work") { done = true }; change() }
+        waitFor("the placing", 120) { done }
+        assertEquals(left, hub.profiles.names())
+        cleanUp()
+    }
+
+    @Test fun aProfileRenamedWhileItsLoginsArePlacedDoesNotComeBackEmpty() =
+        renamedOrDeletedWhileItsLoginsArePlaced({ assertTrue(hub.rename("work", "job")) }, listOf("job"))
+
+    @Test fun aProfileDeletedWhileItsLoginsArePlacedDoesNotComeBack() =
+        renamedOrDeletedWhileItsLoginsArePlaced({ hub.delete("work") }, emptyList())
 
     private fun text(name: String, f: String) = hub.profiles.fileOf(name, "account_$f").takeIf { it.isFile }?.readText()
 

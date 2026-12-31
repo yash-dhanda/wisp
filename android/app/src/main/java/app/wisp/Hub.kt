@@ -261,6 +261,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
             return publish()
         }
         if (account.pending(name) && !account.openWithout(name)) return account.place(name) {
+            if (!profiles.exists(name)) return@place // renamed or deleted meanwhile: there is nothing to open
             if (!account.pending(name)) open(name)
             else if (account.tell(name)) say("Could not put $name's site data in place. Open it again to open it without: your account keeps its copy.")
             else say("Could not put $name's logins in place.")
