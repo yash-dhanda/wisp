@@ -22,6 +22,8 @@ use tao::{
 
 #[path = "apptest/stress.rs"]
 pub mod stress;
+#[path = "apptest/upgrade.rs"]
+mod upgrade;
 
 const LIMIT: Duration = Duration::from_secs(12);
 /// A host that exists nowhere: only a proxy that maps it to the local site can load it.
@@ -40,7 +42,7 @@ struct Lab {
 type Check = Result<(), String>;
 
 /// `only`: "second-lock" only counts UDP, with the WebRTC switches left out, so that the second lock
-/// stands alone; "proxy-change" is a proxy set on a used profile; "accounts" does only that part, and "iphone" the one with wisp on an iPhone (ios/mactest.sh).
+/// stands alone; "proxy-change" is a proxy set on a used profile; "accounts" does only that part, "upgrade" the profiles of before accounts, and "iphone" the one with wisp on an iPhone (ios/mactest.sh).
 pub fn run(only: &str) -> Check {
     #[cfg(windows)]
     crate::winproxy::NO_WEBRTC_SWITCH.store(only == "second-lock", std::sync::atomic::Ordering::Relaxed);
@@ -61,8 +63,9 @@ pub fn run(only: &str) -> Check {
         "proxy-change" => lab.proxy_change(),
         "accounts" | "iphone" => lab.accounts(only == "iphone"),
         "stress" => lab.stress(),
+        "upgrade" => lab.upgrade(),
         "share-route" => lab.share_route(),
-        _ => lab.checks().and_then(|()| lab.accounts(false)),
+        _ => lab.checks().and_then(|()| lab.accounts(false)).and_then(|()| lab.upgrade()),
     };
     if result.is_err() {
         eprintln!("site: {:#?}", lab.site.seen());

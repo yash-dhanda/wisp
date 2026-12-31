@@ -12,6 +12,15 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// An account that was asked of the server and whose answer has not come.
+#[derive(Clone, PartialEq)]
+pub struct Draft {
+    /// As the server knows it (`account::username`).
+    pub user: String,
+    pub data: Key,
+    pub recovery: Recovery,
+}
+
 #[derive(Clone, Default, PartialEq)]
 pub struct Secrets {
     /// None: logged out, but profiles that are still here may be locked with `data`.
@@ -22,6 +31,9 @@ pub struct Secrets {
     pub old: Option<Key>,
     /// The recovery code of an account made here, until the user said it is saved.
     pub recovery: Option<Recovery>,
+    /// Kept from before an account is asked for: the server can make it and the answer get lost, and
+    /// its recovery code is nowhere else.
+    pub draft: Option<Draft>,
 }
 
 pub struct Vault {
@@ -44,14 +56,19 @@ impl Vault {
             data: bytes("data").and_then(|b| b.try_into().ok()),
             old: bytes("old").and_then(|b| b.try_into().ok()),
             recovery: bytes("recovery").and_then(|b| b.try_into().ok()),
+            draft: all.get("draft_user").and_then(Json::str).and_then(|user| {
+                Some(Draft { user: user.to_string(), data: bytes("draft_data")?.try_into().ok()?, recovery: bytes("draft_recovery")?.try_into().ok()? })
+            }),
         })
     }
 
     pub fn save(&self, secrets: &Secrets) -> io::Result<()> {
         fs::create_dir_all(&self.dir)?;
         let all = [("session", secrets.session.clone()), ("data", secrets.data.map(|k| b64(&k))), ("old", secrets.old.map(|k| b64(&k))), ("recovery", secrets.recovery.map(|k| b64(&k)))];
-        // Every value is base64url, so none needs escaping.
-        let all: Vec<String> = all.into_iter().filter_map(|(key, value)| Some(format!("\"{key}\":\"{}\"", value?))).collect();
+        let draft = secrets.draft.as_ref();
+        let draft = [("draft_user", draft.map(|d| d.user.clone())), ("draft_data", draft.map(|d| b64(&d.data))), ("draft_recovery", draft.map(|d| b64(&d.recovery)))];
+        // Every value is base64url or a username (a-z, 0-9, . _ -), so none needs escaping.
+        let all: Vec<String> = all.into_iter().chain(draft).filter_map(|(key, value)| Some(format!("\"{key}\":\"{}\"", value?))).collect();
         store::write(&self.dir, format!("{{{}}}", all.join(",")).as_bytes())
     }
 
@@ -167,7 +184,7 @@ mod tests {
         let vault = Vault::new(&dir);
         assert!(vault.load().unwrap() == Secrets::default(), "nothing yet");
         let token = b64(&random::<32>());
-        let all = Secrets { session: Some(token.clone()), data: Some(random()), old: Some(random()), recovery: Some(random()) };
+        let all = Secrets { session: Some(token.clone()), data: Some(random()), old: Some(random()), recovery: Some(random()), draft: Some(Draft { user: "a.b_c-1".into(), data: random(), recovery: random() }) };
         vault.save(&all).unwrap();
         assert!(Vault::new(&dir).load().unwrap() == all);
         for file in fs::read_dir(&dir).unwrap().flatten() {

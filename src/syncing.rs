@@ -18,7 +18,7 @@ use crate::{
     sharing::{self, Then, put_cookies},
     sync::{About, Desk, End, Files, Goal, Held, Item, Now, Place, SHARED, Sync, Trouble},
     userscripts::js_string,
-    vault::{Secrets, Vault},
+    vault::{Draft, Secrets, Vault},
 };
 use std::{
     collections::HashSet,
@@ -60,14 +60,6 @@ enum Leave {
     Asking(Vec<String>, String),
 }
 
-/// An account being made: with the same keys again if the answer of the first try got lost.
-#[derive(Clone)]
-struct Draft {
-    user: String,
-    data: Key,
-    recovery: Recovery,
-}
-
 /// A profile to open once the one before has its logins: name, whether to show it, and where.
 type Wish = (String, bool, Option<String>);
 
@@ -96,7 +88,6 @@ pub struct Syncing {
     /// Use wisp although what the account has could not be fetched yet.
     skip: bool,
     leave: Leave,
-    draft: Option<Draft>,
     wish: Option<Wish>,
     /// The user quit: until when the last changes may still be sent.
     quit: Option<Instant>,
@@ -135,7 +126,6 @@ impl Syncing {
             logged_out: false,
             skip: false,
             leave: Leave::No,
-            draft: None,
             wish: None,
             quit: None,
             busy: "",
@@ -889,10 +879,11 @@ impl App {
             return Ok(true);
         }
         a.secrets.session = Some(e.session);
-        a.secrets.recovery = e.recovery;
+        // Also when it is a login that finds the account that was asked for before: its code was never shown.
+        let drafted = a.secrets.draft.take().filter(|d| d.data == e.data).map(|d| d.recovery);
+        a.secrets.recovery = e.recovery.or(drafted);
         a.about = About { user: e.user, device: e.device, place: Place::Here, other: None, synced: if again { a.about.synced } else { 0 }, first: !made && !again };
         a.keep();
-        a.draft = None;
         a.leave = Leave::No;
         (a.error, a.note) = (String::new(), String::new());
         a.troubles.clear();
@@ -1038,9 +1029,13 @@ impl App {
                 self.account.key_ready()?;
                 let user = account::username(user)?;
                 good_password(password)?;
-                let tried = self.account.draft.take().filter(|d| d.user == user);
+                // With the same keys again if the answer of the first try got lost.
+                let tried = self.account.secrets.draft.clone().filter(|d| d.user == user);
                 let (draft, password, again) = (tried.clone().unwrap_or_else(|| Draft { user, data: account::random(), recovery: account::random() }), password.clone(), tried.is_some());
-                self.account.draft = Some(draft.clone());
+                // Kept before it is asked for: once the server has it, this is the only place with its code.
+                let secrets = Secrets { draft: Some(draft.clone()), ..self.account.secrets.clone() };
+                self.account.vault.save(&secrets).map_err(|e| format!("wisp could not keep the new account's keys on this device: {e}"))?;
+                self.account.secrets = secrets;
                 self.account_ask("Making your account…", move |wire| make(&wire, &draft, again, &password, device_name()), App::account_entered)
             }
             ("acct_login", [user, password]) if out => {
