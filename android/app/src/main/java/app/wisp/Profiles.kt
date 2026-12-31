@@ -178,7 +178,7 @@ class Profiles(val root: File) {
     fun setDns(url: String?) { val f = File(root, ".dns"); if (url == null) f.delete() else f.writeText(url) }
 
     /** The websites the script button always runs on: the app's, not a profile's, and kept on this device only. */
-    fun scriptSites(): List<String> = File(root, ".script_sites").takeIf { it.isFile }?.let { f -> runCatching { f.readLines() }.getOrNull() }?.filter { it.isNotBlank() } ?: emptyList()
+    fun scriptSites(): List<String> = readKept(File(root, ".script_sites"))?.lines()?.filter { it.isNotBlank() } ?: emptyList()
 
     fun saveScriptSites(list: List<String>) { File(root, ".script_sites").writeText(list.joinToString("\n")) }
 

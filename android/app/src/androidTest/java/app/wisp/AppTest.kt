@@ -688,20 +688,22 @@ class AppTest {
         assertFalse(state.scriptRunning)
         tap("Close console")
         waitFor("the console to close") { !shows("the page says hello") && pageHeight() == full }
-        menu("Settings"); waitFor("the switch") { shows("Script button") }
-        shot("63-settings")
-        tap("Websites where it always runs"); type(0, stage.near("/anything")); tap("Add")
+        menu("Settings"); tap("Script button…"); waitFor("the switch") { shows("Have the script button") }
+        shot("63-script-button")
+        type(0, stage.near("/anything")); tap("Add")
         waitFor("the website in the list") { state.scriptSites == listOf(stage.address) }
         shot("64-websites")
         tap("Remove ${stage.address}"); waitFor("it to go") { state.scriptSites.isEmpty() }
-        tap("Done")
+        tap("Have the script button", starts = true); waitFor("the button to be gone") { !state.scriptButton }
+        tap("Have the script button", starts = true); waitFor("the button to be back") { state.scriptButton }
+        tap("Close")
         // The switch on the screen where an account is made: on, and it takes the button away when off.
         main { hub.account.required = true; hub.publish() }
         try {
-            tap("Make an account"); waitFor("the switch") { shows("Script button") }
+            tap("Make an account"); waitFor("the switch") { shows("Have the script button") }
             shot("65-signup")
-            tap("Script button", starts = true); waitFor("it to be off") { !state.scriptButton }
-            tap("Script button", starts = true); waitFor("it to be on") { state.scriptButton }
+            tap("Have the script button", starts = true); waitFor("it to be off") { !state.scriptButton }
+            tap("Have the script button", starts = true); waitFor("it to be on") { state.scriptButton }
         } finally { main { hub.account.required = false; hub.publish() } }
     }
 

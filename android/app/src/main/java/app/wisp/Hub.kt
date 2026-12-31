@@ -234,8 +234,9 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
     private var offerGen = 0
     private var fullscreenOn = false
     // ---- the script button and the console (state) ----
-    private var buttonOn = profiles.setting("script_button") != 0L
-    private var buttonSites = profiles.scriptSites()
+    // Either that cannot be read: it may say "off", so nothing runs, and nothing is written over it.
+    private var buttonOn = runCatching { profiles.setting("script_button") != 0L }.getOrDefault(false)
+    private var buttonSites = runCatching { profiles.scriptSites() }.getOrDefault(emptyList())
     /** Per profile: what a click of the button chose, and on which website. Gone when the profile leaves it. */
     private val clicked = HashMap<String, Pair<String, Boolean>>()
     private val _consoleSeq = MutableStateFlow(0L)
@@ -1017,15 +1018,17 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
 
     /** Add the website of a pasted link to the list. Returns why not, or null. */
     fun addScriptSite(typed: String): String? {
-        val host = listedHost(typed) ?: return "That is not a website address."
-        saveScriptSites((buttonSites + host).distinct().sorted(), host)
+        val host = listedHost(typed) ?: return "That is not the address of a website."
+        saveScriptSites(host) { (it + host).distinct().sorted() }
         return null
     }
 
-    fun removeScriptSite(host: String) = saveScriptSites(buttonSites - host, host)
+    fun removeScriptSite(host: String) = saveScriptSites(host) { it - host }
 
-    private fun saveScriptSites(next: List<String>, changed: String) {
-        runCatching { profiles.saveScriptSites(next) }.onFailure { message = "Could not save the list: ${it.message}"; return publish() }
+    private fun saveScriptSites(changed: String, change: (List<String>) -> List<String>) {
+        // Read again first: a list that cannot be read is not written over.
+        val next = runCatching { change(profiles.scriptSites()).also(profiles::saveScriptSites) }
+            .getOrElse { message = "Could not save the list: ${it.message}"; return publish() }
         buttonSites = next
         for (n in live.keys.toList()) { if (clicked[n]?.first == changed) clicked.remove(n); syncButton(n) }
         publish()

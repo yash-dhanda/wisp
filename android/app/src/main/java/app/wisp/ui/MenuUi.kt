@@ -53,7 +53,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.wisp.Hub
 import app.wisp.HubState
-import app.wisp.SCRIPT_BUTTON_ABOUT
 import app.wisp.dnsLabel
 import app.wisp.formatBytes
 import app.wisp.hostOf
@@ -144,7 +143,7 @@ fun Menu(hub: Hub, s: HubState, onFind: () -> Unit, onConsole: () -> Unit, onBat
     }
     if (accountOpen) AccountDialog(hub, s.account) { accountOpen = false }
     if (pagesOpen) PagesScreen(hub, s) { pagesOpen = false }
-    if (sitesOpen) ScriptSitesDialog(hub, s.scriptSites) { sitesOpen = false }
+    if (sitesOpen) ScriptButtonDialog(hub, s.scriptButton, s.scriptSites) { sitesOpen = false }
     if (dnsOpen) DnsDialog(hub, s.dns) { dnsOpen = false }
     if (scriptsOpen) ScriptsScreen(hub, s) { scriptsOpen = false }
     if (dataOpen && active != null) DataDialog(hub, s, active) { dataOpen = false }
@@ -160,8 +159,7 @@ private fun Settings(hub: Hub, s: HubState, onBattery: () -> Unit, onDefault: ()
     Line("Make wisp the default browser", "Links from other apps then ask which profile to open them in", onClick = onDefault)
     Toggle("Search with Google", "Off: DuckDuckGo", s.google) { hub.setGoogle(it) }
     Line("DNS: ${dnsLabel(s.dns)}", "Who finds the address of a site, for profiles without a proxy", onClick = onDns)
-    Toggle("Script button", SCRIPT_BUTTON_ABOUT, s.scriptButton) { hub.setScriptButton(it) }
-    if (s.scriptButton) Line("Websites where it always runs", if (s.scriptSites.isEmpty()) "None" else s.scriptSites.joinToString(), onClick = onSites)
+    Line("Script button…", if (!s.scriptButton) "Off" else if (s.scriptSites.isEmpty()) "Runs where you click it" else "Runs where you click it, and on ${s.scriptSites.joinToString()}", onClick = onSites)
     Toggle("Pull down to refresh", "At the top of a page", s.pullRefresh) { hub.setPull(it) }
     Toggle("Count data for every profile", "Profiles with a proxy are always counted", s.countAll) { hub.setCountAll(it) }
     Toggle("Check for updates", "wisp asks browser.yashnas.xyz directly, not through a profile's proxy", s.updateChecks) { hub.setUpdateChecks(it) }

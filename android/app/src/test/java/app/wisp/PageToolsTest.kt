@@ -12,6 +12,8 @@ class PageToolsTest {
         assertEquals("a.shop.example", listedHost("http://me:pw@a.shop.example:8080/"))
         assertEquals("xn--bcher-kva.example", listedHost("https://bücher.example/"))
         assertEquals("::1", listedHost("http://[::1]:80/"))
+        assertEquals("www.com", listedHost("https://www.com/"))
+        assertNull(listedHost("shop"))
     }
 
     @Test fun whatIsNoWebsiteIsRefused() {

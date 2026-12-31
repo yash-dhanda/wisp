@@ -53,6 +53,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import app.wisp.Hub
+import app.wisp.SCRIPT_BUTTON_ABOUT
 
 /** The console at the bottom of the page: what the page of `profile` logged, and a line of code to run in it. */
 @Composable
@@ -102,7 +103,7 @@ fun ConsolePanel(hub: Hub, profile: String, modifier: Modifier, onDrag: (Float) 
             } }
             OutlinedTextField(
                 value = code, onValueChange = { code = it }, maxLines = 3,
-                placeholder = { Text("JavaScript") },
+                placeholder = { Text("Run code") },
                 textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
                 keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Ascii, imeAction = ImeAction.Send),
                 keyboardActions = KeyboardActions(onSend = { run() }),
@@ -113,21 +114,24 @@ fun ConsolePanel(hub: Hub, profile: String, modifier: Modifier, onDrag: (Float) 
     }
 }
 
-/** Settings: the websites the script button always runs on. */
+/** Settings: whether to have the script button, and the websites where its script always runs. */
 @Composable
-fun ScriptSitesDialog(hub: Hub, sites: List<String>, onDone: () -> Unit) {
+fun ScriptButtonDialog(hub: Hub, have: Boolean, sites: List<String>, onDone: () -> Unit) {
     var typed by remember { mutableStateOf("") }
     var problem by remember { mutableStateOf<String?>(null) }
     fun add() { problem = hub.addScriptSite(typed); if (problem == null) typed = "" }
     AlertDialog(
         onDismissRequest = onDone,
-        title = { Text("Websites where it always runs") },
-        confirmButton = { TextButton(onClick = onDone) { Text("Done") } },
+        title = { Text("Script button") },
+        confirmButton = { TextButton(onClick = onDone) { Text("Close") } },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Paste a link: the script button runs on that host, with or without www., in every profile. The list stays on this phone.", style = MaterialTheme.typography.bodySmall)
+                Toggle("Have the script button", SCRIPT_BUTTON_ABOUT, have) { hub.setScriptButton(it) }
+                if (!have) return@Column
+                Text("Always run on these websites", style = MaterialTheme.typography.titleSmall)
+                Text("In every profile. Kept on this phone.", style = MaterialTheme.typography.bodySmall)
                 OutlinedTextField(
-                    value = typed, onValueChange = { typed = it; problem = null }, singleLine = true, label = { Text("Link") },
+                    value = typed, onValueChange = { typed = it; problem = null }, singleLine = true, label = { Text("Paste a link") },
                     keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done),
                     keyboardActions = KeyboardActions(onDone = { add() }),
                     modifier = Modifier.fillMaxWidth(),

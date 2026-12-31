@@ -13,11 +13,11 @@ fun listedHost(typed: String): String? {
     if (scheme.isNotEmpty() && scheme != "http" && scheme != "https") return null
     val host = hostOf(if (scheme.isEmpty()) "https://$t" else t)?.takeIf { it.isNotEmpty() } ?: return null
     val ascii = if (':' in host) host else runCatching { IDN.toASCII(host, IDN.ALLOW_UNASSIGNED).lowercase() }.getOrNull() ?: return null
-    return bareHost(ascii).takeIf { it.isNotEmpty() && it.all { c -> c in 'a'..'z' || c in '0'..'9' || c in ".-_:" } }
+    return bareHost(ascii).takeIf { h -> h.isNotEmpty() && h.all { it in 'a'..'z' || it in '0'..'9' || it in ".-_:" } && ('.' in h || ':' in h || h == "localhost") }
 }
 
-/** `host` as the list keeps it: with or without "www." is the same website. */
-fun bareHost(host: String) = host.removePrefix("www.")
+/** `host` as the list keeps it: with or without "www." is the same website. As on desktop, "www.com" is left whole. */
+fun bareHost(host: String) = host.removePrefix("www.").takeIf { host.startsWith("www.") && '.' in it } ?: host
 
 /**
  * What starts the script on the page if it is at `host` (see [bareHost]), and leaves any other page alone: the address is asked
@@ -25,7 +25,10 @@ fun bareHost(host: String) = host.removePrefix("www.")
  */
 fun scriptStartJs(host: String, key: String) =
     "(function(){var h=location.hostname.replace(/^\\[|\\]$/g,'').replace(/\\.$/,'').replace(/^www\\./,'');" +
-        "if(h!=='${host.filter { it != '\'' && it != '\\' }}'||window.$key)return;window.$key=" + SCRIPT_CODE + ";})()"
+        "if(h.indexOf('.')<0&&location.hostname.indexOf('www.')===0)h=location.hostname;" +
+        "if(h!=='${host.filter { it != '\'' && it != '\\' }}'||window.$key)return;window.$key=" + SCRIPT_CODE + ";" +
+        // A page left in the engine's memory stops too: coming back to it, wisp decides anew.
+        "addEventListener('pagehide',function(){clearInterval(window.$key);window.$key=0},{once:true})})()"
 
 fun scriptStopJs(key: String) = "(function(){if(window.$key){clearInterval(window.$key);window.$key=0}})()"
 

@@ -148,7 +148,7 @@ fun AccountScreen(hub: Hub, a: AccountState, profiles: Int, onCopy: (String) -> 
                     a.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                     if (!forgot) {
                         val state by hub.state.collectAsState()
-                        Toggle("Script button", SCRIPT_BUTTON_ABOUT, state.scriptButton) { hub.setScriptButton(it) }
+                        Toggle("Have the script button", "wisp has a script button by the page's controls. $SCRIPT_BUTTON_ABOUT", state.scriptButton) { hub.setScriptButton(it) }
                     }
                     Button(
                         onClick = { if (new) account.signUp(user, password) else if (forgot) account.recover(user, code, password) else account.logIn(user, password) },
