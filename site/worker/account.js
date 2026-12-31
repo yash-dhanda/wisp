@@ -173,6 +173,9 @@ export class Account extends DurableObject {
     if (!works) return no("You logged in on another device.", 403, { state, other });
     if (method === "POST" && path === "/password") {
       const a = await hash(body.auth);
+      // Sent again because the answer got lost: what it asks for is so already. Only who has the new password can ask this.
+      const acc = this.account();
+      if (!this.notTheOne(id) && same(acc.auth, a) && acc.wrapped === body.wrapped) return ok();
       const refused = await this.refuse("auth", body.old_auth, "password", id);
       if (refused) return refused;
       this.sql.exec("UPDATE account SET auth = ?, wrapped = ?", a, body.wrapped);

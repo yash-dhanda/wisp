@@ -145,7 +145,7 @@ binary values in it base64url without padding; a record's body is the sealed byt
 | `POST /recover` | user, recovery_auth, auth, wrapped, device | as login, but always `active`; the password is now the new one and every other session is shut out |
 | `GET /state` | | 200 `{state, other}`; writes nothing |
 | `POST /release` | | 200; this device logged out |
-| `POST /password` | old_auth, auth, wrapped | 200; 403 `code:"wrong"` |
+| `POST /password` | old_auth, auth, wrapped | 200, also when `auth` and `wrapped` are the account's already (the request sent again after a lost answer); 403 `code:"wrong"` |
 | `GET /records` | | 200 `{records:[{id, version, size, at, gone}]}` |
 | `GET /records/<id>` | | the bytes, `X-Wisp-Version` |
 | `PUT /records/<id>` | sealed bytes, `X-Wisp-Version: <the new version>` | 200 `{version}`; 409 `{version}` when it is not one more than the server's; 413 |

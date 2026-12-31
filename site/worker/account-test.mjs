@@ -178,6 +178,7 @@ const checks = {
     const change = (old_auth) => a.one.do("POST", "/password", JSON.stringify({ old_auth, auth: now.auth, wrapped: now.wrapped }));
     assert.equal((await change(b64rand()))[1].code, "wrong");
     assert.equal((await change(a.body.auth))[0], 200);
+    assert.equal((await change(a.body.auth))[0], 200, "asked again after a lost answer: it is done, not a wrong password");
     const r = id();
     await a.one.do("PUT", "/records/" + r, sealed(a, r, 1, "a"), 1);
     assert.equal((await a.one.do("DELETE", "", JSON.stringify({ auth: a.body.auth })))[0], 403, "not with the old password");

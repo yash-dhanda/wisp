@@ -113,6 +113,9 @@ wisp less make it higher. Watch "stored data" in the dashboard.
 
 The owner accepted: one account, or a few, can fill the free 5 GB and stop everyone's backups and share links.
 
+Share links can fill it too, without any account: one address may make 5 links of 6 MB a minute, each kept up to 7 days,
+which is 5 GB in under three hours. A smaller limit on new links, or a shorter longest life, would slow that down.
+
 Cloudflare documents a 1 GB cap per SQLite-backed Durable Object on Free and 10 GB on Paid. The account-wide Free storage limit is 5 GB across all Durable Objects. [Durable Objects limits](https://developers.cloudflare.com/durable-objects/platform/limits/)
 
 **When it is full,** writes fail with `SQLITE_FULL`; reads and deletes still work. The Worker answers 507 "wisp's server is
