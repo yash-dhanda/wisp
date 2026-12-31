@@ -169,8 +169,12 @@ no direct connection to the address was seen. Without a proxy both did connect t
 wisp's own requests on Windows use the system's TLS, which may fetch directly; through a proxy they go only to wisp's share
 server, so a website cannot choose the certificate.
 
-One iPhone test (`AccountPagesTests...ThroughItsProxy`) times out when the Mac's `.local` name does not resolve to
-127.0.0.1.
+**Full run on the Mac (2026-12-31, `next` with 5da5525):** 271 desktop tests (3 ignored), account server checks, `--selftest`
+36 plain and from the app bundle, `--apptest` 40, `accounts` 18, `second-lock` 5, `proxy-change`, `stress` 8, Windows
+`cargo check`, iPhone 391 unit tests (40 skipped: run by the other scripts, or needing real services), `accounttest.sh` 3,
+`mactest.sh`, proxy leak tests 33 (2 HTTP/3 ones skipped), all passing. `site/worker/test.mjs` stops at "the limit steps
+in" against `dev.sh`, which has no rate limits, as expected. A test site asked for by the Mac's name now also answers at
+its network address.
 
 **Found and not changed:** a quit has 10 s, enough for about 250 changed profiles (the rest go at the next backup); if wisp is
 killed during "Log out anyway", the unsaved profiles stay and would join the next account that logs in; a profile refused
