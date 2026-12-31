@@ -50,7 +50,9 @@ In this order. Nothing here is published until step 7.
    and check on the phone that the update is offered.
 
 ### Mac
-- 0.4.0 is published (2026-12-31); see HANDOFF. For the next one: a version above it (the number comes from `Cargo.toml`, shared with Windows).
+- 0.4.1 is published (2027-01-01); see HANDOFF. The next one is 0.5.0, with the console and the script button. The number
+  comes from `Cargo.toml`, shared with Windows: once it says 0.5.0, the Windows build needs `assets/wisp.res` remade.
+- Notes: the 0.5.0 part of [drafts/release-notes-mac.md](drafts/release-notes-mac.md).
 - `scripts/bundle-macos.sh`, then `--selftest` from the built app, and `--apptest`. Try it by hand as the normal app: the
   accounts build never has been.
 - Signing: it is signed for this Mac only and not notarized, so another Mac blocks it at first start. Notarizing needs a
@@ -67,6 +69,17 @@ In this order. Nothing here is published until step 7.
   `ios/project.yml`. Building the website with that file there publishes it: there is no separate switch.
 - With a sideloaded app each user signs it with their own Apple ID. The App Store would need another build (wisp uses
   private WebKit switches, which the store does not allow).
+
+## Hand test: the console and the script button
+
+On each app you release, with a test page that has a button (not a site where a press costs anything):
+
+1. The console opens (keys and menu on a computer, menu on a phone). The page stays usable, and nothing of the sidebar
+   can be inspected.
+2. The script button: nothing happens until it is clicked. Clicked, the page's first button is pressed every 2 seconds and
+   the button shows it is running. Another profile and another site stay untouched. A second click stops it.
+3. Add a website to the list: it runs there in every profile, with and without `www.`, and on no other host. Remove it: it stops.
+4. Switch the button off (settings, or the switch on the log in screen): the button is gone and the listed site is left alone.
 
 ## Hand test: a real iPhone and a real Mac
 

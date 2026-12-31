@@ -136,7 +136,7 @@ STEPS = {
 }
 
 # What the iPhone card says before anybody downloads: the two places a proxy does not reach, and what is not there.
-IPHONE_LIMITS = """<p class="small">A proxy does not cover everything on the iPhone. A site can make iOS itself fetch a certificate's missing issuer outside the proxy, and so learn your network address; only a system-wide VPN covers that. "Open in" another app uses the normal connection. In a profile with a proxy, video calls do not work. The list of functions further down is for Windows and Android, and the iPhone app does not do all of it yet.</p>"""
+IPHONE_LIMITS = """<p class="small">A proxy does not cover everything on the iPhone. A site can make iOS itself fetch a certificate's missing issuer outside the proxy, and so learn your network address; only a system-wide VPN covers that. "Open in" another app uses the normal connection. In a profile with a proxy, video calls do not work. The list of functions further down is for Windows, Mac and Android, and the iPhone app does not do all of it yet.</p>"""
 
 
 def mac_limits(version):
@@ -162,11 +162,15 @@ def about_iphone(entry):
     """The words that depend on whether there is an iPhone build to download."""
     if entry:
         return {
+            "PLATFORMS": "Windows, Mac, Android and iPhone",
+            "IPHONE_TOP": f'\n        <a class="btn quiet" data-for="ios" href="#get-ios">Download for iPhone<small>Version {entry["version"]}, {entry["size"]}</small></a>',
             "DOWNLOAD_INTRO": "Four apps with the same idea of a profile. Each uses the web engine your system already has and keeps up to date, which is why they are so small.",
             "FUNCTIONS_INTRO": "The complete list for Windows, Mac and Android, and which of them does each thing.",
             "IPHONE_ANSWER": 'Yes, for iOS 17 or newer. It is not in the App Store, so you install it yourself with your own Apple ID; <a href="#get-ios">the download says how</a>. It does not yet do everything the other apps do.',
         }
     return {
+        "PLATFORMS": "Windows, Mac and Android",
+        "IPHONE_TOP": "",
         "DOWNLOAD_INTRO": "Three apps with the same idea of a profile. Each uses the web engine your system already has and keeps up to date, which is why they are so small.",
         "FUNCTIONS_INTRO": "The complete list for Windows, Mac and Android, and which of them does each thing.",
         "IPHONE_ANSWER": "Not to download yet. An iPhone app is being made, and none is published.",
@@ -177,6 +181,13 @@ def about_iphone(entry):
 NO_ACCOUNTS_UP_TO = {"windows": "0.4.0", "android": "0.3.1", "macos": "0.3.2"}
 NAMES = {"windows": "Windows", "android": "Android", "macos": "Mac", "ios": "iPhone"}
 APPS = {"w": "Windows", "m": "Mac", "a": "Android"}  # those of the function list
+# The last release of each without the developer console and the script button.
+NO_BUTTON_UP_TO = {"windows": "0.4.0", "android": "0.3.1", "macos": "0.4.1"}
+
+
+def with_button(releases):
+    """The letters of the function list whose released app has the console and the script button."""
+    return "".join(mark for mark, pid in (("w", "windows"), ("m", "macos"), ("a", "android")) if newer(releases[pid]["version"], NO_BUTTON_UP_TO[pid]))
 
 
 def listed(names):
@@ -233,10 +244,11 @@ def windows_note(released):
     return f'      <p class="soon"><b>For Windows, this list describes version {WINDOWS_LISTED}, which is not out yet.</b> Version {released}, the one to download today, has no proxies, no profile sharing and no cookie import.</p>\n'
 
 
-def functions(accounts):
+def functions(accounts, button):
     """The list in functions.txt as HTML. `accounts` are those of "wma" whose released app has accounts: a line that
     starts with @ holds only for those, one that starts with ! only for the others. A capital W, M or A: that app has the
-    function once it is one of those."""
+    function once it is one of those. A line that starts with + is shown only for `button`, the apps that have the
+    newest functions."""
     out, group = [], None
     for line in (SITE / "functions.txt").read_text().splitlines():
         if line.startswith("# ") and " | " not in line and not line.endswith("."):
@@ -244,6 +256,9 @@ def functions(accounts):
         elif line.count(" | ") == 2 and not line.startswith("#"):
             name, on, text = line.split(" | ")
             on = "".join(c.lower() for c in on if c.islower() or c.lower() in accounts)
+            if name[0] == "+":
+                on = "".join(c for c in on if c in button)
+                name = name[1:]
             if name[0] in "@!":
                 on = "".join(c for c in on if (c in accounts) == (name[0] == "@"))
                 name = name[1:]
@@ -361,7 +376,7 @@ def main():
         "MAC_CLICKS": "" if newer(mac["version"], "0.4.0") else f"<p>A second one is open in {mac['version']}: a click on an ad link made for Apple's click measurement makes macOS ask that site for a key outside the proxy, which shows it your network address. The next version closes it. Until then, do not count on a proxy to hide your address in wisp for Mac.</p>",
         "MAC_META": f'Version {mac["version"]}, {mac["size"]}',
         "ANDROID_META": f'Version {droid["version"]}, {droid["size"]}',
-        "FUNCTIONS": windows_note(win["version"]) + functions(accounts),
+        "FUNCTIONS": windows_note(win["version"]) + functions(accounts, with_button(releases)),
         "CHANGELOG": changes.result(),
         "BUILT": f"Last changed {nice(datetime.date.today().isoformat())}.",
     }

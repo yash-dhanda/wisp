@@ -105,6 +105,28 @@ for ipa in (True, False):
         check("answer: not published", "Is there an iPhone app? Not to download yet" in text)
         check("download intro counts three", "Three apps" in text)
 
+# The console and the script button: only of an app whose released version has them.
+NEWEST = ("Developer console", "The script button", "Websites where it always runs", "A switch for the button")
+for win, mac, droid, apps in (("0.4.0", "0.4.1", "0.3.1", ""), ("0.4.0", "0.5.0", "0.3.1", "m"), ("0.5.0", "0.4.1", "0.3.1", "w"),
+                              ("0.4.0", "0.4.1", "0.4.0", "a"), ("0.5.0", "0.5.0", "0.4.0", "wma")):
+    versions = {"v": win, "android-": droid}
+    build.MAC = MAC | {"version": mac}
+    text, page = site(False, f"newest-{apps or 'none'}")
+    chips = {fn: on for on, fn in re.findall(r'<li data-on="([wma]+)"><b>([^<]+)</b>', page)}
+    for row in NEWEST:
+        check(f"newest '{apps}': '{row}' is said of those apps only", chips.get(row) == (apps or None))
+    check(f"newest '{apps}': no empty group", "<ul class=\"fns\">\n      </ul>" not in page)
+    check(f"newest '{apps}': the script button says what it presses", ("Buy, Send or Delete" in text) == bool(apps))
+build.MAC = MAC
+versions = dict(NEW)
+for ipa in (True, False):
+    text, page = site(ipa, f"top-{ipa}")
+    top = page.split('id="scene-1"')[0]
+    check(f"iPhone {ipa}: a button at the top", ('data-for="ios" href="#get-ios"' in top) == ipa)
+    check(f"iPhone {ipa}: named in the description", ("Windows, Mac, Android and iPhone" in top.split("</head>")[0]) == ipa)
+    check(f"iPhone {ipa}: named under the headline", ("a small browser for Windows, Mac, Android and iPhone" in text) == ipa)
+    check(f"iPhone {ipa}: the list is called that of three apps", "is for Windows and Android" not in text)
+
 account = " ".join(re.sub(r"<[^>]+>", " ", (build.SITE / "account.html").read_text()).split())
 worker = (build.SITE / "worker" / "account.js").read_text()
 check("account page: the 300 MB limit is gone from the server", "MAX_TOTAL" not in worker and "300 MB" not in account)

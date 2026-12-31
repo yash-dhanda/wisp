@@ -1,3 +1,28 @@
+# Release notes: Mac 0.5.0
+
+Draft, not released. The website's shorter form is `MAC` in `site/build.py`, changed together with the zip in `site/mac`.
+
+---
+
+**A developer console and a script button.**
+
+- **Developer console:** F12, Cmd+Option+I or Ctrl+Option+I, or the menu, opens the web engine's own console for the page on screen.
+- **Script button,** in the sidebar and the menu bar. It does nothing until you click it or add a website. Where it runs, every 2 seconds it enables the first disabled button and presses the first button on the page, also **Buy, Send or Delete**. A click runs it in that profile while you stay on that site; click again to stop. It does not run in frames.
+- **Websites where it always runs:** paste a link and it runs on that host, with or without `www.`, in every profile. The list stays on this Mac.
+- The log in and account screens ask whether you want the button, with the switch on. Off takes it away and the list does nothing. You can change it in settings.
+
+**Fixed**
+
+- **Proxy:** a profile opened again under other capitals ("work" and "Work") was opened twice, and a proxy given to one did not reach the other. Both are now the same profile.
+- A page could show another site's address over its own content, by asking for that site and getting no answer. The address shown is now that of the page on screen.
+- Closing wisp while a file is downloading now says so first.
+- A full disk no longer empties a profile's last page, the list of awake profiles or the zoom.
+- A profile can be renamed to the same name in other capitals.
+
+**Install:** for Apple Silicon Macs with macOS 14 or newer. wisp is not notarized by Apple, so macOS blocks it when you first open it. **To update**, quit wisp and replace the old app with the new one. Your profiles stay. The app does not look for updates.
+
+---
+
 # Release notes: Mac 0.4.1
 
 Built from 90feb58 and packed as `site/mac/wisp-macos-arm64.zip`. Published 2027-01-01 with Yash's yes. The shorter form is `MAC` in `site/build.py`. Not notarized; tested with `--selftest` and `--apptest`, not by hand as the normal app.

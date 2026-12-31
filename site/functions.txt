@@ -2,6 +2,7 @@
 # Keep it true: a line belongs here only once the released app on that system does it.
 # A line that starts with @ is shown only for the apps whose released version has accounts, one with ! only for the others.
 # A capital letter (W, M, A): that app gets the function with its first release that has accounts.
+# A line that starts with + is shown only for the apps released with the console and the script button (build.py).
 
 # Profiles
 A separate login per profile | wma | Cookies, sign-ins, site data and cache stay inside one profile. Open the same site as ten different people and none of them meet.
@@ -106,6 +107,14 @@ Userscripts | wma | Run your own JavaScript on the sites you choose. Works with 
 Install from Greasy Fork | wma | Open a script's page and install it. wisp shows what it can use and where it runs before you agree.
 Paste your own | wma | Paste a whole script and review it before it is added.
 Off for some profiles | wma | Switch a script off in the profiles that should not run it.
+
+# Script button
++The script button | wma | Like an extension's button, and nothing runs until you use it. Click it and the page in front gets a small script that every 2 seconds enables the first disabled button and presses the first button, also Buy, Send or Delete. It runs in that profile while you stay on that site, not in frames. Click again to stop.
++Websites where it always runs | wma | Paste a link and the script always runs on that host, with or without www, in every profile. Remove it to stop. The list stays on your device.
++A switch for the button | wma | The screens to log in or make an account ask whether you want it, already set to on. Off takes the button away and the list does nothing. Change it in settings at any time.
+
+# Developer tools
++Developer console | wma | Opens inside wisp, for the page in front. On a computer it is the web engine's own console: F12, Cmd Option I or Ctrl Option I on the Mac, Ctrl Shift I on Windows, or the menu. On Android it is a panel at the bottom that shows messages and errors and runs a line of code, with the page still usable above it.
 
 # Updates and privacy
 Tells you about updates | wa | wisp asks this site whether there is a newer version. Nothing is installed until you say so, and you can turn the check off.
