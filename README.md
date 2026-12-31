@@ -155,8 +155,10 @@ That makes `target/release/wisp.app`, signed ad hoc for this Mac (not notarized)
 `~/Library/Application Support/wisp/profiles`.
 
 In a profile with a proxy, WebRTC and WebTransport are off, because both send UDP around a proxy, so video calls
-do not work there. Link previews and Safe Browsing warnings are off too. wisp uses WebKit's own switches for the
-first two, which are not public API.
+do not work there. Link previews and Safe Browsing warnings are off too, and so is AirPlay. The right-click menu has
+no Search, Look Up, Translate, Share or Apple Intelligence items, Services get no selected text, and a link never
+opens another app, since each of those can connect outside the proxy. wisp uses WebKit's own switches for WebRTC,
+WebTransport and app links, which are not public API.
 
 It behaves like a Mac app:
 
