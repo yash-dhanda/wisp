@@ -203,6 +203,19 @@ class ProxyLeakTests: XCTestCase {
         XCTAssertTrue(seen.paths.contains("/tick"), "\(seen.paths)")
     }
 
+    func testAProxyThatCannotBeSavedLeavesNothingDirect() async throws {
+        try open("p", ProxySpec(), at: url("/tick.html"))
+        try await wait(3)
+        let json = hub.profiles.root.appendingPathComponent("p/proxy.json/in-the-way")
+        try FileManager.default.createDirectory(at: json, withIntermediateDirectories: true)
+        XCTAssertNotNil(hub.setProxy("p", socks))
+        try await wait(2)
+        _ = try await fetch("/_reset")
+        try await wait(5)
+        let seen = try await fetch("/_log")
+        XCTAssertEqual(seen.direct, [])
+    }
+
     func testChangingTheProxyUsesOnlyTheNewOne() async throws {
         try open("p", http, at: url("/tick.html"))
         try await wait(3)

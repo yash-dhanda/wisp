@@ -107,6 +107,17 @@ final class HubProxyTests: XCTestCase {
         XCTAssertEqual(try hub.proxies.load("work").pass, "")
     }
 
+    /// A full disk, say: the profile already counts as proxied, so the page that went direct must not stay.
+    func testAProxyThatCannotBeSavedStopsTheOpenPage() throws {
+        hub.open("p")
+        let store = try page().configuration.websiteDataStore
+        let json = hub.profiles.root.appendingPathComponent("p/proxy.json/in-the-way")
+        try FileManager.default.createDirectory(at: json, withIntermediateDirectories: true)
+        XCTAssertNotNil(hub.setProxy("p", spec))
+        XCTAssertFalse(hub.state.live.contains("p"), "the direct page is still awake")
+        XCTAssertEqual(store.proxyConfigurations.count, 1, "its store still goes direct")
+    }
+
     func testTestingADeadProxyFailsInsteadOfGoingDirect() async throws {
         let (ok, why) = await testProxy(spec)
         XCTAssertFalse(ok, why)

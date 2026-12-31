@@ -520,6 +520,8 @@ final class Hub: NSObject, ObservableObject {
         let spec = withSavedPass(name, typed)
         do { try proxies.save(name, spec) } catch {
             relabel(name)
+            // Half saved, it counts as proxied from now on: a page that went direct must not stay.
+            if proxies.isProxied(name) { rewire(name) }
             publish()
             return error.localizedDescription
         }
