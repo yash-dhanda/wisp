@@ -42,6 +42,46 @@ impl Lab {
             lab.page_runs("clicker", "fetch('/shares?now-' + typeof navigator.share)")?;
             lab.asked("/shares?now-function", &[], 0)?;
             lab.say("del:clicker")
+        })?;
+        self.check("nor what the newer and rarer parts of a page load", |lab| {
+            let mock = relay::upstream(Kind::Socks5, lab.site.port, "alice", "s3cret");
+            let mut heard = Vec::new();
+            for proxy in [format!("socks5\t127.0.0.1\t{}\talice\ts3cret", mock.port), "none\t\t\t\t".to_string()] {
+                let ear = Outside::start()?;
+                lab.say(&format!("newprofile:rare\t{proxy}"))?;
+                // From 127.0.0.1, where a page may have a shared worker and the rest that needs a secure one.
+                lab.say(&format!("go:{}/title?Rare", lab.site.base()))?;
+                lab.until("the page", |app, _| (app.live.get("rare")?.title.1 == "Rare").then_some(()))?;
+                lab.settled("rare")?;
+                lab.page_runs("rare", &RARE.replace("EAR", &ear.base).replace("WS", &ear.base.replace("http", "ws")))?;
+                lab.idle(3000);
+                heard.push(ear.heard());
+                lab.say("del:rare")?;
+            }
+            ensure(heard[0] == 0, &format!("{} connections went round the proxy", heard[0]))?;
+            ensure(heard[1] >= 6, &format!("without a proxy only {} were heard, so this shows little", heard[1]))
         })
     }
 }
+
+/// Each to an address of the ear. What a page may not do is not done, and nothing depends on one of them.
+const RARE: &str = r#"(() => {
+const add = (tag, set, to) => { const e = document.createElement(tag); Object.assign(e, set); (to || document.head).append(e); return e; };
+const tries = [
+  () => add('script', { type: 'speculationrules', textContent: JSON.stringify({ prefetch: [{ source: 'list', urls: ['EAR/speculated'] }], prerender: [{ source: 'list', urls: ['EAR/prerendered'] }] }) }),
+  () => add('link', { rel: 'manifest', href: 'EAR/manifest.json' }),
+  () => add('style', { textContent: "@import url('EAR/imported.css'); body { cursor: url('EAR/cursor.png'), auto; background: image-set(url('EAR/set.png') 1x) } @media print { body { background: url('EAR/print.png') } }" }),
+  () => new SharedWorker(URL.createObjectURL(new Blob(["fetch('EAR/shared', {mode: 'no-cors'})"]))),
+  () => new Worker(URL.createObjectURL(new Blob(["try { importScripts('EAR/imported.js') } catch (e) {} ; new WebSocket('WS/worker-ws'); new EventSource('EAR/worker-events')"]))),
+  () => { const m = add('model', {}, document.body); m.innerHTML = "<source src='EAR/thing.usdz' type='model/vnd.usdz+zip'>"; },
+  () => { navigator.mediaSession.metadata = new MediaMetadata({ title: 'x', artwork: [{ src: 'EAR/art.png' }] }); },
+  () => { document.body.insertAdjacentHTML('beforeend', "<svg><image href='EAR/svg.png'/><use href='EAR/use.svg#a'/></svg><embed src='EAR/embedded.pdf' type='application/pdf'><input type=image src='EAR/input.png'><picture><source srcset='EAR/picture.png'><img></picture>"); },
+  () => CSS.paintWorklet && CSS.paintWorklet.addModule('EAR/paint.js'),
+  () => new AudioContext().audioWorklet.addModule('EAR/audio.js'),
+  () => import('EAR/module.js').catch(() => {}),
+  () => new FontFace('f', "url('EAR/face.woff2')").load().catch(() => {}),
+  () => { const v = add('video', { muted: true }, document.body); v.src = 'EAR/movie.mov'; v.load(); },
+  () => { const i = add('iframe', {}, document.body); i.srcdoc = "<base href='EAR/'><img src='based.png'><link rel=preconnect href='EAR'>"; },
+];
+for (const t of tries) { try { t(); } catch (e) {} }
+})()"#;
