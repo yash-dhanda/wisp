@@ -19,9 +19,10 @@ The Worker and the apps still need release approval and live-platform checks.
   carries readable logins and requires confirmation.
 - **Desktop accounts and sharing.** A confirmed logout finishes on restart before another account signs in.
   The full-account message stays distinct from the record-size error. New desktop and iPhone clients reserve a
-  share during preview, then finish the redemption after adding it. Desktop ignores new offers while it has one
-  awaiting confirmation. Opening a link from a proxied desktop page or address bar keeps the claim requests on its proxy. The Worker keeps the older take endpoint for shipped clients. A stopped app’s
-  unfinished reservation expires after five minutes.
+  share during preview, then finish the redemption after adding it. The first reservation binds the link to that
+  receiver until it expires: release does not free it, and anyone else is told it was already used (decided
+  2026-12-31, so that a copy cannot be taken unnoticed; on `next`, not deployed). Desktop ignores new offers while it has one
+  awaiting confirmation. Opening a link from a proxied desktop page or address bar keeps the claim requests on its proxy. The Worker keeps the older take endpoint for shipped clients.
 - **Windows.** The proxy-change porter queues its work and records incomplete moves for restart. A proxied
   WebView2 page cannot hand a link to another app. Windows runtime verification remains on the PC.
 - **Tests and docs.** Both clients bound or validate malformed imports and records. The account Worker has a

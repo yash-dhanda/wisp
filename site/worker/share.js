@@ -2,7 +2,7 @@
 // which browsers never send to a server. So this holds bytes it cannot read, hands them out once, and then forgets them.
 //
 //   POST   /api/share           body: the sealed bytes; X-Wisp-Hours: 1, 24 or 168  -> { id, revoke, expires }
-//   GET    /api/share/<id>      -> { size, expires }; does not use the link up
+//   GET    /api/share/<id>      -> { size, expires }; does not use the link up. Gone once somebody has reserved it
 //   POST   /api/share/<id>/take -> the bytes, and the share is gone
 //   POST   /api/share/<id>/{reserve,finish,release}  X-Wisp-Claim: a random token of the receiver
 //   DELETE /api/share/<id>      X-Wisp-Revoke: the token the sender got
@@ -15,8 +15,6 @@ const HOURS = [1, 24, 168];
 const MAGIC = "WSP1"; // every sealed profile starts with this, so the store is no use as a general file host
 const ID = /^[A-Za-z0-9_-]{22}$/;
 const CLAIM = /^[A-Za-z0-9_-]{32}$/;
-const RESERVE_MS = 5 * 60_000;
-const busy = () => json({ error: "Someone is adding this profile. Try again in a few minutes." }, 409);
 const sealed = (bytes) => new Response(bytes, { headers: { ...headers, "content-type": "application/octet-stream" } });
 
 const token = () => btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16)))).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
@@ -57,13 +55,13 @@ export class Share extends DurableObject {
   }
 
   look() {
-    const m = this.meta();
-    return m && { size: m.size, expires: m.expires };
+    const m = !this.claim() && this.meta();
+    return m ? { size: m.size, expires: m.expires } : null;
   }
 
   claim() {
     if (!this.sql.exec("SELECT 1 FROM sqlite_master WHERE name = 'claim'").toArray().length) return null;
-    return this.sql.exec("SELECT token, until, finished FROM claim").toArray()[0] ?? null;
+    return this.sql.exec("SELECT token, finished FROM claim").toArray()[0] ?? null;
   }
 
   bytes(size) {
@@ -73,45 +71,47 @@ export class Share extends DurableObject {
     return out;
   }
 
-  /** Receivers that support retry keep the bytes here until they finish adding the profile. */
+  /**
+   * Receivers that can retry keep the bytes here until they finish adding the profile. The link is theirs from the first
+   * reservation until it expires: anybody else hears that it was used, so a copy cannot be taken without the person
+   * the link was meant for noticing.
+   */
   reserve(token) {
     const m = this.meta();
     if (!m) return gone();
-    const held = this.claim(), now = Date.now();
-    if (held && held.until > now && held.token !== token) return busy();
-    this.sql.exec("CREATE TABLE IF NOT EXISTS claim (token TEXT, until INTEGER, finished INTEGER)");
-    this.ctx.storage.transactionSync(() => {
-      this.sql.exec("DELETE FROM claim");
-      this.sql.exec("INSERT INTO claim VALUES (?, ?, 0)", token, Math.min(m.expires, now + RESERVE_MS));
-    });
+    const held = this.claim();
+    if (held && held.token !== token) return gone();
+    if (!held) {
+      this.ctx.storage.transactionSync(() => {
+        this.sql.exec("CREATE TABLE IF NOT EXISTS claim (token TEXT, until INTEGER, finished INTEGER)");
+        this.sql.exec("INSERT INTO claim VALUES (?, ?, 0)", token, m.expires);
+      });
+    }
     return sealed(this.bytes(m.size));
   }
 
   finish(token) {
-    const held = this.claim(), m = this.meta();
-    if (held?.token !== token || held.until <= Date.now()) return m ? busy() : gone();
+    const held = this.claim();
+    if (held?.token !== token) return gone();
     if (held.finished) return json({ taken: true });
-    if (!m) return gone();
+    if (!this.meta()) return gone();
     this.ctx.storage.transactionSync(() => {
       this.sql.exec("DELETE FROM meta");
       this.sql.exec("DELETE FROM part");
-      this.sql.exec("UPDATE claim SET until = ?, finished = 1", m.expires);
+      this.sql.exec("UPDATE claim SET finished = 1");
     });
     return json({ taken: true });
   }
 
-  release(token) {
-    const held = this.claim();
-    if (held?.token === token && !held.finished) this.sql.exec("DELETE FROM claim");
+  /** Apps say this when a preview is closed. The link stays bound to them: freeing it would let a copy go unnoticed. */
+  release() {
     return json({ released: true });
   }
 
   /** Older receivers still take the bytes in one step. */
   take() {
     const m = this.meta();
-    if (!m) return gone();
-    const held = this.claim();
-    if (held && held.until > Date.now()) return busy();
+    if (!m || this.claim()) return gone();
     const out = this.bytes(m.size);
     this.wipe();
     return sealed(out);
@@ -171,7 +171,7 @@ export async function share(request, env) {
     if (CLAIM.test(claim)) {
       if (action === "reserve") return stub.reserve(claim);
       if (action === "finish") return stub.finish(claim);
-      if (action === "release") return stub.release(claim);
+      if (action === "release") return stub.release();
     }
   }
   if (request.method === "DELETE" && action === undefined) {

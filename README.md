@@ -52,8 +52,9 @@ keeps its login there asks again. wisp says all this first and makes no link unt
 trust the person.
 
 The copy is encrypted on your PC (AES-256-GCM). `browser.yashnas.xyz` holds the sealed bytes; the key is
-in the part of the link after `#`, which browsers never send to a server. A link works once, expires after 1 hour, 1 day or 7 days, and can be cancelled until then.
-The desktop and iPhone apps use it up when they finish adding the profile. It cannot be taken back after it was
+in the part of the link after `#`, which browsers never send to a server. A link works once, expires after 1 hour, 1 day or 7 days, and can be cancelled until it is used. It belongs to
+whoever opens it first: anyone who tries after that is told it was already used, also when the first one closed it
+without adding the profile. It cannot be taken back after it was
 opened: sign out of all devices on the sites themselves. To open one, paste it in the address box or in
 "Add a shared profile...". wisp shows what is inside before it adds anything. If the owner's proxy was
 left out, the copy opens nothing until it has a proxy of its own or is told to go without.

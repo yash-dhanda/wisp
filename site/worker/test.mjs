@@ -39,14 +39,26 @@ if (noRateLimit) {
   const [, c] = await make(sealed(100));
   const claim = (key, action) => api(`/${c.id}/${action}`, { method: "POST", headers: { "x-wisp-claim": key } });
   const one = "A".repeat(32), two = "B".repeat(32);
-  assert.equal((await claim(one, "reserve")).status, 200);
-  assert.equal((await claim(two, "reserve")).status, 409, "another receiver waits");
-  assert.equal((await api(`/${c.id}/take`, { method: "POST" })).status, 409, "an older client waits too");
-  assert.equal((await claim(one, "release")).status, 200, "a failed import gives the link back");
-  assert.equal((await claim(two, "reserve")).status, 200);
-  assert.equal((await claim(two, "finish")).status, 200);
-  assert.equal((await claim(two, "finish")).status, 200, "a lost reply can be retried");
-  assert.equal((await claim(one, "reserve")).status, 404, "no copy remains");
+  // A link is bound to whoever reserves it first: nobody can take a copy and hand the link on unnoticed.
+  const used = async (r, why) => { const got = await r; assert.equal(got.status, 404, why); assert.match((await got.json()).error, /already used/, why); };
+  const whole = async (r) => Buffer.from(await (await r).arrayBuffer()).length;
+  assert.equal(await whole(claim(one, "reserve")), 100);
+  await used(claim(two, "reserve"), "another receiver is told the link was used");
+  await used(api(`/${c.id}/take`, { method: "POST" }), "an older client too");
+  await used(api("/" + c.id), "and looking at it");
+  assert.equal((await claim(one, "release")).status, 200);
+  await used(claim(two, "reserve"), "release does not free the link");
+  await used(api(`/${c.id}/take`, { method: "POST" }), "for an older client neither");
+  assert.equal(await whole(claim(one, "reserve")), 100, "the same receiver can try again");
+  await used(claim(two, "finish"), "only the receiver finishes");
+  assert.equal((await claim(one, "finish")).status, 200);
+  assert.equal((await claim(one, "finish")).status, 200, "a lost reply can be retried");
+  await used(claim(one, "reserve"), "no copy remains");
+  await used(claim(two, "finish"), "nor for anybody else");
+  const [, d] = await make(sealed(100));
+  assert.equal((await api(`/${d.id}/reserve`, { method: "POST", headers: { "x-wisp-claim": one } })).status, 200);
+  assert.equal((await api("/" + d.id, { method: "DELETE", headers: { "x-wisp-revoke": d.revoke } })).status, 200, "the sender can still cancel");
+  await used(api(`/${d.id}/reserve`, { method: "POST", headers: { "x-wisp-claim": one } }), "a cancelled link gives nothing");
   console.log("share store: skipped the rate-limit check (local Worker without rate limits)");
 } else {
   // The limit is five links a minute, but Cloudflare counts loosely: on the live site it steps in after about twelve. These make no link.

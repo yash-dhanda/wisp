@@ -19,7 +19,7 @@ Share a whole profile by link | wa | Logins, the open page, and the proxy if you
 A warning before every link | wa | wisp says what the other person will be able to do, and makes no link until you confirm that you trust them.
 Choose what goes along | wa | Logins, page and proxy each have their own switch.
 Sealed on your device | wa | The profile is encrypted before it leaves. The key is only in the link, so the server stores bytes it cannot read.
-Opens once, then it is gone | wa | A link lasts 1 hour, 1 day or 7 days and works one time. The server forgets the profile as soon as it is opened.
+Opens once, for one person | wa | A link lasts 1 hour, 1 day or 7 days and belongs to whoever opens it first. Anyone who tries after that is told it was already used.
 Cancel a link | wa | Until someone opens it, one click deletes the profile from the server.
 See inside before you add it | wa | The receiver sees the name, sites, cookies and proxy first, then adds the profile or throws it away.
 Import cookies | wa | Paste what a cookie extension exports as JSON, a cookies.txt file, or plain name=value pairs.
