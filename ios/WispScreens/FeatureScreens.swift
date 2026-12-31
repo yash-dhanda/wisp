@@ -106,6 +106,32 @@ final class FeatureScreens: XCTestCase {
         XCTAssertFalse(line.exists)
     }
 
+    func testMakingAnAccountAsksAboutTheScriptButton() {
+        app.terminate()
+        app.ownAccount(accounts.url) // a new home: nobody is logged in
+        app.launch()
+        for way in ["Log In", "Make an Account"] {
+            tap(app.buttons[way], way)
+            let have = app.switches["Have the script button"]
+            XCTAssertTrue(have.waitForExistence(timeout: 8), "\(way) does not ask")
+            for _ in 0..<4 where !have.isHittable { app.swipeUp() }
+            XCTAssertEqual(have.value as? String, "1", "yes is chosen")
+            XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "also Buy, Send or Delete")).firstMatch.exists,
+                          "it does not say what it presses")
+            picture(way)
+            if way == "Log In" { tap(app.navigationBars.buttons.element(boundBy: 0), "back") }
+        }
+        let have = app.switches["Have the script button"]
+        have.switches.firstMatch.tap()
+        XCTAssertEqual(have.value as? String, "0")
+        app.terminate()
+        app.launch()
+        app.signUp("yash-2") // setUp has the first name
+        create("work")
+        go(site.base + "one")
+        XCTAssertFalse(app.buttons["Script button"].exists, "no was not kept")
+    }
+
     func testTheScriptButtonPressesOnlyWhenAskedAndOnListedWebsites() {
         create("work")
         go(site.base + "button")

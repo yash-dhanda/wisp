@@ -139,6 +139,20 @@ private struct NewPasswordFields: View {
     }
 }
 
+/// Asked where one logs in or makes an account. It is the device's choice, kept at once.
+private struct ScriptButtonChoice: View {
+    let hub: Hub
+    @ObservedObject var button: ScriptButton
+
+    var body: some View {
+        Section {
+            Toggle("Have the script button", isOn: Binding(get: { button.have }, set: { hub.setScriptButton($0) })).tint(.blue)
+        } footer: {
+            Text("wisp has a script button by the page's controls. " + scriptButtonWarning)
+        }
+    }
+}
+
 /// The button that does it, busy while it does, and why it did not.
 private struct Go: View {
     let title: String
@@ -176,6 +190,7 @@ private struct MakeAccountView: View {
             Warning()
             Section { UserField(user: $user) } footer: { Text("3 to 32 of a to z, 0 to 9, dot, dash and underscore.") }
             Section { NewPasswordFields(password: $password, again: $again) } footer: { Text("\(AccountKeeper.passwordMin) characters or more.") }
+            ScriptButtonChoice(hub: account.hub, button: account.hub.scriptButton)
             Go(title: "Make the Account", busy: busy, problem: problem, action: go)
         }
         .disabled(busy)
@@ -211,6 +226,7 @@ private struct LogInView: View {
                 UserField(user: $user)
                 SecureField("Password", text: $password).textContentType(.password).submitLabel(.go).onSubmit(go).accessibilityIdentifier("password")
             }
+            ScriptButtonChoice(hub: account.hub, button: account.hub.scriptButton)
             Go(title: "Log In", busy: busy, problem: problem, action: go)
             Section { NavigationLink("Forgot Password?", value: WayIn.recover) } footer: { Text("Press Back Up on your other device first: this one gets what was last backed up, and the other is logged out. " + whatStaysBehind) }
         }
