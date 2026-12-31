@@ -455,8 +455,10 @@ impl Lab {
         })
     }
 
-    fn silent(&mut self, ear: &Ear, name: &str) -> Check {
+    fn silent(&mut self, name: &str) -> Check {
         self.check(&format!("a page behind a {name} proxy sends no UDP past it"), |lab| {
+            // An ear of its own: a profile closed just now can still be heard retrying at another one.
+            let ear = &Ear::start().ok_or("this PC has no network address")?;
             let sent = ear.count();
             lab.udp(ear, name)?;
             lab.idle(6000);
@@ -473,10 +475,10 @@ impl Lab {
         for kind in [Kind::Socks5, Kind::Http] {
             let (name, mock) = (kind.word(), relay::upstream(kind, self.site.port, "alice", "s3cret"));
             self.say(&format!("newprofile:{name}\t{name}\t127.0.0.1\t{}\talice\ts3cret", mock.port))?;
-            self.silent(&ear, name)?;
+            self.silent(name)?;
             self.say(&format!("close:{name}"))?;
             self.idle(8000);
-            self.silent(&ear, name)?;
+            self.silent(name)?;
         }
         Ok(())
     }
@@ -514,7 +516,7 @@ impl Lab {
                 lab.asked("/saw?store=kept", &["sid=secret1"], from)
             })?;
             if cfg!(windows) && let Some(ear) = &ear {
-                self.silent(ear, name)?;
+                self.silent(name)?;
             }
             if cfg!(windows) {
                 self.check(&format!("a page behind a {name} proxy reaches this PC only through it"), |lab| {
@@ -990,7 +992,9 @@ impl Lab {
             lab.until("office to be open", |app, _| app.live.contains_key("office").then_some(()))?;
             lab.settled("office")?;
             lab.click("$('o-acct').click(); $('a-to-logout').click(); $('a-logout-go').click()")?;
-            lab.shows("[A.gate, $('a-leave-ask').hidden, $('a-leave-names').textContent].join()", "leave,false,office")?;
+            // Nobody can say that the account is still there, so everything is named, and it does not say it all changed.
+            lab.shows("[A.gate, $('a-leave-ask').hidden, $('a-leave-names').textContent].join()", "leave,false,brand-newfaroffice")?;
+            lab.holds("$('a-leave-head').textContent.startsWith('The backup did not get through')")?;
             ensure(lab.app.names().len() == 3, "a profile is gone")?;
             lab.click("$('a-stay-go').click()")?;
             lab.shows("A.gate", "")?;
@@ -1048,7 +1052,7 @@ impl Lab {
             lab.act(|app| app.account.bookmarks_unsaved().map_err(|e| e.to_string()))??;
             lab.app.account.api = Some("http://127.0.0.1:9/api/account".to_string());
             lab.click("$('o-acct').click(); $('a-to-logout').click(); $('a-logout-go').click()")?;
-            lab.shows("[A.gate, $('a-leave-ask').hidden, $('a-leave-names').lastChild.textContent].join()", &format!("leave,false,{shared}"))?;
+            lab.shows("[A.gate, $('a-leave-ask').hidden, [...$('a-leave-names').children].map(li => li.textContent).find(t => t.startsWith('Bookmarks'))].join()", &format!("leave,false,{shared}"))?;
             lab.click("$('a-stay-go').click()")?;
             lab.shows("A.gate", "")?;
             lab.app.account.api = Some(api.to_string());

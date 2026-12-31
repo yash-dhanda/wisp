@@ -943,6 +943,9 @@ final class AccountKeeper: ObservableObject {
         case unsaved([String], why: String)
     }
 
+    /// The last backup did not get through, so what `logOut` names may or may not be in the account.
+    var unsure: Bool { needsLogin || !heard }
+
     func logOut(anyway: Bool = false) async -> LogOut {
         await inTurn {
             guard self.phase == .open else { return .done }

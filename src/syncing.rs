@@ -1143,6 +1143,7 @@ impl App {
             ("other", js_string(a.about.other.as_ref().map_or("", |o| &o.device))),
             ("moved", moved.to_string()),
             ("out", a.logged_out.to_string()),
+            ("unsure", (a.fails > 0).to_string()),
             ("synced", a.about.synced.to_string()),
             ("unbacked", list(&if a.logged_in() { a.unbacked() } else { Vec::new() })),
             ("open", (a.logged_in() && !self.live.is_empty()).to_string()),

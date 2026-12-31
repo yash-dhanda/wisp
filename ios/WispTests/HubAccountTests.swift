@@ -964,6 +964,7 @@ final class HubAccountTests: XCTestCase {
         let end = await p.keeper.logOut()
         guard case .unsaved(let names, let why) = end else { return XCTFail() }
         XCTAssertEqual(names, ["home", "work"], "nobody can say that the account is still there")
+        XCTAssertTrue(p.keeper.unsure, "the screen must not say that all of them have changes")
         XCTAssertEqual(why, AccountFault.offline.errorDescription)
         XCTAssertEqual(p.names.count, 2)
         let anyway = await p.keeper.logOut(anyway: true)

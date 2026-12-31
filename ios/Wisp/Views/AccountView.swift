@@ -504,7 +504,7 @@ private struct LogOutView: View {
                 Go(title: "Log Out", role: .destructive, busy: busy, problem: why.isEmpty ? nil : why) { go(anyway: false) }
             } else {
                 Section {
-                    Text("These profiles have changes that are not saved: \(unsaved.joined(separator: ", ")).").accessibilityIdentifier("unsaved")
+                    Text("\(account.unsure ? "The backup did not get through, so your account may not have these" : "These profiles have changes that are not saved"): \(unsaved.joined(separator: ", ")).").accessibilityIdentifier("unsaved")
                     if !why.isEmpty { Text(why).foregroundStyle(.red) }
                     Button("Try Again") { go(anyway: false) }
                     Button("Log Out Anyway", role: .destructive) { sure = true }
