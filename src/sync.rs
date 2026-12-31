@@ -928,6 +928,7 @@ impl<D: Desk> Sync<'_, D> {
         // As it is now, not as the list was before the download: the user may have signed in meanwhile.
         let there = id.clone();
         let now = match mine {
+            Some(_) if id == COMMON => self.desk.files(|f| Ok(Some(f.item(None))))?,
             Some(_) => self.desk.files(move |f| Ok(f.find(&there).map(|name| f.item(Some(name)))))?,
             None => None,
         };
@@ -935,7 +936,17 @@ impl<D: Desk> Sync<'_, D> {
         let mine = now.as_ref();
         let held = Held { version: r.version, mark, waits: mine.is_some_and(|i| i.waits), used: mine.is_some_and(|i| i.used), sealed };
         if id == COMMON {
-            self.desk.files(move |f| f.took(&id, &held))?;
+            let (mut held, data) = (held, self.data);
+            // Bookmarks that this account never had (`renew`: they came from another) join its own.
+            let never = mine.is_some_and(|i| i.version == 0);
+            self.desk.files(move |f| {
+                let ours = f.held(None).filter(|_| never).and_then(|h| account::open_record(&data, COMMON, h.version, &h.sealed));
+                if let Some(both) = ours.and_then(|ours| record::join(&text, &ours)) {
+                    f.note(None, "s")?; // to be sent: the mark stays the server's
+                    held.sealed = account::seal_record(&data, COMMON, held.version, &both);
+                }
+                f.took(&id, &held)
+            })?;
             return Ok(None);
         }
         if Shared::from_json(&text).is_none() {
@@ -2567,6 +2578,21 @@ mod tests {
         let id = b.files.item(Some("aaa".into())).id;
         let held = b.files.held(Some("aaa")).unwrap();
         assert!(held.waits && account::open_record(&data, &id, held.version, &held.sealed).is_some());
+    }
+
+    #[test]
+    fn bookmarks_of_another_account_join_the_ones_this_account_has() {
+        let wire = Fake::default();
+        let mut a = with_bookmarks(&wire);
+        let data = a.data;
+        let theirs = r#"{"wisp":"1","bookmarks":[["https://b.example","B"],["https://a.example","Theirs"]],"search":"google"}"#;
+        wire.kept.lock().unwrap().records.insert(COMMON.into(), (4, account::seal_record(&data, COMMON, 4, theirs), false));
+        synced(a.sync(&wire, Goal::Full));
+        let there = wire.kept.lock().unwrap().records[COMMON].clone();
+        let text = account::open_record(&data, COMMON, there.0, &there.1).unwrap();
+        let want = r#"{"wisp":"1","bookmarks":[["https://b.example","B"],["https://a.example","Theirs"]],"home":"https://h.example","search":"google"}"#;
+        assert_eq!(record::mark(&text), record::mark(want), "{text}");
+        assert_eq!((there.0, bookmarks(&a).is_some()), (5, true));
     }
 
     #[test]
