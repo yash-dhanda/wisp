@@ -241,8 +241,10 @@ impl Files {
 
     pub fn item(&self, name: Option<String>) -> Item {
         let dir = self.dir(name.as_deref());
-        let id = self.id_in(&dir);
-        let (version, mark, waits, used) = head(&dir).map_or_else(Default::default, |(h, _)| (h.version, h.mark, h.waits, h.used));
+        // Read once: the sidebar asks this of every profile each time it is drawn.
+        let (held, kept) = head(&dir).unzip();
+        let id = self.id_with(&dir, kept);
+        let (version, mark, waits, used) = held.map_or_else(Default::default, |h| (h.version, h.mark, h.waits, h.used));
         // Not to be read now: then it may have changed. Taken for unchanged, it could go from this device unsent.
         let letters = network::text_kept(&dir.join(CHANGED)).map_or_else(|_| "sl".to_string(), Option::unwrap_or_default);
         let sending = fs::read_to_string(dir.join(SENDING)).ok().and_then(|t| t.split_once(' ').and_then(|(v, m)| Some((v.parse().ok()?, m.split(' ').map(str::to_string).collect()))));
@@ -257,11 +259,16 @@ impl Files {
 
     /// The id of the record of folder `dir`. Empty: it has none yet.
     fn id_in(&self, dir: &Path) -> String {
+        self.id_with(dir, head(dir).map(|h| h.1))
+    }
+
+    /// The same, with the id its record's head gave.
+    fn id_with(&self, dir: &Path, kept: Option<String>) -> String {
         if *dir == self.dir(None) {
             return COMMON.to_string();
         }
         let own = || fs::read_to_string(dir.join(ID)).unwrap_or_default();
-        Some(head(dir).map_or_else(own, |h| h.1)).filter(|id| account::valid_id(id)).unwrap_or_default()
+        Some(kept.unwrap_or_else(own)).filter(|id| account::valid_id(id)).unwrap_or_default()
     }
 
     /// The folder of record `id`. None: it was deleted meanwhile, or never here.
