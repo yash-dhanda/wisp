@@ -253,6 +253,8 @@ enum Msg {
     Quit,
     /// The first page of a waking profile has arrived: (profile, address).
     Arrived(String, String),
+    /// (macOS) A page has come to this profile and takes the place of the one before.
+    There(String),
     /// A profile finished loading a page.
     Loaded(String),
     /// A profile's page got another title: (profile, title).
@@ -461,10 +463,27 @@ struct Profile {
     /// WebView2 may drop the second of two addresses given that quickly (see `App::arrived`).
     first: Option<String>,
     next: Option<String>,
+    /// (macOS) The address wisp or the user asked for, until a page comes: it is shown meanwhile (see `address`).
+    asked: Option<String>,
     /// Page zoom, 1.0 = 100%. Kept in the profile's `zoom` file so it survives sleep.
     zoom: f64,
     /// The last title heard of, with the address it was for.
     title: (String, String),
+}
+
+impl Profile {
+    /// The address of the page that is there.
+    fn page(&self) -> Option<String> {
+        #[cfg(target_os = "macos")]
+        return mac::page::there(&self.view);
+        #[cfg(not(target_os = "macos"))]
+        self.view.url().ok()
+    }
+
+    /// The same, or that of the page on its way if the user asked for it and not the page itself.
+    fn address(&self) -> Option<String> {
+        self.view.url().ok().filter(|now| self.asked.as_ref() == Some(now)).or_else(|| self.page())
+    }
 }
 
 /// Data stores of deleted profiles still to remove (macOS): id -> (tries this run, last try).
@@ -994,6 +1013,8 @@ impl App {
                 move |event, url| {
                     if matches!(event, PageLoadEvent::Finished) {
                         let _ = proxy.send_event(Msg::Loaded(owner.clone()));
+                    } else if cfg!(target_os = "macos") {
+                        let _ = proxy.send_event(Msg::There(owner.clone()));
                     } else if first.get() && url.starts_with("http") {
                         first.set(false);
                         let _ = proxy.send_event(Msg::Arrived(owner.clone(), url));
@@ -1130,7 +1151,8 @@ impl App {
             self.sharing.session.remove(name);
         }
         let first = cfg!(windows).then(|| url.to_string());
-        self.live.insert(name.to_string(), Profile { view, _ctx: ctx, used: 0, loading: Some(Instant::now()), first, next: None, zoom, title: Default::default() });
+        let asked = view.url().ok();
+        self.live.insert(name.to_string(), Profile { view, _ctx: ctx, used: 0, loading: Some(Instant::now()), first, next: None, asked, zoom, title: Default::default() });
         self.touch(name, "la");
         self.estimate(true);
         Ok(())
@@ -1187,7 +1209,7 @@ impl App {
         }
         if let Some(p) = self.live.remove(name) {
             // Only web addresses: a page that has not got far enough to have one keeps the last.
-            if let Some(url) = p.view.url().ok().filter(|u| u.starts_with("http")) {
+            if let Some(url) = p.address().filter(|u| u.starts_with("http")) {
                 let _ = fs::write(self.root.join(name).join("last_url"), url);
             }
             drop(p); // the webview goes first, then its cache
@@ -1356,6 +1378,7 @@ impl App {
     fn go(&mut self, url: &str) -> Res {
         let Some(p) = self.active.as_deref().and_then(|name| self.live.get_mut(name)) else { return Ok(()) };
         p.view.load_url(url)?;
+        p.asked = p.view.url().ok();
         p.next = p.first.is_some().then(|| url.to_string());
         Ok(())
     }
@@ -1381,7 +1404,7 @@ impl App {
             if self.active.as_deref() != Some(name) {
                 quiet::hidden(&p.view);
             }
-            if let Some(site) = p.view.url().ok().and_then(|url| share::origin_of(&url)) {
+            if let Some(site) = p.page().and_then(|url| share::origin_of(&url)) {
                 let _ = self.account.files.saw(name, &site); // lost: only sites with a cookie are asked
             }
             self.touch(name, "l");
@@ -2052,7 +2075,7 @@ impl App {
     /// syntax, and a `Vec`'s is a valid JS array. Uses the cached RAM numbers: no measuring here.
     fn sync(&self, error: &str) {
         let live: Vec<&String> = self.live.keys().collect();
-        let url = self.active_view().and_then(|v| v.url().ok()).unwrap_or_default();
+        let url = self.active.as_ref().and_then(|name| self.live.get(name)?.address()).unwrap_or_default();
         let pinned: Vec<&String> = self.pinned.iter().collect();
         let lite: Vec<&String> = self.lite.iter().collect();
         let loading: Vec<&String> = self.loading().chain(self.sharing.placed_now()).collect();
@@ -2060,7 +2083,7 @@ impl App {
         let sites: Vec<String> = self
             .live
             .iter()
-            .filter_map(|(name, p)| Some(format!("{name:?}:{:?}", p.view.url().ok()?)))
+            .filter_map(|(name, p)| Some(format!("{name:?}:{:?}", p.address()?)))
             .collect();
         // Profiles with a proxy and where it points, for the row's "proxy" mark and its tooltip.
         let proxied: Vec<String> = self.net.iter().map(|(name, net)| format!("{name:?}:{:?}", self.net_label(name, net))).collect();
@@ -2117,6 +2140,12 @@ impl App {
                 Ok(false) => return,
                 done => done.map(drop),
             },
+            Msg::There(name) => {
+                if let Some(p) = self.live.get_mut(&name) {
+                    p.asked = None;
+                }
+                Ok(())
+            }
             Msg::Arrived(name, url) => match self.arrived(&name, &url) {
                 Ok(()) => return,
                 failed => failed,

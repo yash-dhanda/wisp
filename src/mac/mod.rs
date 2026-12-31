@@ -8,6 +8,7 @@ pub mod mem;
 pub mod menu;
 pub mod proxy;
 pub mod quiet;
+pub mod page;
 pub mod quit;
 pub mod storage;
 pub mod stores;

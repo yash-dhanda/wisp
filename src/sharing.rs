@@ -944,7 +944,7 @@ impl App {
         let Some(choice) = self.sharing.choice.clone() else { return Ok(()) };
         let id = self.share_turn();
         // An awake profile's address is newer than the one in its folder.
-        if let Some(url) = self.live.get(name).and_then(|p| p.view.url().ok()).filter(|u| u.starts_with("http")) {
+        if let Some(url) = self.live.get(name).and_then(super::Profile::address).filter(|u| u.starts_with("http")) {
             let _ = fs::write(self.root.join(name).join("last_url"), url);
         }
         if !choice.logins {

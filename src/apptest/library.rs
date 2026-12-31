@@ -7,6 +7,38 @@ impl Lab {
         const MARKS: &str = "[...document.querySelectorAll('#b-marks .b-open b')].map(e => e.textContent).join()";
         let page = format!("{}/title?<b>One</b>", self.site.base());
         let other = format!("{}/title?Two", self.site.base());
+        self.check("a page that asks for another address is not taken for the page there", |lab| {
+            let (base, root) = (lab.site.base(), lab.app.root.clone());
+            let real = format!("{base}/title?Real");
+            lab.say("newprofile:spoof\tnone\t\t\t\t")?;
+            for to in ["/none", "/never"] {
+                lab.say(&format!("go:{real}"))?;
+                lab.until("the page", |app, _| (app.live.get("spoof")?.title.1 == "Real").then_some(()))?;
+                lab.settled("spoof")?;
+                let from = lab.site.seen().len();
+                lab.act(|app| app.live["spoof"].view.evaluate_script(&format!("location.href = '{to}'")).map_err(|e| e.to_string()))??;
+                lab.asked(to, &[], from)?;
+                lab.act(|app| app.live["spoof"].view.evaluate_script("document.title = 'Your bank'").map_err(|e| e.to_string()))??;
+                lab.idle(700);
+                lab.act(|app| app.sync(""))?;
+                lab.shows("S.address + ' ' + S.sites.spoof", &format!("{real} {real}"))?;
+                let past = lab.app.history("spoof");
+                ensure(past.iter().all(|p| !p.0.ends_with(to)), &format!("the history has {past:?}"))?;
+                // What the user enters is shown at once, before it answers.
+                lab.say(&format!("go:{base}/never"))?;
+                lab.shows("S.address", &format!("{base}/never"))?;
+                lab.say(&format!("go:{real}"))?;
+                lab.until("the page", |app, _| (app.live.get("spoof")?.title.1 == "Real").then_some(()))?;
+                lab.settled("spoof")?;
+                lab.act(|app| app.live["spoof"].view.evaluate_script(&format!("location.href = '{to}'")).map_err(|e| e.to_string()))??;
+                lab.idle(500);
+                lab.say("close:spoof")?;
+                let kept = fs::read_to_string(root.join("spoof").join("last_url")).unwrap_or_default();
+                ensure(kept == real, &format!("it wakes at {kept}"))?;
+                lab.say("open:spoof")?;
+            }
+            lab.say("del:spoof")
+        })?;
         self.check("a page is added to the bookmarks, listed, opened and removed", |lab| {
             lab.shows("typeof bookmarks", "function")?;
             lab.say("newprofile:reader\tnone\t\t\t\t")?;

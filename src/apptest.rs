@@ -1579,6 +1579,14 @@ fn answer(mut s: TcpStream, seen: &Mutex<Vec<(String, String)>>, shares: &Mutex<
             let title = title.replace("%3C", "<").replace("%3E", ">").replace("%2F", "/").replace("%20", " ").replace('<', "&lt;");
             body = format!("<link rel=icon href='data:,'><title>{title}</title><p>page</p>").into_bytes();
         }
+        // One that says "stay where you are", and one that never says anything.
+        if path == "/none" {
+            status = "204 No Content";
+        }
+        if path == "/never" {
+            thread::sleep(Duration::from_secs(20));
+            return None;
+        }
         if path.starts_with("/udp?") {
             more = "Content-Type: text/html\r\n".to_string();
             body = UDP_PAGE.as_bytes().to_vec();

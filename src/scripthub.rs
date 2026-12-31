@@ -522,7 +522,7 @@ impl App {
 
     /// The list in the Scripts panel.
     fn send_scripts(&self) {
-        let here = self.active_view().and_then(|v| v.url().ok()).unwrap_or_default();
+        let here = self.active.as_ref().and_then(|name| self.live.get(name)?.page()).unwrap_or_default();
         let profile = self.active.clone().unwrap_or_default();
         let items: Vec<String> = self
             .hub
