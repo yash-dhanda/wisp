@@ -50,6 +50,7 @@ final class Sharing: ObservableObject {
     private struct Waiting {
         let link: ShareLinkParts
         let via: String?
+        let went: ProxySpec
     }
     private var waitingLinks: [Waiting] = []
 
@@ -234,7 +235,10 @@ final class Sharing: ObservableObject {
     func offer(_ text: String, from: String?) -> Bool {
         let links = parseLinks(text)
         guard !links.isEmpty else { return false }
-        let found = links.map { Waiting(link: $0, via: from) }
+        // Its proxy as it is now, for when the profile is gone or renamed by the time the link is opened. One that
+        // cannot be read leads nowhere, not direct.
+        let went = from.map { (try? hub.proxies.load($0)) ?? ProxySpec(kind: .http, host: "127.0.0.1", port: 9) } ?? ProxySpec()
+        let found = links.map { Waiting(link: $0, via: from, went: went) }
         // A page can send itself to a share link at any time. A link is used up by opening it, so the one on screen
         // may hold the only copy there is: whatever comes now waits its turn.
         if incoming != nil {
@@ -260,7 +264,7 @@ final class Sharing: ObservableObject {
             var got: SharedProfile?
             var problem: String?
             do {
-                let session = try session(through: via)
+                let session = try session(through: via, else: waiting.went)
                 defer { session.finishTasksAndInvalidate() }
                 var request = URLRequest(url: api.appendingPathComponent(link.id).appendingPathComponent("take"))
                 request.httpMethod = "POST"

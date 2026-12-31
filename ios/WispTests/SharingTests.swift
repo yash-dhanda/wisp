@@ -181,4 +181,20 @@ final class SharingTests: XCTestCase {
         XCTAssertEqual(sharing.incoming?.number, 2)
         XCTAssertNil(sharing.incoming?.got)
     }
+
+    func testALinkFromAProxiedProfileIsNotFetchedDirectWhenThatProfileIsGone() async throws {
+        sharing.api = URL(string: "http://\(ProcessInfo.processInfo.hostName):\(server.port)/api/share")!
+        try await profile("plain")
+        await make(["plain"])
+        let link = try XCTUnwrap(sharing.out?.links.first?.link, "without a proxy this must work, or the check proves nothing")
+        sharing.close()
+
+        try await profile("proxied")
+        try hub.proxies.save("proxied", ProxySpec(kind: .http, host: "127.0.0.1", port: 1))
+        XCTAssertTrue(sharing.offer(link, from: "proxied"))
+        hub.delete("proxied") // an account can take it away, or give it another name, while the question is up
+        await sharing.fetch()?.value
+        XCTAssertNil(sharing.incoming?.got)
+        XCTAssertEqual(server.count, 1, "nothing reached the server")
+    }
 }
