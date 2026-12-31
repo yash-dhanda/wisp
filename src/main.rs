@@ -2290,8 +2290,17 @@ fn main() -> Res {
             return Ok(());
         }
         #[cfg(any(windows, target_os = "macos"))]
-        ["--apptest"] | ["--apptest", "second-lock" | "proxy-change" | "accounts" | "iphone"] => {
+        ["--apptest"] | ["--apptest", "second-lock" | "proxy-change" | "accounts" | "iphone" | "stress"] => {
             if let Err(failed) = apptest::run(args.get(1).map_or("", String::as_str)) {
+                println!("FAIL {failed}");
+                std::process::exit(1);
+            }
+            return Ok(());
+        }
+        // The wisp that the stress test kills.
+        #[cfg(any(windows, target_os = "macos"))]
+        ["--apptest", "stress-kill", root, round] => {
+            if let Err(failed) = apptest::stress::child(Path::new(root), round.parse()?) {
                 println!("FAIL {failed}");
                 std::process::exit(1);
             }
