@@ -626,6 +626,7 @@ class Account(private val app: Application, private val context: Context, privat
         if (e.gone || e.version <= sharedVersion()) return
         val got = request("GET", "/records/${e.id}")
         val version = got.version ?: return
+        if (version < e.version) throw IOException("The server offered an older copy of the bookmarks. Nothing was changed.")
         val plain = String(AccountCrypto.openRecord(data!!, e.id, version, got.body))
         val last = sharedText()
         onMain {

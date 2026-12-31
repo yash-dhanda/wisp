@@ -884,6 +884,37 @@ class AccountTest {
         }
     }
 
+    /** The list says there is something newer, and only the download is an older copy. */
+    @Test fun anOlderCopyOfTheBookmarksThatComesAsTheNewestIsRefused() {
+        ready()
+        Clash().use { clash ->
+            val old = "https://old.example/"
+            val new = "https://new.example/"
+            fun marked() = main { hub.profiles.bookmarks().map { it.url } }
+            fun mark(url: String) = main { hub.applyShared(AccountRecord.Shared(listOf(Bookmark(url, "kept")), null, null), merge = true) }
+            fun shared(f: String) = File(hub.profiles.root, ".account_$f")
+            main { hub.account.required = false; hub.account.api = clash.api; hub.profiles.create("work") }
+            signIn("work", "kept")
+            makeAccount(someone("n"))
+            mark(old); sync()
+            val oldVersion = shared("version").readText().toLong()
+            val oldBytes = shared("record").readBytes()
+            main { hub.removeBookmark(old) }
+            mark(new); sync()
+            val version = shared("version").readText().toLong()
+            val work = """{"id":"${text("work", "id")}","version":${text("work", "version")}}"""
+            clash.list = """{"records":[$work,{"id":"${AccountRecord.SHARED_ID}","version":${version + 1},"gone":false}]}"""
+            clash.newer = Triple(AccountRecord.SHARED_ID, oldVersion, oldBytes)
+            syncFails()
+            assertEquals(listOf(new), marked())
+            assertEquals("$version", shared("version").readText())
+            clash.list = null; clash.newer = null
+            sync()
+            main { hub.removeBookmark(new) }
+            cleanUp()
+        }
+    }
+
     // ---- a file that cannot be read for a moment is not a missing one ----
 
     private fun unreadable(f: File, during: () -> Unit) {

@@ -76,6 +76,8 @@ class ScriptTest {
             "document.title=GM_getResourceText('words')+' '+GM_getResourceURL('bin');",
         )
         open("/first")
+        // A new Hub may still be putting the proxy setting in place, and opens the profile only then.
+        waitFor("the page") { main { title() } == "page" }
         main { hub.offerScript(s, "$base/t.user.js") }
         main { hub.acceptOffer() }
         waitFor("the install") { main { hub.scripts.list().size == 1 } }

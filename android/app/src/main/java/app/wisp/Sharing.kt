@@ -342,7 +342,12 @@ class Sharing(private val app: Application, private val context: Context, privat
     }
 
     /** Not this one: on to the next, if there is one. */
-    fun dismiss() { if (incoming?.taken == true) forget(); following() }
+    fun dismiss() {
+        // Not while it is being fetched: the server deletes it as it hands it over, and what arrives is the only copy.
+        if (incoming?.let { it.busy != null && it.got == null } == true) return
+        if (incoming?.taken == true) forget()
+        following()
+    }
 
     // What a link held, from when the server let go of it until it is in a profile: wisp may be stopped in between.
     private val keptBytes get() = File(app.filesDir, "share_taken")

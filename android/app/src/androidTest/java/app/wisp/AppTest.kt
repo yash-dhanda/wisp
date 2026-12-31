@@ -354,6 +354,14 @@ class AppTest {
         main { hub.sharing.dismiss(); hub.sharing.dismiss() }
     }
 
+    /** The server deletes it as it hands it over: a "Not now" while it is on its way must not throw away the only copy. */
+    @Test fun b_notNowWhileALinkIsBeingOpenedLosesNothing() {
+        val link = linkOf("alpha")
+        main { assertTrue(hub.sharing.offer(link)); hub.sharing.fetch(); hub.sharing.dismiss() }
+        waitFor("what is in it") { state.shareIn?.got != null }
+        main { hub.sharing.dismiss() }
+    }
+
     @Test fun b_aShareThatCouldNotBeAddedIsStillThereAfterARestart() {
         val link = linkOf("alpha", stage.proxy(ProxyKind.Http))
         try {
