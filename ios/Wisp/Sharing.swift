@@ -46,8 +46,12 @@ final class Sharing: ObservableObject {
     private var round = 0, taking = 0
     /// What cancels each link on screen: the profile, the link's id and its token, and the proxy it went up through.
     private var revoke: [(profile: String, id: String, token: String, went: ProxySpec)] = []
-    private var waitingLinks: [ShareLinkParts] = []
-    private var via: String? // the profile the links were found in
+    /// A link to be opened, and the profile it was found in.
+    private struct Waiting {
+        let link: ShareLinkParts
+        let via: String?
+    }
+    private var waitingLinks: [Waiting] = []
 
     init(hub: Hub) { self.hub = hub }
 
@@ -230,10 +234,17 @@ final class Sharing: ObservableObject {
     func offer(_ text: String, from: String?) -> Bool {
         let links = parseLinks(text)
         guard !links.isEmpty else { return false }
+        let found = links.map { Waiting(link: $0, via: from) }
+        // A page can send itself to a share link at any time. A link is used up by opening it, so the one on screen
+        // may hold the only copy there is: whatever comes now waits its turn.
+        if incoming != nil {
+            waitingLinks += found.filter { new in !waitingLinks.contains { $0.link.id == new.link.id } }
+            incoming?.total = waitingLinks.count
+            return true
+        }
         taking += 1
-        waitingLinks = links
-        via = from
-        incoming = In(number: 1, total: links.count)
+        waitingLinks = found
+        incoming = In(number: 1, total: found.count)
         return true
     }
 
@@ -241,7 +252,8 @@ final class Sharing: ObservableObject {
     @discardableResult
     func fetch() -> Task<Void, Never>? {
         guard let i = incoming, !i.busy, i.got == nil, waitingLinks.indices.contains(i.number - 1) else { return nil }
-        let link = waitingLinks[i.number - 1], me = taking
+        let waiting = waitingLinks[i.number - 1], me = taking
+        let link = waiting.link, via = waiting.via
         incoming?.busy = true
         incoming?.problem = nil
         return Task {
@@ -289,7 +301,6 @@ final class Sharing: ObservableObject {
         taking += 1
         incoming = nil
         waitingLinks = []
-        via = nil
     }
 
     /// Leave this one and go on to the next link, if there is one.

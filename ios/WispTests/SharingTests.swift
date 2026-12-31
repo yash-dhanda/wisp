@@ -163,4 +163,22 @@ final class SharingTests: XCTestCase {
         XCTAssertNil(sharing.out?.busy, "the share screen must not be left busy for ever")
         XCTAssertNotNil(sharing.out?.links.first?.link)
     }
+
+    func testAnotherLinkDoesNotThrowAwayAProfileThatWasFetched() async throws {
+        try await profile("a", signedIn: "from-a")
+        await make(["a"])
+        let link = try XCTUnwrap(sharing.out?.links.first?.link)
+        XCTAssertTrue(sharing.offer(link, from: nil))
+        await sharing.fetch()?.value
+        XCTAssertNotNil(sharing.incoming?.got)
+
+        // A page can send itself to a share link at any time. The fetched copy is the only one there is.
+        XCTAssertTrue(sharing.offer(shareLink(id: "abcdefghijklmnopqrstuv", key: newShareKey()), from: nil))
+        XCTAssertEqual(sharing.incoming?.got?.cookies.map(\.value), ["from-a"])
+        XCTAssertEqual(sharing.incoming?.number, 1)
+        XCTAssertEqual(sharing.incoming?.total, 2, "the new one waits its turn")
+        sharing.skip()
+        XCTAssertEqual(sharing.incoming?.number, 2)
+        XCTAssertNil(sharing.incoming?.got)
+    }
 }
