@@ -39,9 +39,8 @@ In this order. Nothing here is published until step 7.
 4. Unit tests (`testReleaseUnitTest`) and device tests on Android 14 and on Android 16. `MeetTest` with
    `wisp --apptest iphone` on a computer: one account both ways.
 5. Build the signed file with `scripts/build-android.sh` (`dist/wisp-android.apk`); it asks for the key's password, prints
-   the certificate and copies the file only if it is wisp's. On the Windows PC, in Git Bash, in the repo:
-   `JAVA_HOME=C:/Users/yashl/android-tools/jdk/jdk-17.0.21.1+2 ANDROID_HOME=C:/Users/yashl/android-tools/sdk scripts/build-android.sh`.
-   Note its sha256. `scripts/test-android.sh`
+   the certificate and copies the file only if it is wisp's. Run it from a terminal (on Windows, Git Bash) in the repo, with
+   `JAVA_HOME` (a JDK, 17 or newer) and `ANDROID_HOME` set. Note its sha256. `scripts/test-android.sh`
    also starts the signed, shrunk app on an emulator.
 6. **On a real phone**, with a test account: on 0.3.1 with a signed-in profile and a proxied one, share both to yourself,
    uninstall, install the signed file, make the account and open the links (not tried yet). Both arrive signed in, the

@@ -25,7 +25,7 @@ The way over (share each profile to yourself before uninstalling) has not been t
 - **Script button,** the triangle by the address. It does nothing until you tap it or add a website. Where it runs, every 2 seconds it enables the first disabled button and presses the first button on the page, also **Buy, Send or Delete**. A tap runs it in that profile while you stay on that website; tap again to stop. It does not run in frames.
 - **Websites where it always runs:** under Settings, Script button, paste a link. It runs on that host, with or without `www.`, in every profile. The list stays on this phone.
 - The log in and account screens ask whether you want the button, with the switch on. Off takes it away and the list does nothing.
-- **Userscripts** get their `@resource` files and their menu commands are in wisp's menu.
+- **Userscripts** get their `@resource` files and their menu commands are in wisp's menu. A script also installs from a GitHub raw link.
 - **Share several profiles at once:** one link each, after one warning that names them. Start with "Share several" in a card's long-press menu. Links are made one after another, and "Stop" keeps the ones already made. Paste several links together and wisp offers them one at a time.
 
 **Fixed**
@@ -37,6 +37,7 @@ The way over (share each profile to yourself before uninstalling) has not been t
 - A file that cannot be read for a moment (bookmarks, scripts, a proxy password, a shared profile) is no longer replaced or thrown away.
 
 **Good to know**
+- Browser extensions are not possible with Android's web engine. Userscripts do part of that job.
 - Profiles are locked on your phone before they are sent. The server sees your username, your device names, and the number, sizes and times of profiles, not what is in them or what they are called.
 - wisp talks to its account server directly, not through any profile's proxy.
 - A profile's proxy, with its password, travels with the profile.

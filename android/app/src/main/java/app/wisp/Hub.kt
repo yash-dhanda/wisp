@@ -1055,8 +1055,33 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
         page.view.evaluateJavascript(code) { value -> if (value != null && value != "null") onConsole(name, "out", value) }
     }
 
-    override fun onScriptText(profile: String, url: String, text: String) {
-        if (profile == active) offerScript(text, url, quiet = true, profile = profile)
+    override fun onScriptText(profile: String, url: String, text: String?) {
+        if (profile != active) return
+        if (text != null) return offerScript(text, url, quiet = true, profile = profile)
+        readText(profile, url) { got, _ -> if (got != null && profile == active) offerScript(got, url, quiet = true, profile = profile) }
+    }
+
+    /** The text at `url` as the profile's page shows it; when the page lets nothing read it, wisp asks for it itself, the way the profile goes out. */
+    private fun scriptText(profile: String, url: String, done: (String?, String?) -> Unit) {
+        Engine.fetchText(context, profiles.engineId(profile), lookOf(profile), url) { text, err ->
+            if (err == Engine.UNREADABLE) readText(profile, url, done) else done(text, err)
+        }
+    }
+
+    private fun readText(profile: String, url: String, done: (String?, String?) -> Unit) {
+        try { requireNetwork(profile) } catch (e: Exception) { return done(null, e.message) }
+        val look = lookOf(profile)
+        val phone = android.webkit.WebSettings.getDefaultUserAgent(context)
+        val agent = UserAgents.build(look.ua, phone) ?: phone
+        val dns = doh
+        Thread {
+            val got = runCatching {
+                val (bytes, type) = Downloads.read(url, { listOf("User-Agent" to agent, "Accept" to "*/*") }, { routeOf(profile) }, SCRIPT_MAX_BYTES, dns?.let { d -> d::lookup })
+                if (type.contains("html", ignoreCase = true)) throw java.io.IOException("the address is a web page, not a script")
+                String(bytes, Charsets.UTF_8).removePrefix("\uFEFF")
+            }
+            main.post { done(got.getOrNull(), got.exceptionOrNull()?.message) }
+        }.apply { isDaemon = true }.start()
     }
 
     override fun onLoadError(profile: String, description: String) {
@@ -1392,8 +1417,8 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
             if (i >= meta.requires.size) return fetchResources(o, meta, profile, gen, parts.joinToString("\n;\n"), ::fail)
             val u = resolveUrl(o.sourceUrl, meta.requires[i])
             if (u == null) return fail("@require ${meta.requires[i]} is not a web address.")
-            Engine.fetchText(context, profiles.engineId(profile), lookOf(profile), u) { text, err ->
-                if (gen != offerGen) return@fetchText
+            scriptText(profile, u) { text, err ->
+                if (gen != offerGen) return@scriptText
                 when {
                     text == null -> fail("@require $u failed: $err.")
                     text.toByteArray().size > SCRIPT_MAX_BYTES -> fail("@require $u is over 2 MB.")
@@ -1447,8 +1472,8 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
         scriptBusy = "Fetching ${s.meta.name} through $profile..."
         val gen = ++offerGen
         publish()
-        Engine.fetchText(context, profiles.engineId(profile), lookOf(profile), url) { text, err ->
-            if (gen != offerGen) return@fetchText
+        scriptText(profile, url) { text, err ->
+            if (gen != offerGen) return@scriptText
             scriptBusy = null
             val meta = text?.let { parseMetadata(it) }
             when {

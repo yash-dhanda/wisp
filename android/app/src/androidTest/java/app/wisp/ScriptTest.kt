@@ -34,6 +34,8 @@ class ScriptTest {
     private val worker = "<!doctype html><title>w</title><script>const u=URL.createObjectURL(new Blob(['postMessage(navigator.hardwareConcurrency)'],{type:'text/javascript'}));" +
         "new Worker(u).onmessage=e=>document.title='cores '+e.data+' '+navigator.hardwareConcurrency</script>"
 
+    private val sandboxed = "Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; sandbox\r\nX-Content-Type-Options: nosniff\r\n"
+
     @Before fun start() {
         assumeTrue(Engine.supported())
         thread(isDaemon = true) {
@@ -50,6 +52,9 @@ class ScriptTest {
                                 "/bytes" -> answer("application/x-test", byteArrayOf(0, -1, 10, 65))
                                 "/text" -> answer("text/css; charset=utf-8", "héllo".toByteArray())
                                 "/worker" -> answer("text/html", worker.toByteArray())
+                                // As raw.githubusercontent.com sends a script: plain text, sandboxed.
+                                "/raw.user.js" -> answer("text/plain; charset=utf-8", script("// @require $base/raw-lib.js", "document.title=lib;").toByteArray(), more = sandboxed)
+                                "/raw-lib.js" -> answer("text/plain; charset=utf-8", "var lib='from the library';".toByteArray(), more = sandboxed)
                                 else -> answer("text/html", "<!doctype html><title>page</title>x".toByteArray())
                             }
                         }
@@ -83,6 +88,15 @@ class ScriptTest {
         waitFor("the install") { main { hub.scripts.list().size == 1 } }
         main { hub.go("$base/second") }
         waitFor("the resources") { main { title() } == "héllo data:application/x-test;base64,AP8KQQ==" }
+    }
+
+    @Test fun aScriptFromARawGitHubLinkIsOfferedAndInstalled() {
+        open("/raw.user.js")
+        waitFor("the offer") { main { hub.state.value.offer?.name } == "t" }
+        main { hub.acceptOffer() }
+        waitFor("the install") { main { hub.scripts.list().size == 1 } }
+        main { hub.go("$base/second") }
+        waitFor("it to run") { main { title() } == "from the library" }
     }
 
     @Test fun aScriptsMenuCommandRuns() {

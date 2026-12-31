@@ -69,8 +69,8 @@ interface PageEvents {
     fun onSiteLogin(profile: String, handler: HttpAuthHandler, host: String?)
     /** The page's own address failed with a network error (description like net::ERR_TUNNEL_CONNECTION_FAILED). */
     fun onLoadError(profile: String, description: String)
-    /** A page whose address ends in .user.js finished loading; `text` is what it shows. The Hub offers to install it. */
-    fun onScriptText(profile: String, url: String, text: String)
+    /** A page whose address ends in .user.js finished loading; `text` is what it shows, or null when the page lets nothing read it. The Hub offers to install it. */
+    fun onScriptText(profile: String, url: String, text: String?)
     /** A line the page (or a frame of it) wrote to its console. `kind` as in [ConsoleLine]. */
     fun onConsole(profile: String, kind: String, text: String)
 }
@@ -122,6 +122,9 @@ internal fun innerScrollProbe(x: Float, y: Float): String =
     "e=e.parentElement||(e.getRootNode&&e.getRootNode().host)}}catch(_){}return 0})($x,$y)"
 
 object Engine {
+    /** [fetchText]'s answer for a page in which nothing can run. */
+    const val UNREADABLE = "the page could not be read"
+
     fun supported(): Boolean = runCatching { WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE) }.getOrDefault(false)
 
     /** The Sec-CH-UA headers and navigator.userAgentData must say what the user-agent string says, or the page sees both. */
@@ -223,7 +226,7 @@ object Engine {
                 v.evaluateJavascript(READER_JS) { r ->
                     val raw = if (r == null || r == "null") null else runCatching { org.json.JSONTokener(r).nextValue() as? String }.getOrNull()
                     when {
-                        raw == null -> end(null, "the page could not be read")
+                        raw == null -> end(null, UNREADABLE)
                         raw.startsWith("OK") -> end(raw.substring(2), null)
                         else -> end(null, raw.removePrefix("ERR:"))
                     }
@@ -319,7 +322,10 @@ object Engine {
                 guarded("onPageFinished") { events.onUrl(profile, url); events.onLoading(profile, false) }
                 // A .user.js page: read what it shows (through this profile's own page) so the Hub can offer to install it.
                 if (isUserscriptUrl(url)) guarded("userscript page") {
-                    v.evaluateJavascript(READER_JS) { r -> guarded("userscript text") { unwrapReader(r)?.let { events.onScriptText(profile, url, it) } } }
+                    // A sandboxed page (as GitHub sends its raw files) answers "null": nothing runs in it.
+                    v.evaluateJavascript(READER_JS) { r -> guarded("userscript text") {
+                        if (r == null || r == "null") events.onScriptText(profile, url, null) else unwrapReader(r)?.let { events.onScriptText(profile, url, it) }
+                    } }
                 }
             }
 
