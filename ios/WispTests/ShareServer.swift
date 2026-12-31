@@ -82,12 +82,12 @@ final class ShareServer {
             if method == "POST", parts.last == "finish", finished[id] == token { return json(200, ["taken": true]) }
             guard let share = held[id] else { return gone }
             if method == "POST", parts.last == "reserve" {
-                guard reserved[id] == nil || reserved[id] == token else { return json(409, ["error": "Someone is adding this profile."]) }
+                // As the real one: a link belongs to whoever reserved it first, and releasing it frees nothing.
+                guard reserved[id] == nil || reserved[id] == token else { return gone }
                 reserved[id] = token
                 return (200, share.bytes, "application/octet-stream")
             }
             if method == "POST", parts.last == "release" {
-                if reserved[id] == token { reserved[id] = nil }
                 return json(200, ["released": true])
             }
             if method == "POST", parts.last == "finish", reserved[id] == token {
@@ -97,7 +97,7 @@ final class ShareServer {
                 return json(200, ["taken": true])
             }
             if method == "POST" && parts.last == "take" {
-                guard reserved[id] == nil else { return json(409, ["error": "Someone is adding this profile."]) }
+                guard reserved[id] == nil else { return gone }
                 held[id] = nil
                 return (200, share.bytes, "application/octet-stream")
             }

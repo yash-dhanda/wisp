@@ -168,6 +168,20 @@ final class SharingTests: XCTestCase {
         XCTAssertEqual(server.count, 0)
     }
 
+    func testALinkClosedWithoutAddingOpensAgainWhileTheAppRuns() async throws {
+        try await profile("a")
+        await make(["a"])
+        let link = try XCTUnwrap(sharing.out?.links.first?.link)
+        XCTAssertTrue(sharing.offer(link, from: nil))
+        await sharing.fetch()?.value
+        XCTAssertNotNil(sharing.incoming?.got)
+        sharing.dismiss()
+        XCTAssertTrue(sharing.offer(link, from: nil))
+        await sharing.fetch()?.value
+        XCTAssertNil(sharing.incoming?.problem)
+        XCTAssertNotNil(sharing.incoming?.got, "the server holds the link for the first claim it saw")
+    }
+
     func testAUsedLinkSaysSo() async throws {
         XCTAssertTrue(sharing.offer(shareLink(id: "abcdefghijklmnopqrstuv", key: newShareKey()), from: nil))
         await sharing.fetch()?.value

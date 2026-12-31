@@ -55,7 +55,7 @@ struct IncomingView: View {
                 Section {
                     Text("Someone sent you a wisp profile. You see what is in it before anything is added.")
                 } footer: {
-                    Text("Adding the profile uses the link.")
+                    Text("Opening the link uses it up for everyone else.")
                 }
             }
             if let problem = i.problem { Text(problem).foregroundStyle(.red) }
@@ -67,11 +67,13 @@ struct IncomingView: View {
                     }
                 } else if i.got != nil {
                     Button(i.added == nil ? "Add Profile" : "Try Again") { sharing.accept() }
-                    Button(i.added == nil ? "Not Now" : "Done") { skip() }
+                    Button(i.added == nil ? "Close" : "Done") { skip() }
                 } else {
                     Button(i.problem == nil ? "Open the Link" : "Try Again") { sharing.fetch() }
                     Button("Not Now", role: .cancel) { skip() }
                 }
+            } footer: {
+                if i.got != nil && i.added == nil { Text("Close and this link cannot be used again.") }
             }
         }
         .navigationTitle(i.got.map { "Add \($0.name)?" } ?? (i.problem == nil ? "Open a Shared Profile?" : "Could Not Open It"))

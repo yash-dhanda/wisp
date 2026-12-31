@@ -59,9 +59,12 @@ final class Sharing: ObservableObject {
     private struct Claim {
         let link: ShareLinkParts
         let route: ProxySpec
-        let token = UUID().uuidString.replacingOccurrences(of: "-", with: "")
+        let token: String
     }
     private var claim: Claim?
+    /// The claim token of each link opened since the app started. The server gives a link to the first token it
+    /// sees and frees it for nobody, so another try must say the same one.
+    private var tokens: [String: String] = [:]
 
     init(hub: Hub) { self.hub = hub }
 
@@ -276,7 +279,7 @@ final class Sharing: ObservableObject {
         claim = nil
     }
 
-    /// The preview reserves the link while the receiver decides whether to add the profile.
+    /// The preview takes the link for this app while the receiver decides whether to add the profile.
     @discardableResult
     func fetch() -> Task<Void, Never>? {
         guard let i = incoming, !i.busy, i.got == nil, waitingLinks.indices.contains(i.number - 1) else { return nil }
@@ -288,7 +291,9 @@ final class Sharing: ObservableObject {
             var reserved: Claim?
             do {
                 let route = try via.flatMap { hub.profiles.exists($0) ? try hub.proxies.load($0) : nil }
-                let held = Claim(link: waiting.link, route: route.flatMap { $0.kind == .none ? nil : $0 } ?? waiting.went)
+                let token = tokens[waiting.link.id] ?? UUID().uuidString.replacingOccurrences(of: "-", with: "")
+                tokens[waiting.link.id] = token
+                let held = Claim(link: waiting.link, route: route.flatMap { $0.kind == .none ? nil : $0 } ?? waiting.went, token: token)
                 reserved = held
                 let got = try SharedProfile.open(try await ask(held, "reserve"), key: held.link.key)
                 guard me == taking, incoming?.number == i.number else {

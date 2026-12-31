@@ -240,7 +240,7 @@ final class ScreensTests: XCTestCase {
         picture("11-open")
         app.buttons["Open the Link"].tap()
         check(app.buttons["Add Profile"], "inside: Add Profile")
-        check(app.buttons["Not Now"], "inside: Not Now")
+        check(app.buttons["Close"], "inside: Close")
         picture("12-inside")
         app.buttons["Add Profile"].tap()
         let added = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Added work-"))
