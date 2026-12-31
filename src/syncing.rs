@@ -81,8 +81,8 @@ type Wish = (String, bool, Option<String>);
 
 pub struct Syncing {
     pub files: Files,
-    vault: Vault,
-    secrets: Secrets,
+    pub(crate) vault: Vault,
+    pub(crate) secrets: Secrets,
     /// The secrets are there and could not be read yet.
     unread: bool,
     about: About,
@@ -744,7 +744,7 @@ impl App {
         }
         self.account.files.placing(name)?;
         let id = self.sharing.quiet_id();
-        let porter = self.porter(name, id, dir.join(network::LOCK).exists())?;
+        let porter = self.porter(name, id, network::locked(&dir))?;
         put_cookies(&porter.view, &got.cookies)?;
         self.begin(id, name, porter, got.storage, true, Then::Place { show, url: url.map(str::to_string) })
     }
@@ -788,8 +788,24 @@ impl App {
         if let Err(e) = self.account.files.let_go() {
             self.account.problem = e.to_string();
         }
-        if self.account.about.place == Place::Leaving {
-            self.account_out();
+        match self.account.about.place {
+            Place::Leaving => self.account_out(),
+            Place::Moved => self.account_drop_key(),
+            _ => {}
+        }
+    }
+
+    /// A device that another took over from keeps the account's key only while something here still
+    /// needs it: a profile that stayed, the shared record, or a deletion the account does not know of.
+    fn account_drop_key(&mut self) {
+        let a = &mut self.account;
+        if !a.files.names().is_empty() || a.files.held(None).is_some() || !a.files.removed().is_empty() || a.secrets.data.is_none() {
+            return;
+        }
+        let without = Secrets { data: None, old: None, recovery: None, ..a.secrets.clone() };
+        match a.vault.save(&without) {
+            Ok(()) => a.secrets = without,
+            Err(e) => a.problem = e.to_string(), // and again at the next start
         }
     }
 

@@ -533,8 +533,9 @@ final class Hub: NSObject, ObservableObject {
     private func rewire(_ name: String) {
         stopDownloads(name)
         guard let id = profiles.existingStoreID(name) else { return }
-        // The store gets the new way before the old page closes, so its parting requests use it too.
-        live[name]?.view.configuration.websiteDataStore.proxyConfigurations = configurationsNow(name, id)
+        // The store gets the new way before the old page closes, so its parting requests use it too. So does the store of
+        // a page that closed a moment ago and is not let go yet.
+        (live[name]?.view.configuration.websiteDataStore ?? sessions[id]?.store)?.proxyConfigurations = configurationsNow(name, id)
         data.helper?.cut(id)
         guard live[name] != nil else { return }
         let wasActive = active == name

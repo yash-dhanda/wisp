@@ -94,11 +94,17 @@ pub const LOCK: &str = "proxy_lock";
 /// Why a locked profile with no readable proxy does not open.
 pub const LOCK_LOST: &str = "This profile has a proxy, but its settings could not be read, so it does not open. Set its proxy again, or choose None in its Network settings to let it go direct.";
 
+/// Whether the profile has a proxy, readable or not. The proxy file says so too: a wisp from before
+/// the lock saved only that.
+pub fn locked(dir: &Path) -> bool {
+    dir.join(LOCK).exists() || dir.join(FILE).exists()
+}
+
 /// `load`, for opening a profile: a profile that has the lock but no readable proxy is refused,
 /// never opened direct.
 pub fn load_checked(dir: &Path) -> Result<Proxy, String> {
     let proxy = load(dir);
-    if !proxy.is_on() && dir.join(LOCK).exists() {
+    if !proxy.is_on() && locked(dir) {
         return Err(LOCK_LOST.to_string());
     }
     Ok(proxy)
@@ -830,6 +836,19 @@ fn base64(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    /// A wisp from before there was a lock saved the proxy file only.
+    #[test]
+    fn a_proxy_saved_before_the_lock_still_locks_the_profile() {
+        let dir = std::env::temp_dir().join(format!("wisp-oldlock-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(FILE), "kind=http\nhost=proxy.example.com\nport=8080\nuser=alice\n").unwrap();
+        assert!(crate::sync::Files::new(dir.parent().unwrap()).local(dir.file_name().unwrap().to_str().unwrap()).locked, "its record would let another device go direct");
+        fs::write(dir.join(FILE), "kind=nonsense\n").unwrap();
+        assert_eq!(load_checked(&dir).unwrap_err(), LOCK_LOST, "a damaged one is not a reason to go direct");
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_profile_with_a_proxy_never_opens_without_it() {

@@ -26,6 +26,17 @@ final class HubProxyTests: XCTestCase {
         return try XCTUnwrap(box.subviews.first as? WKWebView)
     }
 
+    /// Its store lives on for a moment after it sleeps, and the old page's parting requests with it.
+    func testAProfileThatJustFellAsleepGetsTheNewProxyOnItsStore() throws {
+        hub.open("p")
+        let id = try XCTUnwrap(hub.profiles.existingStoreID("p"))
+        hub.sleep("p")
+        let store = try XCTUnwrap(hub.sessions[id]?.store, "the store is held for a moment")
+        XCTAssertEqual(store.proxyConfigurations.count, 0)
+        XCTAssertNil(hub.setProxy("p", ProxySpec(kind: .socks5, host: "127.0.0.1", port: 9)))
+        XCTAssertEqual(store.proxyConfigurations.count, 1)
+    }
+
     func testANewProfileCanStartWithItsProxy() throws {
         XCTAssertNil(hub.createWith("work", spec))
         XCTAssertEqual(hub.state.active, "work")

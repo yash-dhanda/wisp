@@ -370,7 +370,7 @@ impl Files {
     pub fn local(&self, name: &str) -> Local {
         let dir = self.root.join(name);
         let text = |file: &str| fs::read_to_string(dir.join(file)).ok().map(|t| t.trim().to_string());
-        let locked = dir.join(network::LOCK).exists();
+        let locked = network::locked(&dir);
         let proxy = network::load(&dir);
         // A login without its password: the Keychain does not give it now. That is no reason to tell the
         // account that there is none.

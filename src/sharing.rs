@@ -644,7 +644,7 @@ impl App {
                 }
                 self.share_ui("sharein", &[("done", js_string(&note))]);
                 // One whose proxy stayed behind cannot open yet; the note says so.
-                if self.net.contains_key(&name) || !self.root.join(&name).join(network::LOCK).exists() { self.open(&name, None) } else { Ok(()) }
+                if self.net.contains_key(&name) || !network::locked(&self.root.join(&name)) { self.open(&name, None) } else { Ok(()) }
             }
             Then::Read { cookies, reply } => {
                 self.account_say(&name, Some(Logins { cookies, storage: got, asked }), &reply);

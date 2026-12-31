@@ -854,6 +854,8 @@ impl Lab {
             lab.synced()?;
             lab.swap();
             ensure(lab.app.names().is_empty() && lab.app.live.is_empty(), "the old device kept its profiles")?;
+            let kept = lab.app.account.vault.load().map_err(|e| e.to_string())?;
+            ensure(kept.data.is_none() && kept.old.is_none() && kept.recovery.is_none() && kept.session.is_none(), "the old device kept the account's key")?;
             lab.holds("A.gate === 'start' && A.view === 'login' && $('a-intro').textContent.startsWith('You logged in on')")?;
             lab.swap();
             ensure(lab.app.names().iter().all(|n| lab.app.waits(n)), "their logins were to wait for the first opening")

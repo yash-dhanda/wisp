@@ -314,7 +314,7 @@ impl Shared {
             lite: flags.contains(&"lite"),
             seed,
             // One that has a proxy this wisp cannot read must not go out without it.
-            locked: proxy.is_some() || flags.contains(&"lock") || root.get("proxy").and_then(Json::arr).and_then(|f| f.first()?.str()).is_some_and(|kind| kind != "none"),
+            locked: proxy.is_some() || flags.contains(&"lock") || !matches!(root.get("proxy"), None | Some(Json::Null)) && root.get("proxy").and_then(Json::arr).and_then(|f| f.first()?.str()) != Some("none"),
             proxy: proxy.unwrap_or_default(),
         })
     }
@@ -488,6 +488,18 @@ mod tests {
 
     fn cookie(name: &str, value: &str, domain: &str) -> Cookie {
         Cookie { name: name.into(), value: value.into(), domain: domain.into(), path: "/".into(), ..Cookie::default() }
+    }
+
+    /// A "proxy" this wisp cannot make sense of is still a proxy.
+    #[test]
+    fn whatever_is_said_of_a_proxy_that_is_not_none_locks() {
+        let with = |proxy: &str| Shared::from_json(&format!(r#"{{"wisp":"1","name":"a"{proxy}}}"#)).unwrap().locked;
+        for said in [r#""socks5://h:1""#, "{}", "[]", "[1,2]", "[null]", "7", "false", "true", r#"["socks9","h","1","",""]"#] {
+            assert!(with(&format!(r#","proxy":{said}"#)), "{said}");
+        }
+        for unsaid in ["", r#","proxy":null"#, r#","proxy":["none"]"#] {
+            assert!(!with(unsaid), "{unsaid}");
+        }
     }
 
     fn sample() -> Shared {

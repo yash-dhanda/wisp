@@ -1600,7 +1600,7 @@ impl App {
                     return Err(format!("{name}'s logins are still being put in place. One moment.").into());
                 }
                 #[cfg(windows)]
-                let was = dir.join(network::LOCK).exists();
+                let was = network::locked(&dir);
                 // Windows: the logins of an awake profile that is about to move (below) are read now,
                 // from the page they are in use on. If that fails, nothing has changed yet.
                 #[cfg(windows)]
