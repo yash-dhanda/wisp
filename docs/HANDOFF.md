@@ -133,7 +133,7 @@ Share server check: `node site/worker/test.mjs https://browser.yashnas.xyz`.
 Yash decided: an account for everyone (username, password, recovery code), all profiles in it, one device at a time. Since
 2026-12-31 **profiles stay on the device until they are backed up** (button, closing or leaving wisp, login, logout; no
 timers), and a login takes over at once with the last backup. Design and protocol: `docs/superpowers/specs/2026-12-30-accounts-design.md`. Server:
-`site/worker/account.js`, **not deployed**; run it here with `site/worker/dev.sh`, check it with
+`site/worker/account.js`, **deployed 2026-12-31** (Yash approved; Worker version 3cfac229, before it cd398209); run it here with `site/worker/dev.sh`, check it with
 `node site/worker/account-test.mjs`. Deploying it, and releasing apps that need it, wait for Yash's yes, server first.
 
 **Where it stands (2026-12-31):**
@@ -224,6 +224,12 @@ hostile-input and share server checks against `dev.sh`, all passing. `--apptest 
 about 87 s. The takeover timeout seen earlier that day was on a busy Mac (a login took 38 s there, 8 s when idle); it was not
 reproduced, so that cause is likely, not proven. Not done: trying the app by hand. Released 0.3.2 is what is in
 `/Applications` on this Mac; the 0.4.0 build needs the account server, which is not deployed.
+
+**Account server deployed (2026-12-31 evening):** the Worker is from `next`; the **website files are still `master`'s**, because
+`next`'s home page says the downloadable Windows and Android apps have accounts, and they do not yet. A plain `wrangler deploy`
+from `next` would publish that wording: build `site/public` from `master` until the accounts apps are released. Checked live:
+a share link made before the deploy still opened the old way, `test.mjs` passed, the account object answers. No test account
+was made. Releasing apps that use accounts still needs Yash's yes.
 
 **Known limits:** quitting has 10 seconds for the last backup. Large batches may finish at the next backup.
 See [deploy-accounts.md](deploy-accounts.md) for the Free plan limits. The recovery code and data key stay with the account.
