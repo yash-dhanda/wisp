@@ -300,7 +300,7 @@ export async function account(request, env) {
     more.version = Number(v);
   }
   if (request.method === "PUT") {
-    const tooBig = () => json({ error: "This profile is too big to sync (6 MB at most).", code: "big" }, 413);
+    const tooBig = () => json({ error: "This profile is too big to back up (6 MB at most).", code: "big" }, 413);
     if (Number(request.headers.get("content-length") ?? 0) > MAX_RECORD) return tooBig();
     if (!(await stub.knows(token))) return json({ error: "Log in again." }, 401);
     more.bytes = await readUpTo(request, MAX_RECORD);

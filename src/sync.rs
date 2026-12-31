@@ -1000,13 +1000,13 @@ impl<D: Desk> Sync<'_, D> {
             let why = if item.version == 0 {
                 self.last_send(&item)?
             } else if item.big {
-                Some("It was too big to sync.".to_string())
+                Some("It was too big to back up.".to_string())
             } else if !item.changed() && !item.awake {
                 None
             } else {
                 match self.now(&item, true)? {
                     Ok((_, mark)) if mark == item.mark => None,
-                    Ok(_) => Some("It changed here after its last sync. Log in here again to save that.".to_string()),
+                    Ok(_) => Some("It changed here after its last backup. Log in here again to save that.".to_string()),
                     Err(why) => Some(why.to_string()),
                 }
             };

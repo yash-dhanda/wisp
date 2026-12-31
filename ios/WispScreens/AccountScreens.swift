@@ -93,6 +93,9 @@ final class AccountScreens: XCTestCase {
         shot.name = name
         shot.lifetime = .keepAlways
         add(shot)
+        // What VoiceOver reads: every control has a name and says what it is.
+        do { try app.performAccessibilityAudit(for: [.sufficientElementDescription, .trait, .elementDetection]) }
+        catch { XCTFail("\(name): the audit did not run: \(error)") }
     }
 
     private func reach(_ element: XCUIElement) {
@@ -195,7 +198,7 @@ final class AccountScreens: XCTestCase {
         XCTAssertTrue(app.buttons["card-work"].waitForExistence(timeout: 5), "work is back")
 
         // And another one takes over, while a new profile here is too big.
-        server.play { $0.hasPrefix("PUT") ? .answer(413, #"{"error":"This profile is too big to sync (6 MB at most).","code":"big"}"#) : nil }
+        server.play { $0.hasPrefix("PUT") ? .answer(413, #"{"error":"This profile is too big to back up (6 MB at most).","code":"big"}"#) : nil }
         find.tap()
         find.typeText("huge\n")
         XCTAssertTrue(app.buttons["address"].waitForExistence(timeout: 8))

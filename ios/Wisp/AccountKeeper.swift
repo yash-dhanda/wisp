@@ -514,7 +514,7 @@ final class AccountKeeper: ObservableObject {
         for name in profiles.names() where profiles.flag(name, Profiles.big) && !found.contains(where: { $0.name == name }) { found.append(tooBig(name)) }
     }
 
-    private func tooBig(_ name: String) -> Unsynced { Unsynced(name: name, why: "It is too big to sync (6 MB at most). Clear some sites in it.") }
+    private func tooBig(_ name: String) -> Unsynced { Unsynced(name: name, why: "It is too big to back up (6 MB at most). Clear some sites in it.") }
 
     /// The profile with this id now: it may have been renamed or deleted while something was awaited.
     private func find(_ id: String, _ likely: String) -> String? { profiles.accountID(likely) == id ? likely : profiles.named(id) }

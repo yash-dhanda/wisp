@@ -167,7 +167,7 @@ final class AccountServer: @unchecked Sendable {
         if method == "PUT", let id, works || state == "replaced" {
             let old = a.records[id]
             if !works, old != nil { return no(403, "You logged in on another device.", ["state": "replaced"]) }
-            if body.count > 6 * 1024 * 1024 { return no(413, "This profile is too big to sync (6 MB at most).", ["code": "big"]) }
+            if body.count > 6 * 1024 * 1024 { return no(413, "This profile is too big to back up (6 MB at most).", ["code": "big"]) }
             if version != (old?.version ?? 0) + 1 { return no(409, "Another version was saved first.", ["version": old?.version ?? 0]) }
             a.records[id] = Record(version: version, bytes: body)
             return json(["version": version])

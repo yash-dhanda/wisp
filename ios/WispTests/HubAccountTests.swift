@@ -716,7 +716,7 @@ final class HubAccountTests: XCTestCase {
         try p.make("big"); try p.make("small")
         await p.signUp("yash-1")
         let id = try p.hub.profiles.needAccountID("big")
-        server.play { $0 == "PUT /records/" + id ? .answer(413, #"{"error":"This profile is too big to sync (6 MB at most).","code":"big"}"#) : nil }
+        server.play { $0 == "PUT /records/" + id ? .answer(413, #"{"error":"This profile is too big to back up (6 MB at most).","code":"big"}"#) : nil }
         let all = await p.keeper.sync(.full)
         check(!all)
         XCTAssertEqual(p.keeper.unsynced.map(\.name), ["big"])

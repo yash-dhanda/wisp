@@ -172,7 +172,7 @@ final class AccountBreakTests: XCTestCase {
         await p.signUp("yash-1")
         await p.keeper.sync(.full)
         change(p, "work", "https://two.example/")
-        server.play { $0.hasPrefix("PUT") ? .answer(413, #"{"error":"This profile is too big to sync (6 MB at most).","code":"big"}"#) : nil }
+        server.play { $0.hasPrefix("PUT") ? .answer(413, #"{"error":"This profile is too big to back up (6 MB at most).","code":"big"}"#) : nil }
         await p.keeper.sync(.full)
         XCTAssertEqual(p.keeper.unsynced.map(\.name), ["work"])
         server.play(nil)

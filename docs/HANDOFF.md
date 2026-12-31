@@ -105,10 +105,13 @@ timers), and a login takes over at once with the last backup. Design and protoco
 | Android | `next` | Built on the Windows PC, merged 2026-12-31. Not run on a real phone by us yet. |
 | iPhone, sign-ins kept when a profile sleeps | `next` | Fixed and merged 2026-12-31 (below). |
 
-Checked on the merged code (2026-12-31): Mac: 208 unit tests (1 ignored), 38 app tests, self-test. iPhone: 301 unit tests, 35 skipped,
-2 failing (the cookie ones below); account server tests 3 of 3; proxy leak tests 29, 2 skipped, none failing; `ios/mactest.sh` passed
-(account made on the Mac, used on the iPhone, and back); `ios/screens.sh` on the five iPhones 56 passed, 18 skipped, and
-`testEveryScreenFits` on the 17 Pro Max ran out of time with everything running at once, then passed alone.
+Checked on the merged code with backup instead of sync (2026-12-31, on the Mac): 240 desktop tests (3 ignored), `--selftest` 34,
+`--apptest` 39, `--apptest stress` 8 (221 profiles), `--apptest proxy-change`, account server checks, Windows cargo check (MSVC
+target; not run on Windows). iPhone: 363 tests (38 skipped, none failing), `ios/accounttest.sh` 3 of 3, `ios/mactest.sh` passed,
+proxy leak tests none failing (31 run, 2 skipped). `ios/screens.sh` on the five iPhones: everything run passes after three
+scrolling fixes in the tests (the last full walk failed only the large-text update test, then fixed and passed on all five);
+Apple's accessibility audit of the account screens, light, finds nothing (iPhone 17). VoiceOver was not listened to by ear.
+One `--apptest` run failed at "the recovery code must be saved first" while five simulators were busy, and passed when repeated.
 
 **Sign-ins and sleeping profiles (fixed on the iPhone, 2026-12-31):** cookies with no end date are now saved, sealed, in the
 profile's folder and put back before anything loads (`SessionCookies.swift`); a cookie with an end date was lost too when the
@@ -133,10 +136,18 @@ They pass on the Mac too.
 sleep seconds before a quit keeps it too: its store is held for a minute (fixed 2026-12-31; checked with a test that the store
 is still there, not by quitting the real app and starting it again).
 
-**Not merged, `accounts/review` (aeedb8e):** server security fixes, `docs/deploy-accounts.md` and the website's accounts
-page. With it merged, `--apptest` times out at "the recovery code opens the account": the server now logs a recovery-code
-sign-in straight in, without waiting for the other device. Decide which is right, make the app and test agree, then merge
-and only then deploy. Open findings: S4, S5, H1, H2 and Android A1-A5. `accounts/review-break-*` is unchecked, unfinished work.
+**Security, stress and bug hunt (2026-12-31, merged):** `accounts/review` and S4, S5, H1, H2 are done; a second review fixed
+four more faults. Still open: Android A1-A5.
+
+**Mac proxy leak, check the released app:** a profile with a proxy sent WebRTC and WebTransport (UDP) past it from the Mac's
+own address. Fixed here (both are off for proxied profiles, so video calls do not work in them). The released Mac 0.3.1 has
+not been tested and may well do the same.
+
+**Found and not changed:** a quit has 10 s, enough for about 250 changed profiles (the rest go at the next backup); if wisp is
+killed during "Log out anyway", the unsaved profiles stay and would join the next account that logs in; a profile refused
+because the account is full is later called "too big"; a share link is spent even if adding the profile then fails; a page can
+navigate to a share link and replace the one waiting for your yes; on Windows a proxy can be changed while another profile's
+logins are still moving. The free-plan questions are in `docs/deploy-accounts.md`; recovery code and data key never change.
 
 **Android, fix before it ships with accounts:** two ways to lose sign-ins, in `docs/android-accounts-findings.md`.
 
@@ -146,7 +157,7 @@ included). Windows: 192 unit tests (1 ignored), `--apptest` 43, `--apptest accou
 and quit, restart, log out and log in by hand with the key file checked. One unit test failed once on the GNU toolchain
 (`userscripts::the_wrapper_runs_the_matching_scripts_at_their_time`) and not again.
 
-**Not tested:** real sites, a real iPhone with accounts, a real Android phone with accounts, Linux, VoiceOver. There is no way to get a new recovery code, and the desktop only
+**Not tested:** real sites, a real iPhone with accounts, a real Android phone with accounts, Linux, VoiceOver by ear. There is no way to get a new recovery code, and the desktop only
 passes bookmarks on, for it has no screen for them.
 
 Open on Android, not from accounts: while a profile has a proxy, a profile whose first page is on 127.0.0.1 or localhost gets
@@ -154,9 +165,10 @@ Open on Android, not from accounts: while a profile has a proxy, a profile whose
 
 Next, in this order:
 
-1. Settle and merge `accounts/review`.
-2. Fix the two Android losses on the Windows PC.
-3. Ask Yash before deploying the Worker, and again before each release. Before an iPhone release: the website's card and answer, above.
+1. Yash: decide about the released Mac 0.3.1 (above) and the free-plan questions.
+2. Fix Android: the two losses and the new protocol (below), on the Windows PC.
+3. Ask Yash before deploying the Worker, and again before each release (`docs/release-checklist.md`). Before an iPhone release:
+   the website's card and answer, above.
 4. After the Worker is deployed, put the accounts build on Yash's iPhone.
 
 `ios/screens.sh` uses the iPhone 15, 16, 17, 17 Pro and 17 Pro Max simulators and removes wisp from them first; use others meanwhile.
