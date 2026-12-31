@@ -868,7 +868,14 @@ impl App {
     /// Everything was tried to be sent. Log out, or say what would be lost.
     fn account_leave_or_ask(&mut self) {
         let a = &mut self.account;
-        let names = a.left_behind();
+        let mut names = a.left_behind();
+        // The server does not know this device any more: the account may be deleted, so what was once
+        // backed up may be nowhere but here.
+        if a.logged_out {
+            names.extend(a.files.names());
+            names.sort();
+            names.dedup();
+        }
         if names.is_empty() {
             return self.account_leave(false);
         }
