@@ -41,6 +41,12 @@ Ctrl on macOS). Zoom is remembered per profile.
 Ctrl+F opens a find-in-page box in the sidebar: Enter for the next match, Shift+Enter for the
 previous one, Escape to close.
 
+Each profile looks like a device of its own to the sites it visits (`src/fingerprint.rs`): processor count, memory, screen, and
+how it draws pictures and plays sound, in frames and in the workers a page makes from its own code too. A worker that a site
+loads from its own address (`new Worker('/x.js')`) still sees the computer's real processor count and draws without the
+difference, so a site that looks there can tell that two profiles are on the same kind of computer.
+Camera and microphone: the web engine asks you, for each site. The Mac app has no macOS permission for them yet, so there they do not work.
+
 ## Share a profile, import cookies
 
 The share button on a profile's row (Windows and macOS; "Share" in a profile's menu on Android and

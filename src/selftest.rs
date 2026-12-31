@@ -317,6 +317,34 @@ fn look(app: &mut App, site: &Site) -> Result<(), String> {
         }
         Ok(())
     })?;
+    check("workers and a canvas off the page are the profile's own too", || {
+        turn(|| app.open("look2", Some(&site.page("look2")))).map_err(|e| e.to_string())?;
+        wait(&site, "the second page", || site.count("/ck?") == 2)?;
+        let mut pictures = Vec::new();
+        for name in ["look", "look2"] {
+            let t = crate::fingerprint::traits(&crate::fingerprint::seed(&app.root.join(name)));
+            let page = &app.live.get(name).ok_or("the profile is not awake")?.view;
+            ask(page, include_str!("looktest.js"))?;
+            wait(&site, "the workers", || ask(page, "'n: '+Object.keys(W).length").is_ok_and(|n| n == "\"n: 11\""))
+                .map_err(|e| format!("{e}; {}", ask(page, "JSON.stringify(W)").unwrap_or_default()))?;
+            let said = |k: &str| ask(page, &format!("W.{k}"));
+            let own = said("page")?;
+            ensure(own.starts_with(&format!("\"{} {} ", t.cores, t.memory)), || format!("{name}: the page is {own}"))?;
+            for kind in ["blob", "object", "module", "data", "base64", "nested", "gone"] {
+                let (theirs, unread) = (said(kind)?, format!("{} unread\"", own.rsplit_once(' ').map_or("", |p| p.0)));
+                let fits = theirs == own || ["data", "base64"].contains(&kind) && theirs == unread || kind == "gone" && theirs.contains("rror");
+                ensure(fits, || format!("{name}: a {kind} worker is {theirs}, expected {own}"))?;
+            }
+            same("a worker with a name", said("named")?.as_str(), "\"n true undefined\"")?;
+            same("Worker", said("kind")?.as_str(), "\"true true true Worker 1 true true\"")?;
+            same("Worker without new", said("call")?.as_str(), "\"TypeError\"")?;
+            pictures.push(own.split(' ').skip(2).map(str::to_string).collect::<Vec<_>>());
+        }
+        for way in 0..2 {
+            ensure(pictures[0][way] != pictures[1][way], || format!("both profiles draw the same: {pictures:?}"))?;
+        }
+        ui(app, "del:look2")
+    })?;
     check("a site has to ask for the camera and microphone", || {
         use objc2::{msg_send, rc::Retained, runtime::{AnyObject, NSObject}};
         let view = view(app)?;
