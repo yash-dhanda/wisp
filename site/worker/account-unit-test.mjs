@@ -166,6 +166,33 @@ const checks = {
     assert.equal((await save(a, 2)).status, 200);
     assert.equal(o.sql.exec("SELECT n FROM total").one().n, 2);
   },
+  async "requests with a session are limited per address before the object is asked"() {
+    const o = await made(), asked = [], keys = [];
+    let left = 4;
+    const stub = new Proxy(o.account, { get: (it, name) => typeof it[name] === "function" ? (...args) => (asked.push(name), it[name](...args)) : it[name] });
+    const never = { limit: async () => assert.fail("that limit is for logins and new accounts") };
+    const env = {
+      ACCOUNTS: { idFromName: (n) => n, get: () => stub },
+      ACCOUNT_LIMIT: never, ACCOUNT_NEW_LIMIT: never,
+      ACCOUNT_SESSION_LIMIT: { limit: async ({ key }) => (keys.push(key), { success: left-- > 0 }) },
+    };
+    const record = Buffer.concat([Buffer.from("WSA1"), Buffer.alloc(40)]);
+    const ask = (env, method, path, body) => worker.fetch(new Request("https://x/api/account" + path, {
+      method, body, headers: { "x-wisp-user": "yash", authorization: "Bearer " + key(), "x-wisp-version": "1", "cf-connecting-ip": "2001:db8:1:2:3:4:5:6" },
+    }), env);
+    const all = [["GET", "/state"], ["GET", "/records"], ["PUT", "/records/" + id(), record], ["DELETE", "", JSON.stringify({ auth: key() })]];
+    for (const [method, path, body] of all) assert.equal((await ask(env, method, path, body)).status, 401, method + " " + path);
+    assert.deepEqual(keys, Array(4).fill("2001:db8:1:2::/64"), "counted by sender, once each");
+    asked.length = 0;
+    for (const [method, path, body] of all) {
+      const r = await ask(env, method, path, body);
+      assert.deepEqual([r.status, await r.json()], [429, { error: "Too many requests. Wait a minute." }], method + " " + path);
+    }
+    assert.deepEqual(asked, [], "the object hears nothing of it");
+    // No such binding (dev.sh, an older config): as before.
+    assert.equal((await ask({ ACCOUNTS: env.ACCOUNTS }, "GET", "/state")).status, 401);
+    assert.deepEqual(asked, ["ask"]);
+  },
   async "2,000 records at most, and a deleted one makes room"() {
     const o = await made(), rows = Array.from({ length: 1999 }, id);
     for (const rid of rows) o.sql.exec("INSERT INTO record VALUES (?, 1, 1, 0, 0)", rid);

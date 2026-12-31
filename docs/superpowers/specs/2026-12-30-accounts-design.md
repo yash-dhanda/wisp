@@ -157,7 +157,8 @@ A new password, by `/password` or `/recover`, shuts out every other session: it 
 Ten wrong passwords or codes lock login for 15 minutes; devices that are logged in are not affected: changing the password
 and deleting the account count their wrong passwords apart, ten and 15 minutes of their own. A device that was replaced or
 shut out has a request allowance apart from the one device's. Requests without a session are limited
-per address (10 a minute, 3 new accounts).
+per address (10 a minute, 3 new accounts). Requests that carry one, real or made up, are limited per address before the account is asked (3,000 a
+minute: a backup or restore is one request a profile).
 
 ## The device's side of a backup
 

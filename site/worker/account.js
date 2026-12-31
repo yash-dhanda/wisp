@@ -311,6 +311,9 @@ export async function account(request, env) {
   const user = request.headers.get("x-wisp-user") ?? "";
   const token = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(request.headers.get("authorization") ?? "")?.[1];
   if (!USER.test(user) || !token) return json({ error: "Log in again." }, 401);
+  // A made-up session costs a call of the object to find out, so an address is limited before it. A backup or a restore
+  // is one request a profile: the limit is as high as the object's own, and even an account of 2,000 profiles fits.
+  if (env.ACCOUNT_SESSION_LIMIT && !(await env.ACCOUNT_SESSION_LIMIT.limit({ key: sender(request.headers.get("cf-connecting-ip")) })).success) return json({ error: "Too many requests. Wait a minute." }, 429);
   const stub = of(env, user);
   if (path === "" && request.method === "DELETE") {
     const body = await fields(request, ["auth"]);
