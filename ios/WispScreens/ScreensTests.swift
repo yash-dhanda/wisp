@@ -55,7 +55,11 @@ final class ScreensTests: XCTestCase {
         _ = find.waitForExistence(timeout: 5)
     }
 
+    /// The profile that was opened last, to come back to after a restart.
+    private var opened = ""
+
     private func create(_ name: String) {
+        opened = name
         showSwitcher()
         find.tap()
         find.typeText(name + "\n")
@@ -72,8 +76,19 @@ final class ScreensTests: XCTestCase {
         if let old = field.value as? String, old.hasPrefix("http") {
             field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: old.count))
         }
+        let start = Date()
         field.typeText(url + "\n")
+        // Now and then XCUITest misses the end of the keyboard's closing (two phones of five on 2026-12-31, both here). wisp goes
+        // on as ever, but each later step then waits a minute, twice. Only a new start of the app sets that right.
+        if Date().timeIntervalSince(start) > Self.lost {
+            XCTContext.runActivity(named: "XCUITest lost track of the keyboard; wisp is started again") { _ in
+                app.terminate()
+                app.launch()
+                create(opened)
+            }
+        }
     }
+    private static let lost = 45.0
 
     /// A new simulator explains slide-to-type over the keyboard the first time.
     private func dismissKeyboardIntro() {
