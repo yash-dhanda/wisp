@@ -67,8 +67,8 @@ def size_label(n):
     return f"{n / 1_000_000:.1f} MB"
 
 
-# The last Mac build. Work on it has stopped, so it is kept here (site/mac) and served as it is.
-MAC = {"file": "wisp-macos-arm64.zip", "version": "0.3.1", "date": "2026-12-13"}
+# The last Mac build. Kept here (site/mac) and served as it is.
+MAC = {"file": "wisp-macos-arm64.zip", "version": "0.3.2", "date": "2026-12-31"}
 
 
 # Written by ios/build-ipa.sh. Until it exists there is no iPhone entry, and the iPhone app says so.
@@ -183,7 +183,7 @@ def notes_html(body):
 
 def changelog():
     """Every release's notes, the newest four in view."""
-    entries = [(MAC["date"], f"Mac {MAC['version']}", "<p>The last Mac version.</p>")]
+    entries = [(MAC["date"], f"Mac {MAC['version']}", "<p>Two proxy leaks in 0.3.1 are closed. A profile with a proxy can no longer make WebRTC or WebTransport calls, which went around the proxy. After you add or change a proxy on a profile you have used, wisp asks you to quit and open it again.</p>")]
     rows = json.loads(run(gh(), "release", "list", "--repo", REPO, "--limit", "40", "--json", "tagName,publishedAt,name"))
     with concurrent.futures.ThreadPoolExecutor(8) as pool:
         bodies = list(pool.map(lambda r: run(gh(), "release", "view", r["tagName"], "--repo", REPO, "--json", "body", "--jq", ".body"), rows))
@@ -229,7 +229,7 @@ def main():
     win, droid, mac = releases["windows"], releases["android"], releases["macos"]
     fill = {
         "CARDS": card("windows", "Windows", "Windows 10 or 11, 64-bit", win) + "\n" + card("android", "Android", "Android 8 or newer", droid),
-        "OLDER": f'      <p class="older">Still on a Mac? <a href="/downloads/{mac["file"]}" download>Version {mac["version"]} for Apple Silicon</a> works, but gets no more updates.</p>',
+        "OLDER": f'      <p class="older">Still on a Mac? <a href="/downloads/{mac["file"]}" download>Version {mac["version"]} for Apple Silicon</a> has the proxy fix above.</p>',
         "WINDOWS_META": f'Version {win["version"]}, {win["size"]}',
         "ANDROID_META": f'Version {droid["version"]}, {droid["size"]}',
         "FUNCTIONS": windows_note(win["version"]) + functions(),
