@@ -616,6 +616,8 @@ impl App {
                 app.lite.insert(name.clone());
             }
             app.remember_net(&name);
+            #[cfg(target_os = "macos")]
+            app.drop_next_store(&name);
         }
         app.account_start();
         Ok(app)
@@ -1494,14 +1496,13 @@ impl App {
         // On macOS the site data lives outside the folder; remove it as well, once
         // WebKit lets go of it. Its id is saved first, since the folder goes now.
         #[cfg(target_os = "macos")]
-        if let Some(id) = fs::read(dir.join("store_id")).ok().and_then(|id| <[u8; 16]>::try_from(id).ok()) {
-            mac::quit::let_go(&id);
-            let mut pending = self.forget.lock().unwrap();
-            pending.insert(id, (0, None));
-            Self::save_forget(&self.root.join(".forget"), &pending);
+        {
+            self.drop_next_store(name);
+            if let Some(id) = fs::read(dir.join("store_id")).ok().and_then(|id| <[u8; 16]>::try_from(id).ok()) {
+                self.retire_store(id, None);
+            }
+            self.forget_stores();
         }
-        #[cfg(target_os = "macos")]
-        self.forget_stores();
         // Windows: the profile's site data is in the shared WebView2 folder.
         #[cfg(windows)]
         if let Ok(data) = fs::read_to_string(dir.join(win::DATA_FILE)) {
@@ -1510,20 +1511,44 @@ impl App {
         let _ = dir;
     }
 
-    /// (macOS) A new, empty data store for `name`, and the old one removed once WebKit lets go of it.
+    /// (macOS) The logins of `name` are written to `store`: it becomes the profile's, with `net`, and
+    /// the old one goes. When that cannot be saved, the profile stays as it was.
     #[cfg(target_os = "macos")]
-    fn renew_store(&mut self, name: &str) -> Res {
+    fn take_store(&mut self, name: &str, store: [u8; 16], net: &network::Proxy) -> Res {
         let dir = self.root.join(name);
         let old = fs::read(dir.join("store_id")).ok().and_then(|id| <[u8; 16]>::try_from(id).ok());
-        network::new_store_id(&dir)?; // first: should it fail, the store in use must not be removed
-        if let Some(id) = old {
-            mac::quit::let_go(&id);
-            let mut pending = self.forget.lock().unwrap();
-            pending.insert(id, (0, None));
-            Self::save_forget(&self.root.join(".forget"), &pending);
+        if let Err(e) = network::take_store(&dir, store, net) {
+            self.drop_next_store(name);
+            return Err(format!("{name} keeps its logins, but its proxy could not be saved ({e}). Set it again in its Network settings.").into());
         }
-        self.forget_stores();
+        // Not at once: should wisp be killed before the new store is on disk, the old one is still there.
+        if let Some(id) = old {
+            self.retire_store(id, Some(Instant::now() + mac::quit::HELD_FOR));
+        }
+        self.remember_net(name);
+        self.touch(name, "s");
         Ok(())
+    }
+
+    /// (macOS) Have the data store `id` removed: at once, or not before `after`.
+    #[cfg(target_os = "macos")]
+    fn retire_store(&self, id: [u8; 16], after: Option<Instant>) {
+        mac::quit::let_go(&id);
+        let mut pending = self.forget.lock().unwrap();
+        pending.insert(id, (0, after));
+        Self::save_forget(&self.root.join(".forget"), &pending);
+    }
+
+    /// (macOS) A move of `name` that did not end left a store that is not the profile's: have it removed.
+    #[cfg(target_os = "macos")]
+    fn drop_next_store(&self, name: &str) {
+        let dir = self.root.join(name);
+        let file = dir.join(network::NEXT_STORE);
+        let Some(id) = fs::read(&file).ok().and_then(|id| <[u8; 16]>::try_from(id).ok()) else { return };
+        if fs::read(dir.join("store_id")).ok().is_none_or(|own| own != id) {
+            self.retire_store(id, None);
+        }
+        let _ = fs::remove_file(file);
     }
 
     /// Give `old` the name `new`, which is free, with everything that goes by its name.
@@ -1634,6 +1659,12 @@ impl App {
                 }
                 #[cfg(windows)]
                 let was = network::locked(&dir);
+                // Windows: the porter has one job at a time. Before anything changes.
+                #[cfg(windows)]
+                if was != net.is_on() && dir.join(win::DATA_FILE).exists() {
+                    self.yield_read();
+                    sharing::may_move(true, self.sharing.busy())?;
+                }
                 // Windows: the logins of an awake profile that is about to move (below) are read now,
                 // from the page they are in use on. If that fails, nothing has changed yet.
                 #[cfg(windows)]
@@ -1651,10 +1682,9 @@ impl App {
                 #[cfg(target_os = "macos")]
                 if net.is_on() && !self.keeps_store && dir.join("store_id").is_file() && !self.waits(&name) && network::changes(&dir, &net) {
                     self.yield_read();
-                    if self.sharing.busy() {
-                        return Err("wisp is still busy with another profile. Try again in a moment.".into());
-                    }
+                    sharing::may_move(true, self.sharing.busy())?;
                     let (wake, seen) = (self.live.contains_key(&name), self.active.as_deref() == Some(name.as_str()));
+                    let net = network::with_stored_pass(&dir, net).map_err(|e| format!("Nothing was changed: the stored proxy password could not be read ({e})."))?;
                     if let Some(p) = self.live.get(&name) {
                         let list = sharing::cookies(&p.view).map_err(|e| format!("Nothing was changed: {name} did not hand over its logins ({e}). Put it to sleep and try again."))?;
                         self.shut(&name);

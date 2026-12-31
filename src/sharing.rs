@@ -110,9 +110,10 @@ pub enum Then {
     /// where the new one does. `to` is (macOS) the new proxy, saved once the profile has a new store.
     #[cfg(any(windows, target_os = "macos"))]
     Move { cookies: Vec<Cookie>, wake: bool, seen: bool, to: Option<network::Proxy> },
-    /// Moved: wake it again if it was awake.
+    /// Moved: wake it again if it was awake. `to` is (macOS) the store it was written to and the proxy,
+    /// which the profile takes only now.
     #[cfg(any(windows, target_os = "macos"))]
-    Moved { wake: bool, seen: bool, lost: Vec<String>, refused: usize },
+    Moved { wake: bool, seen: bool, lost: Vec<String>, refused: usize, to: Option<([u8; 16], network::Proxy)> },
 }
 
 struct Job {
@@ -475,13 +476,26 @@ impl App {
     /// A hidden webview of `name` that loads nothing from the network. `proxied` says which
     /// WebView2 folder to open it in (Windows): the one of profiles with a proxy, or of those without.
     pub fn porter(&mut self, name: &str, id: u64, proxied: bool) -> Res<Porter> {
+        self.porter_in(name, id, proxied, None)
+    }
+
+    /// `porter`, but (macOS) in the store and with the proxy of `next` when the profile is moving there.
+    fn porter_in(&mut self, name: &str, id: u64, proxied: bool, next: Option<&([u8; 16], network::Proxy)>) -> Res<Porter> {
         let dir = self.root.join(name);
+        #[cfg(not(target_os = "macos"))]
+        let _ = next;
         // It loads nothing, and if it ever did: a profile with a proxy only through it, and nowhere when
         // that proxy cannot be read.
         #[cfg(target_os = "macos")]
+        let store = match next {
+            Some((store, _)) => *store,
+            None => super::store_id(&dir)?,
+        };
+        #[cfg(target_os = "macos")]
         if !self.live.contains_key(name) {
             let nowhere = network::Proxy { kind: network::Kind::Http, host: "127.0.0.1".into(), port: 1, ..network::Proxy::default() };
-            crate::mac::proxy::apply(&super::store_id(&dir)?, &network::load_checked(&dir).unwrap_or(nowhere))?;
+            let net = next.map_or_else(|| network::load_checked(&dir).unwrap_or(nowhere), |(_, net)| net.clone());
+            crate::mac::proxy::apply(&store, &net)?;
         }
         let _ = proxied;
         #[cfg(not(windows))]
@@ -511,7 +525,7 @@ impl App {
         #[cfg(target_os = "macos")]
         let builder = {
             use wry::WebViewBuilderExtDarwin;
-            builder.with_data_store_identifier(super::store_id(&dir)?)
+            builder.with_data_store_identifier(store)
         };
         #[cfg(windows)]
         let builder = {
@@ -685,6 +699,11 @@ impl App {
     fn share_done(&mut self) -> Res {
         let Some(job) = self.sharing.job.take() else { return Ok(()) };
         let Job { id, name, porter, then, round: Round { got, missed, asked, .. }, .. } = job;
+        // macOS: WebKit writes new cookies to disk a while later, so the store just written is held.
+        #[cfg(target_os = "macos")]
+        if let Then::Moved { to: Some((store, _)), .. } = &then {
+            crate::mac::quit::hold(*store, &porter.view);
+        }
         self.leave(&name, porter);
         match then {
             Then::Send { choice, cookies } => {
@@ -713,27 +732,34 @@ impl App {
             Then::Move { mut cookies, wake, seen, to } => {
                 // Whatever goes wrong from here on, they are not lost.
                 self.sharing.keep(&name, cookies.clone(), true);
-                // macOS: the new store first, then the new proxy, so that the old store never has it.
+                // macOS: written to a new store, which the profile takes when all is there (`Moved`).
                 #[cfg(target_os = "macos")]
-                if let Some(net) = to {
-                    self.renew_store(&name)?;
-                    network::save(&self.root.join(&name), &net)?;
-                    self.remember_net(&name);
-                    self.touch(&name, "s");
-                }
+                let to = match to {
+                    Some(net) => {
+                        self.drop_next_store(&name); // of a move that did not end
+                        Some((network::next_store(&self.root.join(&name))?, net))
+                    }
+                    None => None,
+                };
                 #[cfg(windows)]
-                let _ = to;
+                let to = to.map(|net| ([0; 16], net)); // always None here: saved before the move
                 let id = self.share_turn();
-                let porter = self.porter(&name, id, self.net.contains_key(&name))?;
+                let porter = self.porter_in(&name, id, self.net.contains_key(&name), to.as_ref())?;
                 // It may have been in this folder before: a login it has left since must not come back.
                 #[cfg(windows)]
                 let _ = crate::win::drop_cookies(&porter.view);
                 cookies.retain(|c| c.expires == 0 || c.expires > now());
                 let refused = cookies.len() - put_cookies(&porter.view, &cookies)?;
-                self.begin(id, &name, porter, got, true, Then::Moved { wake, seen, lost: missed, refused })
+                self.begin(id, &name, porter, got, true, Then::Moved { wake, seen, lost: missed, refused, to })
             }
             #[cfg(any(windows, target_os = "macos"))]
-            Then::Moved { wake, seen, mut lost, refused } => {
+            Then::Moved { wake, seen, mut lost, refused, to } => {
+                #[cfg(target_os = "macos")]
+                if let Some((store, net)) = to {
+                    self.take_store(&name, store, &net)?;
+                }
+                #[cfg(windows)]
+                let _ = to;
                 match (wake, seen) {
                     (true, true) => self.open(&name, None)?,
                     (true, false) => self.load(&name, None)?,
@@ -1243,6 +1269,16 @@ impl App {
     }
 }
 
+/// The porter has one job at a time. A proxy change that moves logins (`moves`) starts one, so it waits
+/// while another runs (`busy`): replacing that one would leave its logins half moved.
+#[cfg(any(windows, target_os = "macos", test))]
+pub fn may_move(moves: bool, busy: bool) -> Res {
+    if moves && busy {
+        return Err("wisp is still busy with another profile. Try again in a moment.".into());
+    }
+    Ok(())
+}
+
 /// Whether a command that failed takes the porter's job `id` with it. `before` and `now` are the turns
 /// from before and after the command.
 fn goes_with_it(id: u64, before: u64, now: u64) -> bool {
@@ -1269,6 +1305,13 @@ mod tests {
         let new_store = Fake::default();
         assert_eq!(put_cookies(&new_store, &many).unwrap(), many.len(), "all that were put in are there");
         assert_eq!(cookies(&new_store).unwrap().len(), many.len(), "a move reads them all");
+    }
+
+    #[test]
+    fn a_second_move_waits_for_the_first() {
+        assert!(may_move(true, true).is_err());
+        assert!(may_move(true, false).is_ok());
+        assert!(may_move(false, true).is_ok(), "a change that moves nothing is not held up");
     }
 
     #[test]
