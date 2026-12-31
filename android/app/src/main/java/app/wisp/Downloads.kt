@@ -21,8 +21,8 @@ object Downloads {
     private const val HOPS = 10
 
     /** Fetch `url` the way `route` says and save it. Returns the file's name. Blocks; throws with words for the user. */
-    fun fetch(context: Context, url: String, headers: (String) -> List<Pair<String, String>>, disposition: String, mime: String, route: () -> Route, count: (String, Long) -> Unit): String {
-        return follow(url, headers, route) { r, at ->
+    fun fetch(context: Context, url: String, headers: (String) -> List<Pair<String, String>>, disposition: String, mime: String, route: () -> Route, lookup: ((String) -> List<InetAddress>)? = null, count: (String, Long) -> Unit): String {
+        return follow(url, headers, route, lookup) { r, at ->
             val type = r.header("Content-Type")?.substringBefore(';')?.trim().orEmpty().ifEmpty { mime }
             val name = URLUtil.guessFileName(at, r.header("Content-Disposition") ?: disposition, type.ifEmpty { null })
             val host = hostOf(at).orEmpty()

@@ -149,6 +149,8 @@ object Upstream {
     }
 }
 
+private const val ANSWER_HEAD_MAX = 256 * 1024 // a site's cookies and rules can be long
+
 /**
  * A tiny proxy on 127.0.0.1 (random port). Every connection must carry the per-run token as its proxy password; the user
  * name is the id of a profile's WebView data, which picks that profile's upstream proxy (or a direct connection). Not the
@@ -248,7 +250,7 @@ class Forwarder(
                     if (client.isClosed) return
                     cout.write("HTTP/1.1 200 Connection Established\r\n\r\n".toByteArray()); cout.flush()
                     client.soTimeout = 0
-                    pipe(client, upstream, false, profile, req.host)
+                    pipe(client, upstream, profile, req.host)
                 }
                 is Request.Plain -> {
                     val via = (route as? Route.Via)?.spec?.takeIf { it.kind == ProxyKind.Http }
@@ -258,7 +260,7 @@ class Forwarder(
                     if (client.isClosed) return // cut off while the proxy was being dialled: nothing is sent the old way
                     upstream.getOutputStream().apply { write(plainHead(req, via)); flush() }
                     client.soTimeout = 0
-                    pipe(client, upstream, true, profile, req.host, mayRefuse = via != null)
+                    exchange(client, upstream, req, profile, via != null)
                 }
             }
         } catch (_: IOException) {
@@ -314,34 +316,61 @@ class Forwarder(
         }
     }
 
-    private fun pipe(client: Socket, upstream: Socket, closeWhenUpstreamEnds: Boolean, profile: String, host: String, mayRefuse: Boolean = false) {
-        val t = Thread({ copy(client, upstream, false, profile, host) }, "wisp-fwd-up").apply { isDaemon = true; start() }
-        copy(upstream, client, closeWhenUpstreamEnds, profile, host, mayRefuse)
+    private fun pipe(client: Socket, upstream: Socket, profile: String, host: String) {
+        val t = Thread({ copy(client, upstream, profile, host) }, "wisp-fwd-up").apply { isDaemon = true; start() }
+        copy(upstream, client, profile, host)
         t.join()
     }
 
     /**
-     * `mayRefuse`: `from` is an HTTP proxy that was sent a request as it is, so its answer may be a 407 of its own. WebView would
-     * take that for wisp's and give the same login until it gives up, and the user would not hear that the password is wrong.
+     * One plain request and its answer. Only the request's own body goes up, and the answer says the connection ends with it:
+     * what WebView sent next on this one would reach the site or the proxy with wisp's login in it. As in src/relay.rs.
      */
-    private fun copy(from: Socket, to: Socket, closeBoth: Boolean, profile: String, host: String, mayRefuse: Boolean = false) {
+    private fun exchange(client: Socket, upstream: Socket, r: Request.Plain, profile: String, viaProxy: Boolean) {
+        fun header(name: String) = r.headers.firstOrNull { it.first.equals(name, ignoreCase = true) }?.second
+        val body = if (header("Transfer-Encoding") != null) Long.MAX_VALUE else header("Content-Length")?.toLongOrNull() ?: 0
+        val up = Thread({ copy(client, upstream, profile, r.host, body) }, "wisp-fwd-up").apply { isDaemon = true; start() }
+        val from = upstream.getInputStream().buffered()
+        val to = client.getOutputStream()
+        fun next() = readHead(from, ANSWER_HEAD_MAX)?.let { String(it, Charsets.ISO_8859_1) }
+        fun passed(head: String) = head.split("\r\n").filter { line -> line.isNotEmpty() && listOf("connection", "proxy-connection", "keep-alive").none { line.startsWith("$it:", ignoreCase = true) } }
+            .joinToString("") { "$it\r\n" }
+        fun send(text: String) { val bytes = text.toByteArray(Charsets.ISO_8859_1); to.write(bytes); to.flush(); count(profile, r.host, bytes.size.toLong()) }
+        var head = next() ?: return
+        // "100 Continue" and "103 Early Hints" come before the answer. (101 is one: the connection is another thing from there.)
+        while (statusOf(head.substringBefore("\r\n")).let { it != null && it in 100..199 && it != 101 }) { send(passed(head) + "\r\n"); head = next() ?: return }
+        // An HTTP proxy's own 407: WebView would take it for wisp's and give the same login until it gives up, and the user
+        // would not hear that the password is wrong.
+        if (viaProxy && statusOf(head.substringBefore("\r\n")) == 407) return fail(profile, UpstreamFailure(ProxyNet.NEEDS_LOGIN), to)
+        send(passed(head) + "Connection: close\r\n\r\n")
+        val buf = ByteArray(16 * 1024)
+        while (true) {
+            val n = from.read(buf)
+            if (n < 0) break
+            to.write(buf, 0, n); to.flush()
+            count(profile, r.host, n.toLong())
+        }
+        runCatching { client.shutdownOutput() }
+        up.join(500) // what the client still sends is read, so closing does not reset the connection under the answer
+    }
+
+    /** Copy until `from` ends, passing on only the first `left` bytes; then tell `to` so. */
+    private fun copy(from: Socket, to: Socket, profile: String, host: String, left: Long = Long.MAX_VALUE) {
         try {
             val buf = ByteArray(16 * 1024)
             val i = from.getInputStream()
             val o = to.getOutputStream()
-            var first = mayRefuse
+            var rest = left
             while (true) {
-                var n = i.read(buf)
+                val n = i.read(buf)
                 if (n < 0) break
-                if (first) {
-                    first = false
-                    while (n < 12) { val more = i.read(buf, n, 12 - n); if (more < 0) break; n += more } // "HTTP/1.1 407"
-                    if (n >= 12 && String(buf, 8, 4, Charsets.ISO_8859_1) == " 407") { fail(profile, UpstreamFailure(ProxyNet.NEEDS_LOGIN), o); break }
-                }
-                o.write(buf, 0, n); o.flush()
-                count(profile, host, n.toLong())
+                val pass = minOf(rest, n.toLong()).toInt()
+                if (pass == 0) continue
+                o.write(buf, 0, pass); o.flush()
+                rest -= pass
+                count(profile, host, pass.toLong())
             }
-            if (closeBoth) { runCatching { from.close() }; runCatching { to.close() } } else runCatching { to.shutdownOutput() }
+            runCatching { to.shutdownOutput() }
         } catch (_: IOException) {
             runCatching { from.close() }; runCatching { to.close() }
         }

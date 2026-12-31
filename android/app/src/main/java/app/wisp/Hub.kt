@@ -907,7 +907,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
     override fun onPermissionGone(profile: String) { host?.closeQuestions(profile) }
     override fun onSiteLogin(profile: String, handler: HttpAuthHandler, host: String?) {
         val h = this.host
-        val page = live[profile]?.page?.url.orEmpty()
+        val page = live[profile]?.page?.asked.orEmpty() // a page's own login is asked for before the page is there
         val name = host?.trim()?.lowercase()
         // Only the site of the page itself may ask, and only on screen. wisp's own helper never does: its login is answered elsewhere.
         if (h == null || profile != active || name == null || forwarder?.let { isForwarderHost(name, it.port) } == true || splitHostPort(name, 80)?.first != hostOf(page)) return handler.cancel()
@@ -922,14 +922,16 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
     override fun onDownload(profile: String, url: String, userAgent: String, contentDisposition: String, mimeType: String) {
         val data = url.startsWith("data:")
         if (!data && !url.startsWith("http://") && !url.startsWith("https://")) return say("$profile: this kind of download is not supported yet.")
-        // Android's downloader fetches a file from the phone's own address: never for a profile with a proxy. wisp does that one itself.
-        if (!data && !isProxied(profile)) { host?.download(profile, profiles.engineId(profile), url, userAgent, contentDisposition, mimeType); return }
         val cm = runCatching { ProfileStore.getInstance().getProfile(profiles.engineId(profile))?.cookieManager }.getOrNull()
-        if (!data) say("$profile: downloading through its proxy...")
+        // Android's downloader fetches a file from the phone's own address: never for a profile with a proxy. It also sends a
+        // cookie it is given on to wherever a redirect leads: never for a download that has one. wisp does those itself.
+        if (!data && !isProxied(profile) && runCatching { cm?.getCookie(url) }.getOrNull() == null) { host?.download(profile, profiles.engineId(profile), url, userAgent, contentDisposition, mimeType); return }
+        if (!data) say(if (isProxied(profile)) "$profile: downloading through its proxy..." else "$profile: downloading...")
+        val dns = doh
         Thread {
             val done = runCatching {
                 if (data) Downloads.saveData(app, url)
-                else Downloads.fetch(app, url, { at -> listOfNotNull("User-Agent" to userAgent, "Accept" to "*/*", cm?.getCookie(at)?.let { "Cookie" to it }) }, contentDisposition, mimeType, { routeOf(profile) }) { h, n -> traffic.add(profile, h, n) }
+                else Downloads.fetch(app, url, { at -> listOfNotNull("User-Agent" to userAgent, "Accept" to "*/*", cm?.getCookie(at)?.let { "Cookie" to it }) }, contentDisposition, mimeType, { routeOf(profile) }, dns?.let { d -> d::lookup }) { h, n -> traffic.add(profile, h, n) }
             }
             main.post { say(done.fold({ "$profile: saved $it to Downloads." }, { "$profile: the download failed. " + if (it is Exception) ProxyNet.explain(it, secretProxyOf(profile)) else it.toString() })) }
         }.apply { isDaemon = true }.start()

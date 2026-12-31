@@ -5,7 +5,6 @@ import android.os.SystemClock
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
-import java.net.InetAddress
 import java.net.ServerSocket
 import kotlin.concurrent.thread
 import org.junit.After
@@ -20,8 +19,10 @@ import org.junit.runner.RunWith
 class ScriptTest {
     private val ins = InstrumentationRegistry.getInstrumentation()
     private val app = ins.targetContext.applicationContext as Application
-    private val server = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
-    private val base = "http://127.0.0.1:${server.localPort}"
+    private val server = ServerSocket(0, 50)
+    // Not 127.0.0.1: once any test has had a proxy, the wall stays up and every page goes through wisp's helper, which gives a
+    // page on this phone itself no login.
+    private val base = "http://${Stage.own}:${server.localPort}"
     private lateinit var hub: Hub
 
     private fun <T> main(block: () -> T): T { var r: Result<T>? = null; ins.runOnMainSync { r = runCatching(block) }; return r!!.getOrThrow() }
