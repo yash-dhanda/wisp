@@ -357,9 +357,11 @@ Results of the Android tests: branch `results/android-0.3-mass`.
 
 ## Open points
 
-- **Android signing key.** It was only on the Linux laptop, `~/.config/wisp` (`wisp.keystore`, `signing.env`).
-  The laptop has since been moved to Windows. A search on the Windows PC (the user folders looked at) found no copy.
-  Without it no Android update installs over the current app. Never commit it.
+- **Android signing key.** The old one (Linux laptop) was not found. A new one was made on the Mac on 2027-01-01:
+  `~/.config/wisp/wisp.keystore` there, alias `wisp`, PKCS12; only Yash has the password. Certificate SHA-256
+  48:E9:5B:71:E2:7D:82:58:36:B9:ED:57:C0:92:1D:DF:31:95:6E:D7:15:9F:63:2A:0A:CD:18:FA:E7:BA:46:57.
+  It cannot update an installed 0.3.1 or older: those must be removed first, which deletes their profiles. The next
+  Android release must say so. Never commit it.
 - Branch `counter/desktop` (a7bf11a, Mac data counter) was stopped by Yash and left unmerged.
 - The copy of the repo at `C:\Mac\wisp` on the PC shows the three `libwall.so` files changed. They were not committed; the ones in git are the released ones.
 - Known limit on Android: a page closed while loading can still ask a blocked ad host (about 6 %).
