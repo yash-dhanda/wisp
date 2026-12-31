@@ -363,6 +363,62 @@ fn look(app: &mut App, site: &Site) -> Result<(), String> {
         }
         Ok(())
     })?;
+    check("a link, form or script that wants another window gets this one, and one that names a frame gets the frame", || {
+        // (what it is, the page's part, the address it leads to, whether the whole page goes there)
+        const FRAME: &str = "const f=document.createElement('iframe');f.name='box';f.src='/page-box';f.onload=()=>{f.onload=null;const d=f.contentDocument;";
+        const WAYS: [(&str, &str, bool); 13] = [
+            ("a link", "document.body.innerHTML='<a target=_blank href=GO>x</a>';document.querySelector('a').click()", true),
+            ("a link under <base target>", "document.body.innerHTML='<base target=_blank><a href=GO>x</a>';document.querySelector('a').click()", true),
+            ("a link in a shadow tree", "const s=document.body.attachShadow({mode:'open'});s.innerHTML='<a target=_blank href=GO>x</a>';s.querySelector('a').click()", true),
+            ("a form", "document.body.innerHTML='<form target=_blank action=GO><button>x</button></form>';document.querySelector('button').click()", true),
+            ("a button's own target", "document.body.innerHTML='<form action=GO><button formtarget=_blank>x</button></form>';document.querySelector('button').click()", true),
+            ("a form sent by a script", "document.body.innerHTML='<form target=_blank action=GO></form>';document.querySelector('form').submit()", true),
+            ("a link that is not on the page", "const a=document.createElement('a');a.target='_blank';a.href='GO';a.click()", true),
+            ("window.open", "window.open('GO')", true),
+            ("a frame's link", "FRAMEd.body.innerHTML='<a target=_blank href=GO>x</a>';d.querySelector('a').click()}", true),
+            ("a frame's window.open", "FRAMEf.contentWindow.open('GO')}", true),
+            ("a link to a frame", "FRAMEdocument.body.insertAdjacentHTML('beforeend','<a id=l target=box href=GO>x</a>');document.getElementById('l').click()}", false),
+            ("a form to a frame", "FRAMEdocument.body.insertAdjacentHTML('beforeend','<form target=box action=GO><button id=l>x</button></form>');document.getElementById('l').click()}", false),
+            ("window.open of a frame", "FRAMEwindow.open('GO','box')}", false),
+        ];
+        let mut wrong = Vec::new();
+        for (n, (what, how, whole)) in WAYS.into_iter().enumerate() {
+            let (home, go) = (site.page(&format!("w{n}-home")), format!("/page-w{n}-there"));
+            let loads = site.seen().len();
+            turn(|| app.live["look"].view.load_url(&home)).map_err(|e| e.to_string())?;
+            wait(&site, "the page", || site.seen()[loads..].iter().any(|p| p.starts_with("/ck")))?;
+            settle(150);
+            let page = &app.live["look"].view;
+            let (body, end) = how.strip_prefix("FRAME").map_or((how.to_string(), ""), |rest| (format!("{FRAME}{rest}"), ";document.body.append(f)"));
+            ask(page, &format!("(()=>{{{}{end};return 1}})()", body.replace("GO", &go)))?;
+            let there = Instant::now() + Duration::from_secs(3);
+            while site.count(&go) == 0 && Instant::now() < there {
+                settle(50);
+            }
+            settle(300);
+            let at = page.url().unwrap_or_default();
+            if site.count(&go) == 0 {
+                wrong.push(format!("{what} went nowhere"));
+            } else if at.contains(&go) != whole {
+                wrong.push(format!("{what} ended with the page at {at}"));
+            }
+        }
+        // Another site's frame (an ad) that asks for a window without a click does not take the page along.
+        let home = site.page("ad-home");
+        let loads = site.seen().len();
+        turn(|| app.live["look"].view.load_url(&home)).map_err(|e| e.to_string())?;
+        wait(&site, "the page", || site.seen()[loads..].iter().any(|p| p.starts_with("/ck")))?;
+        settle(150);
+        let page = &app.live["look"].view;
+        let ad = format!("<script>open('{}');new Image().src='{}'</script>", site.page("ad-there"), site.page("ad-ran"));
+        ask(page, &format!("(()=>{{const f=document.createElement('iframe');f.src='data:text/html,'+encodeURIComponent({ad:?});document.body.append(f);return 1}})()"))?;
+        wait(&site, "the ad", || site.count("/page-ad-ran") > 0)?;
+        settle(500);
+        if site.count("/page-ad-there") > 0 || !page.url().is_ok_and(|u| u.contains("ad-home")) {
+            wrong.push("an ad's frame took the page along without a click".to_string());
+        }
+        ensure(wrong.is_empty(), || wrong.join("; "))
+    })?;
     ui(app, "del:look")
 }
 

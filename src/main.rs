@@ -202,16 +202,42 @@ fn quiet_media(hide: bool) -> String {
     format!("{QUIET_MEDIA}({hide})")
 }
 
-/// Runs in every page. A profile is one page, so a link or script that wants a new window gets
-/// this one instead.
-// ponytail: covers the main frame's links and `window.open`. Sign-in popups that talk back to
-// the page that opened them (some "Sign in with ..." buttons) need a real second view.
-const PAGE_WINDOWS: &str = r#"
-document.addEventListener('click', e => {
-  const a = e.target && e.target.closest && e.target.closest('a[target]');
-  if (a && !/^_(self|top|parent)$/i.test(a.target)) a.target = '_self';
-}, true);
-window.open = u => { if (u) location.assign(u); return null; };
+/// Runs in every page and frame. A profile is one page, so a link, form or script that wants a new window
+/// gets this one instead. One that names a frame of the page keeps it. A frame of another site can take the
+/// page along only as the engine lets it: after a click.
+// Not wry's handler for new windows: on macOS that panics for a window that is on no screen.
+// ponytail: sign-in popups that talk back to the page that opened them (some "Sign in with ..."
+// buttons) need a real second view.
+const PAGE_WINDOWS: &str = r#"(() => {
+  const open = window.open, submit = HTMLFormElement.prototype.submit, click = HTMLElement.prototype.click;
+  const named = (w, name) => {
+    try {
+      if (w.name === name || [...w.document.querySelectorAll('iframe[name],frame[name]')].some(f => f.getAttribute('name') === name)) return true;
+    } catch (e) {} // another site's
+    for (let i = 0; i < w.length; i++) if (named(w[i], name)) return true;
+    return false;
+  };
+  const another = name => !!name && !/^_(self|top|parent)$/i.test(name) && (/^_blank$/i.test(name) || !named(top, name));
+  const base = () => { const b = document.querySelector('base[target]'); return b && b.getAttribute('target'); };
+  const link = a => { if (another(a.getAttribute('target') || base())) a.setAttribute('target', '_top'); };
+  const form = (f, by) => {
+    const own = by && by.getAttribute('formtarget');
+    if (another(own || f.getAttribute('target') || base())) (own ? by : f).setAttribute(own ? 'formtarget' : 'target', '_top');
+  };
+  document.addEventListener('click', e => {
+    const a = e.composedPath().find(n => n.nodeType === 1 && /^(a|area)$/i.test(n.localName));
+    if (a) link(a);
+  }, true);
+  document.addEventListener('submit', e => form(e.target, e.submitter), true);
+  HTMLFormElement.prototype.submit = function () { form(this); return submit.call(this); };
+  // A link that is not on the page: its click is heard nowhere.
+  HTMLElement.prototype.click = function () { if (this instanceof HTMLAnchorElement && !this.isConnected) link(this); return click.call(this); };
+  window.open = function (url, name) {
+    if (name && !another(String(name))) return open.apply(window, arguments);
+    if (url) { if (window === top) location.assign(url); else open.call(window, url, '_top'); }
+    return null;
+  };
+})();
 "#;
 
 enum Msg {
@@ -867,7 +893,7 @@ impl App {
             .with_visible(false)
             .with_autoplay(self.bench)
             .with_bounds(self.host.rects(false).1)
-            .with_initialization_script(PAGE_WINDOWS)
+            .with_initialization_script_for_main_only(PAGE_WINDOWS, false)
             // This profile's userscripts, in every frame. Fixed for the life of the webview: a script
             // changed meanwhile reaches the profile when it next wakes (see `scripthub`).
             .with_initialization_script_for_main_only(self.page_scripts_for(name), false)
