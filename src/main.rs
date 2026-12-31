@@ -834,8 +834,24 @@ impl App {
         names
     }
 
+    /// `name`, or the profile whose folder that is on a disk that takes "Work" for "work". Awake under both names it
+    /// would be on screen twice, and a proxy given to one would not reach the other.
+    fn known(&self, name: &str) -> String {
+        if self.live.contains_key(name) || !valid_name(name) || !self.root.join(name).exists() {
+            return name.to_string();
+        }
+        // Not `names`: that clears away what turns up under a name just deleted, and this may be a new profile of that name.
+        let folders = || fs::read_dir(&self.root).into_iter().flatten().flatten().filter_map(|e| e.file_name().into_string().ok());
+        if folders().any(|n| n == name) {
+            return name.to_string();
+        }
+        folders().find(|n| n.eq_ignore_ascii_case(name)).unwrap_or_else(|| name.to_string())
+    }
+
     /// Show `name`, waking it first if it is asleep (see `load`). Creates the profile if new.
     fn open(&mut self, name: &str, url: Option<&str>) -> Res {
+        let known = self.known(name);
+        let name = known.as_str();
         #[cfg(windows)]
         if self.unmoved(name) && !self.sharing.moving(name) && self.may_use() {
             return self.finish_move(name, true);

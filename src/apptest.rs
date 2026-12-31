@@ -348,6 +348,10 @@ impl Lab {
             ensure(lab.say("ren:Work:AWAY").is_err() && lab.app.names() == ["Work", "away"], "a name another profile has in other letters was taken")?;
             lab.say("ren:Work:work")?;
             lab.say("del:work")?;
+            // Made again at once with a proxy: the folder is the new profile's, and keeps it.
+            lab.say("newprofile:work\thttp\t127.0.0.1\t9\t\t")?;
+            ensure(lab.app.names() == ["away", "work"] && root.join("work").join("network").exists(), "a profile made under a name just deleted lost its proxy")?;
+            lab.say("del:work")?;
             lab.say("del:away")?;
             ensure(lab.app.names().is_empty(), "the deleted profiles are back")
         })?;

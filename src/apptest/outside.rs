@@ -92,6 +92,25 @@ impl Lab {
             ensure(ear.heard() >= 2, "without a proxy the page was not heard, so this shows nothing")?;
             lab.say("del:cut")
         })?;
+        self.check("a name in other letters is the same profile, so its proxy takes all of it", |lab| {
+            let mock = relay::upstream(Kind::Http, lab.site.port, "alice", "s3cret");
+            let ear = Outside::start()?;
+            lab.say("newprofile:cases\tnone\t\t\t\t")?;
+            lab.js("$('find').value = 'Cases'; draw(); return 1")?;
+            lab.shows("!!document.querySelector('.create')", "false")?;
+            lab.js("$('find').value = ''; draw(); return 1")?;
+            lab.say("open:CASES")?;
+            let awake: Vec<String> = lab.app.live.keys().cloned().collect();
+            ensure(lab.app.live.contains_key("cases") && !lab.app.live.contains_key("CASES") && lab.app.active.as_deref() == Some("cases"), &format!("awake are {awake:?}"))?;
+            lab.say(&format!("go:{}/title?Busy", lab.site.base()))?;
+            lab.until("the page", |app, _| (app.live.get("cases")?.title.1 == "Busy").then_some(()))?;
+            lab.say(&format!("netset:cases\thttp\t127.0.0.1\t{}\talice\ts3cret", mock.port))?;
+            lab.until("its proxy", |app, _| (!app.sharing.busy() && app.live.contains_key("cases")).then_some(()))?;
+            lab.say(&format!("go:{}/title?Busy", ear.base))?;
+            lab.idle(2000);
+            ensure(ear.heard() == 0, "it went round its proxy")?;
+            lab.say("del:cases")
+        })?;
         self.check("nor what the newer and rarer parts of a page load", |lab| {
             let mock = relay::upstream(Kind::Socks5, lab.site.port, "alice", "s3cret");
             let mut heard = Vec::new();

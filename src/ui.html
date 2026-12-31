@@ -1092,12 +1092,15 @@
     return { awake: hit.filter(n => live.has(n)), asleep: hit.filter(n => !live.has(n)) };
   }
 
-  // Enter in the find box: open the exact name, else the first match, else create it.
+  // The profile with this name in other letters. On most Macs and PCs "Work" and "work" are one folder.
+  const same = name => S.all.find(n => n.toLowerCase() === name.toLowerCase());
+
+  // Enter in the find box: open the exact name (else the same in other letters), else the first match, else create it.
   function submitFind() {
     const raw = $('find').value.trim();
     if (!raw) return;
     const { awake, asleep } = shown();
-    const target = S.all.includes(raw) ? raw : (awake[0] || asleep[0] || (okName(raw) ? raw : ''));
+    const target = S.all.includes(raw) ? raw : (same(raw) || awake[0] || asleep[0] || (okName(raw) ? raw : ''));
     if (!target) return;
     $('find').value = '';
     post('open:' + target);
@@ -1349,7 +1352,7 @@
     if (asleep.length > MAX_ROWS) {
       parts.push(el('p', { className: 'hint', textContent: (asleep.length - MAX_ROWS) + ' more asleep. Type in the box above to find one.' }));
     }
-    if (raw && !S.all.includes(raw)) {
+    if (raw && !same(raw)) {
       parts.push(okName(raw)
         ? el('ul', {}, el('li', { className: 'create' },
             keyed(el('button', { className: 'open', onclick: () => { $('find').value = ''; post('open:' + raw); draw(); } }, icon('plus'), el('span', { className: 'nm', textContent: 'Create “' + raw + '”' })), 'create:'),
@@ -1442,7 +1445,7 @@
       const v = clean($('d-name').value).trim();
       if (!v) return 'Enter a name for the profile.';
       if (!okName(v)) return 'Names use letters, digits, - and _ only, up to 64 characters.';
-      if (S.all.some(n => n.toLowerCase() === v.toLowerCase())) return 'A profile named “' + v + '” already exists. Pick another name.';
+      if (same(v)) return 'A profile named “' + v + '” already exists. Pick another name.';
       return '';
     },
     host() {
