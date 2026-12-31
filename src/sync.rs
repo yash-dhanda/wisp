@@ -904,7 +904,10 @@ impl<D: Desk> Sync<'_, D> {
         let name = item.name.clone();
         let sealed = account::seal_record(&self.data, &item.id, version, &text);
         let too_big = |why: String| move |f: &Files| f.note(name.as_deref(), "b").map(|()| Some(why));
-        if sealed.len() > account::RECORD_MAX || text.len() > account::UNPACKED_MAX {
+        if text.len() > account::UNPACKED_MAX {
+            return self.desk.files(too_big("It holds over 32 MB, the most a backup may hold unpacked. Clear some sites in it.".to_string()));
+        }
+        if sealed.len() > account::RECORD_MAX {
             return self.desk.files(too_big("It is over 6 MB, the most the server takes. Clear some sites in it.".to_string()));
         }
         let (id, told) = (item.id.clone(), mark.clone());
@@ -2001,6 +2004,7 @@ mod tests {
         a.sign_in("work", &"x".repeat(account::UNPACKED_MAX));
         let Ok(End::Synced(left)) = a.sync(&wire, Goal::Quiet) else { panic!() };
         assert_eq!(left.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["work"]);
+        assert!(left[0].why.contains("32 MB") && !left[0].why.contains("6 MB"), "{}", left[0].why);
         assert_eq!(a.files.unsaved(), ["work"]);
     }
 
@@ -2014,6 +2018,7 @@ mod tests {
         a.sign_in("small", "s");
         let Ok(End::Synced(left)) = a.sync(&wire, Goal::Quiet) else { panic!() };
         assert_eq!(left.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["work"]);
+        assert!(left[0].why.contains("6 MB"), "{}", left[0].why);
         assert_eq!(a.files.unsaved(), ["work"]);
         wire.set(&a.token, "replaced");
         assert!(matches!(a.sync(&wire, Goal::Look), Ok(End::Replaced(..))));

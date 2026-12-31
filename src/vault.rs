@@ -68,16 +68,21 @@ mod store {
     /// Names the Keychain item: random, so two folders never share one.
     const ID: &str = "keychain_id";
 
-    fn account(dir: &Path) -> Option<String> {
-        fs::read_to_string(dir.join(ID)).ok().filter(|id| id.starts_with("account-"))
+    /// None: there is none. An error means there may be one that cannot be read now.
+    fn account(dir: &Path) -> io::Result<Option<String>> {
+        match fs::read(dir.join(ID)) {
+            Ok(id) => Ok(String::from_utf8(id).ok().filter(|id| id.starts_with("account-"))),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
     }
 
     pub fn read(dir: &Path) -> io::Result<Option<Vec<u8>>> {
-        account(dir).map_or(Ok(None), |id| secret::read(secret::service(dir), &id))
+        account(dir)?.map_or(Ok(None), |id| secret::read(secret::service(dir), &id))
     }
 
     pub fn write(dir: &Path, bytes: &[u8]) -> io::Result<()> {
-        let id = match account(dir) {
+        let id = match account(dir)? {
             Some(id) => id,
             None => {
                 let id = format!("account-{}", b64(&crate::account::random::<16>()));
@@ -89,8 +94,10 @@ mod store {
     }
 
     pub fn remove(dir: &Path) {
-        if let Some(id) = account(dir) {
-            secret::remove(secret::service(dir), &id);
+        // An item the Keychain keeps stays named: the next login writes over it, the next logout tries again.
+        if let Ok(Some(id)) = account(dir)
+            && secret::remove(secret::service(dir), &id)
+        {
             let _ = fs::remove_file(dir.join(ID));
         }
     }
@@ -179,6 +186,55 @@ mod tests {
         vault.clear();
         assert!(vault.load().unwrap() == Secrets::default());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_id_that_cannot_be_read_is_not_taken_for_logged_out() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("wisp-vault-id-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let vault = Vault::new(&dir);
+        let all = Secrets { data: Some(random()), ..Secrets::default() };
+        vault.save(&all).unwrap();
+        let (file, mode) = (dir.join("keychain_id"), |m| fs::Permissions::from_mode(m));
+        let id = fs::read(&file).unwrap();
+        fs::set_permissions(&file, mode(0o000)).unwrap();
+        let (loaded, saved) = (vault.load(), vault.save(&Secrets::default()));
+        vault.clear();
+        fs::set_permissions(&file, mode(0o600)).ok();
+        let (kept, after) = (fs::read(&file).ok(), vault.load());
+        vault.clear();
+        // Put back if it was lost, so that the test leaves no item behind.
+        fs::write(&file, &id).unwrap();
+        vault.clear();
+        let _ = fs::remove_dir_all(&dir);
+        assert!(loaded.is_err(), "it is there and cannot be read now");
+        assert!(saved.is_err(), "and nothing takes its place");
+        assert!(kept == Some(id) && after.unwrap() == all);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_key_the_keychain_keeps_is_still_pointed_to() {
+        use network::secret::REFUSE_REMOVE;
+        let dir = std::env::temp_dir().join(format!("wisp-vault-kept-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let vault = Vault::new(&dir);
+        let all = Secrets { data: Some(random()), ..Secrets::default() };
+        vault.save(&all).unwrap();
+        let id = fs::read(dir.join("keychain_id")).unwrap();
+        REFUSE_REMOVE.set(true);
+        vault.clear();
+        REFUSE_REMOVE.set(false);
+        let kept = fs::read(dir.join("keychain_id")).ok();
+        // Put back if it was lost, so that the test leaves no item behind.
+        fs::write(dir.join("keychain_id"), &id).unwrap();
+        vault.clear();
+        let gone = !dir.join("keychain_id").exists() && vault.load().unwrap() == Secrets::default();
+        let _ = fs::remove_dir_all(&dir);
+        assert!(kept == Some(id), "the item is still there, so its name is kept");
+        assert!(gone, "and the next time it goes");
     }
 
     #[cfg(target_os = "macos")]

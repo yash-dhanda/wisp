@@ -508,13 +508,23 @@ pub mod secret {
         }
     }
 
-    pub fn remove(service: &str, account: &str) {
-        let Ok(find) = item(service, account, &[]) else { return };
+    // For a test: the Keychain keeps what it is asked to remove.
+    #[cfg(test)]
+    thread_local!(pub static REFUSE_REMOVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+
+    /// Whether the item is gone.
+    pub fn remove(service: &str, account: &str) -> bool {
+        let Ok(find) = item(service, account, &[]) else { return false };
+        #[cfg(test)]
+        if REFUSE_REMOVE.get() {
+            return false;
+        }
         // SAFETY: a valid dictionary.
         let status = unsafe { SecItemDelete(find.0) };
         if status != 0 && status != NOT_FOUND {
             eprintln!("wisp: could not remove an item from the Keychain (error {status})");
         }
+        status == 0 || status == NOT_FOUND
     }
 }
 
