@@ -136,7 +136,7 @@ STEPS = {
 }
 
 # What the iPhone card says before anybody downloads: the two places a proxy does not reach, and what is not there.
-IPHONE_LIMITS = """<p class="small">A proxy does not cover everything on the iPhone. A site can make iOS itself fetch a certificate's missing issuer outside the proxy, and so learn your network address; only a system-wide VPN covers that. "Open in" another app uses the normal connection. In a profile with a proxy, video calls do not work. The list of functions further down is for Windows, Mac and Android, and the iPhone app does not do all of it yet.</p>"""
+IPHONE_LIMITS = """<p class="small">A proxy does not cover everything on the iPhone. A site can make iOS itself fetch a certificate's missing issuer outside the proxy, and so learn your network address; only a system-wide VPN covers that. "Open in" another app uses the normal connection. In a profile with a proxy, video calls do not work. The list of functions further down is for Windows, Mac and Android, and the iPhone app does not do all of it yet. It has a developer console under the page, and a script button that, where you run it, presses the first button every 2 seconds, also Buy, Send or Delete.</p>"""
 
 
 def mac_limits(version):
@@ -247,18 +247,17 @@ def windows_note(released):
 def functions(accounts, button):
     """The list in functions.txt as HTML. `accounts` are those of "wma" whose released app has accounts: a line that
     starts with @ holds only for those, one that starts with ! only for the others. A capital W, M or A: that app has the
-    function once it is one of those. A line that starts with + is shown only for `button`, the apps that have the
-    newest functions."""
+    function once it is one of those. Letters after a + (a+wm) are of apps that have it only if they are in `button`, the
+    apps released with the newest functions."""
     out, group = [], None
     for line in (SITE / "functions.txt").read_text().splitlines():
         if line.startswith("# ") and " | " not in line and not line.endswith("."):
             group = line[2:]
         elif line.count(" | ") == 2 and not line.startswith("#"):
             name, on, text = line.split(" | ")
-            on = "".join(c.lower() for c in on if c.islower() or c.lower() in accounts)
-            if name[0] == "+":
-                on = "".join(c for c in on if c in button)
-                name = name[1:]
+            had, _, newest = on.partition("+")
+            had = "".join(c.lower() for c in had if c.islower() or c.lower() in accounts)
+            on = "".join(c for c in "wma" if c in had or (c in newest and c in button))
             if name[0] in "@!":
                 on = "".join(c for c in on if (c in accounts) == (name[0] == "@"))
                 name = name[1:]
@@ -368,6 +367,8 @@ def main():
     accounts, account_words = about_accounts(releases)
     fill = about_iphone(releases.get("ios")) | account_words | {
         "CARDS": "\n".join(cards),
+        "EXTENSIONS": "<b>Browser extensions only on Windows.</b> Unpacked ones, put in a folder by hand, and never in a profile with a proxy. On the other systems userscripts cover part of what they do."
+        if "w" in with_button(releases) else "<b>No browser extensions.</b> Userscripts cover part of what they do.",
         "SMALL": f"About {max(round(app['bytes'] / 1_000_000) for app in (win, mac, droid))} MB on Windows, Mac and Android.",
         "WINDOWS_META": f'Version {win["version"]}, {win["size"]}',
         "MAC_LEAVE": "0.4.0 or older" if newer(mac["version"], "0.4.0") else "0.3.1",

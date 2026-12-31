@@ -115,6 +115,13 @@ for win, mac, droid, apps in (("0.4.0", "0.4.1", "0.3.1", ""), ("0.4.0", "0.5.0"
     chips = {fn: on for on, fn in re.findall(r'<li data-on="([wma]+)"><b>([^<]+)</b>', page)}
     for row in NEWEST:
         check(f"newest '{apps}': '{row}' is said of those apps only", chips.get(row) == (apps or None))
+    new = lambda had, gets: "".join(c for c in "wma" if c in had or (c in gets and c in apps))
+    for row, had, gets in (("Search with Google", "a", "wm"), ("Search shortcuts", "a", "wm"), ("Choose the page new profiles start on", "a", "wm"),
+                           ("Open this page in another profile", "", "wm"), ("Clear a profile's data", "a", "m"), ("Print or save as PDF", "a", "m"),
+                           ("Cleaner links", "a", "m"), ("Sites with a name and password box", "a", "m"), ("Browser extensions", "", "w")):
+        name = row.replace("'", "&#x27;")
+        check(f"newest '{apps}': '{row}' is said of those apps only", chips.get(name) == (new(had, gets) or None))
+    check(f"newest '{apps}': extensions in the limits", ("No browser extensions" in text) == ("w" not in apps) and ("extensions only on Windows" in text) == ("w" in apps))
     check(f"newest '{apps}': no empty group", "<ul class=\"fns\">\n      </ul>" not in page)
     check(f"newest '{apps}': the script button says what it presses", ("Buy, Send or Delete" in text) == bool(apps))
 build.MAC = MAC

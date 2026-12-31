@@ -4,12 +4,17 @@ Draft, not released. The website's shorter form is `MAC` in `site/build.py`, cha
 
 ---
 
-**A developer console and a script button.**
+**A developer console, a script button, and more of what the Android app does.**
 
 - **Developer console:** F12, Cmd+Option+I or Ctrl+Option+I, or the menu, opens the web engine's own console for the page on screen.
 - **Script button,** in the sidebar and the menu bar. It does nothing until you click it or add a website. Where it runs, every 2 seconds it enables the first disabled button and presses the first button on the page, also **Buy, Send or Delete**. A click runs it in that profile until you leave that site or the profile sleeps; click again to stop. It does not run in frames.
 - **Websites where it always runs:** paste a link and it runs on that host, with or without `www.`, in every profile. The list stays on this Mac.
 - The log in and account screens ask whether you want the button, with the switch on. Off takes it away and the list does nothing. You can change it in settings.
+
+- **Search:** `!yt cats` searches YouTube; `!g`, `!ddg`, `!gh`, `!w`, `!r`, `!maps` and `!amz` work the same way. "Search with Google" makes Google search plain words.
+- **Pages and profiles:** choose the page new profiles start on, move a page to another profile with "Open this page in", and clear a profile's data to sign it out of every site.
+- View > Print (Cmd+P) prints or saves as PDF. Go > Copy Page Link (Cmd+Shift+C) copies the address without tracking parts.
+- A site that asks for a name and password with a box of its own is now asked in the sidebar.
 
 **Fixed**
 
