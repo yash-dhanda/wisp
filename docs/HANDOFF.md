@@ -150,9 +150,14 @@ never proxied, so test with its `.local` name, and keep the connection open.
 c3697626ec039d615443df23bfb808c15c338831fd0a29d4dc2df83259428d26. Website warning: `docs/drafts/mac-0.3.1-warning.md`.
 `next` has neither leak (both are in its `--selftest`).
 
-**Mac app bundle and plain http (found, not changed):** the app made by `scripts/bundle-macos.sh` does not load plain `http://`
-pages (macOS blocks them in bundled apps), released 0.3.1 included. Nothing is sent, so nothing leaks. `--selftest` from the
-bundle fails at its first http check for this reason and passes with the exception added to `Info.plist`.
+**Mac app bundle and plain http (fixed on `next`, not released):** the app made by `scripts/bundle-macos.sh` did not load plain
+`http://` pages (macOS blocks them in app bundles), released 0.3.1 and 0.3.2 included. Nothing was sent, so nothing leaked.
+The bundle's `Info.plist` now allows it for web pages only; `--selftest` passes from the bundle (36) and checks that a proxied
+profile's plain http page is asked of the proxy and never fetched directly. Run `--selftest` from the bundle before a release.
+
+**Seen on the Mac, not proven:** macOS may fetch a certificate's missing issuer outside the proxy (it refused to on this Mac
+because the address was local; proving it needs a public server). One iPhone test
+(`AccountPagesTests...ThroughItsProxy`) times out when the Mac's `.local` name does not resolve to 127.0.0.1.
 
 **Found and not changed:** a quit has 10 s, enough for about 250 changed profiles (the rest go at the next backup); if wisp is
 killed during "Log out anyway", the unsaved profiles stay and would join the next account that logs in; a profile refused

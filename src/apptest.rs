@@ -518,7 +518,7 @@ impl Lab {
                 lab.asked("/in?again", &["sid=secret1"], from)?;
                 lab.asked("/saw?store=kept", &["sid=secret1"], from)
             })?;
-            if cfg!(windows) && let Some(ear) = &ear {
+            if cfg!(windows) && ear.is_some() {
                 self.silent(name)?;
             }
             if cfg!(windows) {

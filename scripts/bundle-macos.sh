@@ -43,6 +43,13 @@ cat > "$app/Contents/Info.plist" <<EOF
     <string>$version</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
+    <!-- A browser opens plain http pages, which macOS otherwise refuses in an app bundle. Pages only: nothing else in
+         the app gets the exception, and a profile's proxy applies to them as to https. -->
+    <key>NSAppTransportSecurity</key>
+    <dict>
+        <key>NSAllowsArbitraryLoadsInWebContent</key>
+        <true/>
+    </dict>
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>LSApplicationCategoryType</key>

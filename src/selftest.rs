@@ -467,7 +467,16 @@ fn open_connection_past_the_proxy(app: &mut App) -> Result<(), String> {
     });
     let proxy = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
     let through = proxy.local_addr().map_err(|e| e.to_string())?.port();
-    thread::spawn(move || proxy.incoming().flatten().for_each(drop));
+    let asked: Arc<Mutex<Vec<String>>> = Default::default();
+    let log = asked.clone();
+    thread::spawn(move || {
+        for mut c in proxy.incoming().flatten() {
+            let mut b = [0u8; 4096];
+            if let Ok(n @ 1..) = c.read(&mut b) {
+                log.lock().unwrap().push(String::from_utf8_lossy(&b[..n]).lines().next().unwrap_or("").to_string());
+            }
+        }
+    });
     let load = |app: &mut App, leg: &str| -> Result<usize, String> {
         let opened = turn(|| app.open("kept", None)).map_err(|e| e.to_string());
         settle(1000);
@@ -493,6 +502,10 @@ fn open_connection_past_the_proxy(app: &mut App) -> Result<(), String> {
     }
     app.keeps_store = kept;
     same("requests that went round the new proxy", load(app, "proxied")?, 0)?;
+    let asked = asked.lock().unwrap().clone();
+    if !asked.iter().any(|l| l.to_lowercase().contains(&at.to_lowercase())) {
+        return Err(format!("the proxy was not asked for the plain http page, only {asked:?}"));
+    }
     ui(app, "del:kept")
 }
 
