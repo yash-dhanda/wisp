@@ -124,6 +124,12 @@ pub fn merge(base: Option<&str>, local: &Local, logins: Option<&Logins>) -> Opti
     Some(format!("{{{}}}", out.join(",")))
 }
 
+/// Whether `base` has the proxy of `set`, whose password cannot be read here: then the account keeps
+/// that one.
+pub fn keeps_proxy(base: Option<&str>, set: &Proxy) -> bool {
+    base.and_then(Shared::from_json).is_some_and(|s| (s.proxy.kind, &s.proxy.host, s.proxy.port, &s.proxy.user) == (set.kind, &set.host, set.port, &set.user))
+}
+
 /// The sites a record knows of: those that saved something, then those in its history.
 pub fn origins(text: &str) -> Vec<String> {
     let all = json::parse(text);

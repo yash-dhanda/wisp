@@ -360,12 +360,12 @@ impl Desk for Hand {
         self.insist(move |app| (!app.sharing.moving(&name)).then(|| app.remove(&name)))
     }
 
-    fn clean(&mut self, id: String) -> Result<(), Fault> {
+    fn clean(&mut self, id: String, leaving: bool) -> Result<(), Fault> {
         self.files(|_| Ok(()))?; // what the user did up to now is noted
         self.ask(move |app, reply| {
             let name = app.account.files.find(&id);
             let changed = name.as_ref().is_some_and(|n| app.account.touched.contains(n));
-            let awake = name.is_some_and(|n| app.live.contains_key(&n));
+            let awake = !leaving && name.is_some_and(|n| app.live.contains_key(&n));
             let done = if changed { Ok(()) } else { app.account.files.clean(&id, awake) };
             let _ = reply.send(done.map_err(|e| e.to_string()));
         })?

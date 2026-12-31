@@ -172,7 +172,8 @@ export class Account extends DurableObject {
     const { id, state, other, shut } = s;
     if (method === "GET" && path === "/state") return ok({ state, other });
     if (method === "POST" && path === "/release") {
-      this.sql.exec("DELETE FROM session WHERE id = ? AND state != 'active'", id);
+      // Not one that was taken over meanwhile: it has to be able to learn that, or it keeps its profiles.
+      this.sql.exec("DELETE FROM session WHERE id = ? AND state = 'waiting'", id);
       if (state === "handover") this.promote(this.waiting().id); // this one is "replaced" now, and can still ask why
       else if (state === "active") this.sql.exec("DELETE FROM session WHERE id = ?", id);
       return ok();

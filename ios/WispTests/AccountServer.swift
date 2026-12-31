@@ -22,6 +22,10 @@ final class AccountServer: @unchecked Sendable {
         /// Half of the right answer, then the end.
         case half
         case redirect(String)
+        /// The connection breaks now, and the request is done only when `arrive` is called: it comes late.
+        case late
+        /// This instead, byte for byte: an old answer, or another record's.
+        case reply(Reply)
     }
 
     private var server: LocalServer!
@@ -30,6 +34,7 @@ final class AccountServer: @unchecked Sendable {
     private var clock = 0.0, count = 0
     private var log: [String] = [], heads: [String] = []
     private var trick: (@Sendable (String) -> Trick?)?
+    private var held: [() -> Void] = []
 
     var url: URL { URL(string: "http://127.0.0.1:\(server.port)/api/account")! }
     /// "PUT /records/<id>", in order.
@@ -40,6 +45,8 @@ final class AccountServer: @unchecked Sendable {
     func play(_ t: (@Sendable (String) -> Trick?)?) { lock.withLock { trick = t } }
     func pass(_ seconds: Double) { lock.withLock { clock += seconds * 1000 } }
     func account(_ user: String) -> Account? { lock.withLock { accounts[user] } }
+    /// The requests that were held back come in now.
+    func arrive() { lock.withLock { held.forEach { $0() }; held = [] } }
     func change(_ user: String, _ work: (inout Account?) -> Void) { lock.withLock { work(&accounts[user]) } }
 
     init() throws {
@@ -64,6 +71,10 @@ final class AccountServer: @unchecked Sendable {
                 case .half:
                     let r = self.lock.withLock { self.answer(first[0], path, h, body) }
                     try await Self.send(w, Reply(status: r.status, body: r.body.prefix(r.body.count / 2), version: r.version))
+                case .late:
+                    self.lock.withLock { self.held.append { [unowned self] in _ = self.answer(first[0], path, h, body) } }
+                    return
+                case .reply(let r): try await Self.send(w, r)
                 case nil: try await Self.send(w, self.lock.withLock { self.answer(first[0], path, h, body) })
                 }
             }
