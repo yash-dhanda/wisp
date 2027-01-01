@@ -52,7 +52,10 @@ In this order. Nothing here is published until step 7.
 
 ### Mac
 - 0.4.1 is published (2027-01-01); see HANDOFF. The next one is 0.5.0, with the console and the script button. The number
-  comes from `Cargo.toml`, shared with Windows: once it says 0.5.0, the Windows build needs `assets/wisp.res` remade.
+  comes from `Cargo.toml`, shared with Windows. It says 0.5.0, and `assets/wisp.res` does too.
+- The 0.5.0 zip is built and in `site/mac`, so **building the website now offers 0.5.0**: deploy only with your yes for the
+  Mac release. Rebuild the zip if anything in `src/` changes.
+- `--apptest press` can miss by timing under load ("pressed 1 times"); run it again.
 - Notes: the 0.5.0 part of [drafts/release-notes-mac.md](drafts/release-notes-mac.md).
 - `scripts/bundle-macos.sh`, then `--selftest` from the built app, and `--apptest`. Try it by hand as the normal app: the
   accounts build never has been.

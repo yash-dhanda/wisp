@@ -95,6 +95,7 @@ Ctrl +, Ctrl −, Ctrl 0 | w | Zoom in, zoom out, normal size.
 Cmd K: switch profile | m | The last profile is already picked, so Cmd K, Enter flips between two.
 Cmd 1 to 9: go to an awake profile | m | In the order of the sidebar, like tabs.
 Cmd L, Cmd R, Cmd F | m | Address, reload, find in page.
+Cmd P and Cmd Shift C | +m | Print or save as PDF, and copy the page's link without its tracking parts.
 Cmd D and Cmd Y | m | Bookmark the page, and open bookmarks and history.
 Cmd [ and Cmd ] | m | Back and forward.
 Cmd +, Cmd −, Cmd 0 | m | Zoom in, zoom out, normal size.

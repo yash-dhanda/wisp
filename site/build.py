@@ -73,16 +73,26 @@ def size_label(n):
 
 # The last Mac build. Kept here (site/mac) and served as it is.
 # "notes" is this version's entry under "What changed": change it with the version.
-MAC = {"file": "wisp-macos-arm64.zip", "version": "0.4.1", "date": "2027-01-01",
-       "notes": """<p><strong>If you use a proxy, please update.</strong> In 0.4.0 and older, a click on an ad link made for Apple's click measurement made macOS ask that site for a key outside the proxy, which showed it your network address. That measurement is now off in a profile with a proxy, and pages there cannot open the share sheet.</p>
+MAC = {"file": "wisp-macos-arm64.zip", "version": "0.5.0", "date": "2027-01-01",
+       "notes": """<p>A developer console, a script button, and more of what the Android app does.</p>
+<ul><li>Developer console: F12, Cmd+Option+I, Ctrl+Option+I, the View menu or the sidebar opens the web engine's own console under the page on screen.</li>
+<li>Script button, in the sidebar and the menu bar. It does nothing until you click it or add a website. Where it runs, every 2 seconds it enables the first disabled button and presses the first button on the page, also <strong>Buy, Send or Delete</strong>. A click runs it in that profile until you leave that site or the profile sleeps. A website on your list has it in every profile. The log in and account screens ask whether you want the button, with the switch on; off takes it away.</li>
+<li>Searches such as !yt or !gh go straight to that site, and you can have plain words searched with Google.</li>
+<li>Choose the page new profiles start on, open the page on screen in another profile, or clear a profile's data.</li>
+<li>Print or save as PDF (Cmd+P), and copy a page's link without its tracking parts (Cmd+Shift+C).</li>
+<li>Sites that ask for a name and password with a box of their own can be signed in to.</li>
+<li><strong>With a proxy, update:</strong> a profile opened again under other capitals ("work" and "Work") was opened twice, and a proxy given to one did not reach the other.</li>
+<li>A page could show another site's address over its own content. The address shown is now that of the page on screen.</li>
+<li>Closing wisp while a file is downloading says so first, and a full disk no longer empties a profile's last page or zoom.</li></ul>
+<p>To update, quit wisp and replace the old app. Your profiles and sign-ins stay.</p>"""}
+# Earlier ones, for the list of changes: date, version, notes.
+MAC_BEFORE = [("2027-01-01", "0.4.1", """<p><strong>If you use a proxy, please update.</strong> In 0.4.0 and older, a click on an ad link made for Apple's click measurement made macOS ask that site for a key outside the proxy, which showed it your network address. That measurement is now off in a profile with a proxy, and pages there cannot open the share sheet.</p>
 <ul><li>Files a site offers can be saved. They go to your Downloads folder, through the profile's proxy if it has one, and the sidebar says when they are saved.</li>
 <li>Userscripts keep the values they save, can use files that come with them (@resource) and have their menu. One broken script no longer stops the others, and scripts install from GitHub too.</li>
 <li>A page's questions and messages now show in the sidebar. Before, nothing showed and every question was answered no.</li>
 <li>The sidebar loads no page but its own, such as one from a link dropped on it.</li>
-<li>Bookmarks, userscripts and a profile's sign-ins are no longer replaced when a file cannot be read for a moment.</li></ul>
-<p>To update, quit wisp and replace the old app. Your profiles and sign-ins stay.</p>"""}
-# Earlier ones, for the list of changes: date, version, notes.
-MAC_BEFORE = [("2026-12-31", "0.4.0", """<p>One account for your profiles, sharing, cookie import, userscripts, bookmarks and history. wisp now needs an account: a username and a password, no email. Your profiles go into the one you make.</p>
+<li>Bookmarks, userscripts and a profile's sign-ins are no longer replaced when a file cannot be read for a moment.</li></ul>"""),
+              ("2026-12-31", "0.4.0", """<p>One account for your profiles, sharing, cookie import, userscripts, bookmarks and history. wisp now needs an account: a username and a password, no email. Your profiles go into the one you make.</p>
 <ul><li><strong>Save the recovery code</strong> that wisp shows when you make the account. Without your password or this code nobody can open it.</li>
 <li>An account is on one device at a time: logging in on another moves your profiles there, as of the last backup. Anyone who logs in to it gets all your profiles, signed in, so do not share it.</li>
 <li>Share a profile, or several, with its logins by a link that opens once. If the connection drops while you open one, wisp can try again as long as it stays open.</li>

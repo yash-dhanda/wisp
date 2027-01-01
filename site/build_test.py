@@ -105,6 +105,11 @@ for ipa in (True, False):
         check("answer: not published", "Is there an iPhone app? Not to download yet" in text)
         check("download intro counts three", "Three apps" in text)
 
+# The file offered is the version the page says it is.
+with zipfile.ZipFile(build.SITE / "mac" / MAC["file"]) as z:
+    packed = plistlib.loads(z.read("wisp.app/Contents/Info.plist"))["CFBundleShortVersionString"]
+check(f"the Mac zip holds {packed}, the page says {MAC['version']}", packed == MAC["version"])
+
 # The console and the script button: only of an app whose released version has them.
 NEWEST = ("Developer console", "The script button", "Websites where it always runs", "A switch for the button")
 for win, mac, droid, apps in (("0.4.0", "0.4.1", "0.3.1", ""), ("0.4.0", "0.5.0", "0.3.1", "m"), ("0.5.0", "0.4.1", "0.3.1", "w"),

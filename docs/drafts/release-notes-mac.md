@@ -1,6 +1,6 @@
 # Release notes: Mac 0.5.0
 
-Draft, not released. The website's shorter form is `MAC` in `site/build.py`, changed together with the zip in `site/mac`.
+Not released. Built from e76570b and packed as `site/mac/wisp-macos-arm64.zip` (sha256 4273eba03930). The shorter form is `MAC` in `site/build.py`. Tested with unit tests, `--selftest` and `--apptest`, not by hand as the normal app. Not notarized. The Mac blocks ads from its shorter list only, not the 92,000-host one.
 
 ---
 
