@@ -138,6 +138,28 @@ impl Lab {
             lab.click("$('b-close').click()")?;
             lab.say("del:reader")?;
             lab.say("del:other")
+        })?;
+        self.check("a profile is saved to a file and comes back from it, without its logins", |lab| {
+            lab.say("newprofile:mover\tnone\t\t\t\t")?;
+            lab.say(&format!("go:{}/title?Moved", lab.site.base()))?;
+            lab.until("the page", |app, _| (app.live.get("mover")?.title.1 == "Moved").then_some(()))?;
+            lab.settled("mover")?;
+            lab.click("shareOpen('mover'); $('x-to-file').click()")?;
+            lab.holds("$('x-done').textContent.startsWith('Saved wisp-mover.zip')")?;
+            let bytes = fs::read(lab.app.root.join(".downloads/wisp-mover.zip")).map_err(|e| e.to_string())?;
+            lab.click("shareClose(); $('o-add').click()")?;
+            let data = crate::network::base64(&bytes);
+            lab.click(&format!(
+                "const t = new DataTransfer(); t.items.add(new File([Uint8Array.from(atob('{data}'), c => c.charCodeAt(0))], 'p.zip')); $('x-bundle').files = t.files; $('x-bundle').onchange()"
+            ))?;
+            lab.holds("$('x-done').textContent.startsWith('Imported as mover-2.')")?;
+            let past = lab.app.history("mover-2");
+            ensure(past.first().is_some_and(|p| p.1 == "Moved"), &format!("its history is {past:?}"))?;
+            let seed = |name: &str| fs::read(lab.app.root.join(name).join("fp_seed")).ok();
+            ensure(seed("mover") == seed("mover-2"), "the device look changed")?;
+            lab.click("shareClose()")?;
+            lab.say("del:mover")?;
+            lab.say("del:mover-2")
         })
     }
 }

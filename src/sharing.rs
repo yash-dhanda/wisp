@@ -1263,7 +1263,7 @@ impl App {
     }
 
     /// The new profile's folder, with everything but its site data.
-    fn share_adopt(&mut self, got: &Shared) -> Res<String> {
+    pub fn share_adopt(&mut self, got: &Shared) -> Res<String> {
         self.sweep_ghosts();
         let name = (1..1000)
             .map(|n| if n == 1 { got.name.clone() } else { format!("{}-{n}", got.name.chars().take(60).collect::<String>()) })

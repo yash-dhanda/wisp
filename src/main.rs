@@ -64,6 +64,7 @@ mod dns;
 mod network;
 mod json;
 mod library;
+mod bundle;
 mod update;
 mod userscripts;
 mod scripthub;
@@ -2156,7 +2157,7 @@ impl App {
             "drag" => self.host.window.drag_window()?,
             _ => {
                 // "ready" and anything unknown: just re-render; the hub knows its own commands.
-                if !self.press_cmd(cmd, arg)? && !self.library_cmd(cmd, arg)? && !self.share_cmd(cmd, arg) {
+                if !self.press_cmd(cmd, arg)? && !self.library_cmd(cmd, arg)? && !self.bundle_cmd(cmd, arg) && !self.share_cmd(cmd, arg) {
                     self.hub_cmd(cmd, arg)?;
                 }
             }

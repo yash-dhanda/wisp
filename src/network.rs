@@ -904,7 +904,6 @@ fn socks5_tunnel(stream: &mut TcpStream, proxy: &Proxy, to: (&str, u16), clock: 
 }
 
 /// The bytes of standard base64, or None for anything else.
-#[cfg(any(windows, test))]
 pub fn unbase64(text: &str) -> Option<Vec<u8>> {
     let body = text.trim_end_matches('=');
     if text.len() % 4 != 0 || text.len() - body.len() > 2 {

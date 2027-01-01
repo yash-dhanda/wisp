@@ -25,6 +25,14 @@ fn visit(mut pages: Vec<record::Page>, url: &str, title: &str) -> Vec<record::Pa
     pages
 }
 
+/// The history of a profile that came from a file: what of `text` is history is kept.
+pub fn keep_history(dir: &Path, text: &str) -> std::io::Result<()> {
+    let mut seen = BTreeSet::new();
+    let pages = text.lines().map(|line| line.split_once('\t').unwrap_or((line, ""))).filter(|p| record::is_page(p.0) && seen.insert(p.0));
+    let lines: Vec<String> = pages.take(HISTORY_MAX).map(|(url, title)| format!("{url}\t{}\n", one_line(title))).collect();
+    if lines.is_empty() { Ok(()) } else { fs::write(dir.join(HISTORY), lines.concat()) }
+}
+
 fn one_line(title: &str) -> String {
     title.split_whitespace().collect::<Vec<_>>().join(" ")
 }
