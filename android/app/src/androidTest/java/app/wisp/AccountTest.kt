@@ -833,6 +833,150 @@ class AccountTest {
         }
     }
 
+    /**
+     * A server that was tampered with cannot bring an older copy of the bookmarks back, also after it first left the record out or
+     * called it deleted: sent again as version 1, the phone would forget what it has seen.
+     */
+    @Test fun anOlderCopyOfTheBookmarksIsRefusedHoweverTheServerGoesAboutIt() {
+        ready()
+        Clash().use { clash ->
+            val old = "https://old.example/"
+            val new = "https://new.example/"
+            fun marked() = main { hub.profiles.bookmarks().map { it.url } }
+            fun mark(url: String) = main { hub.applyShared(AccountRecord.Shared(listOf(Bookmark(url, "kept")), null, null), merge = true) }
+            fun shared(f: String) = File(hub.profiles.root, ".account_$f")
+            main { hub.account.required = false; hub.account.api = clash.api; hub.profiles.create("work") }
+            signIn("work", "kept")
+            val user = someone("s")
+            makeAccount(user)
+            mark(old); sync()
+            val oldVersion = shared("version").readText().toLong()
+            val oldBytes = shared("record").readBytes()
+            main { hub.removeBookmark(old) }
+            mark(new); sync()
+            val version = shared("version").readText().toLong()
+            val work = """{"id":"${text("work", "id")}","version":${text("work", "version")}}"""
+            fun listing(sharedEntry: String?) = """{"records":[${listOfNotNull(work, sharedEntry).joinToString()}]}"""
+            fun entry(v: Long, gone: Boolean = false) = """{"id":"${AccountRecord.SHARED_ID}","version":$v,"gone":$gone}"""
+
+            for (tampered in listOf(listing(null), listing(entry(version + 5, gone = true)), listing(entry(oldVersion)))) {
+                clash.list = tampered
+                syncFails()
+                assertEquals(listOf(new), marked())
+                assertEquals("what was seen is not forgotten", "$version", shared("version").takeIf { it.isFile }?.readText())
+            }
+            // Then the older copy itself.
+            clash.list = listing(entry(oldVersion))
+            clash.newer = Triple(AccountRecord.SHARED_ID, oldVersion, oldBytes)
+            syncFails()
+            assertEquals(listOf(new), marked())
+            // What may be the only good copy does not go without a question.
+            main { hub.account.logOut() }
+            waitFor("the answer to log out") { hub.account.state.busy == null && (hub.account.state.unsaved.isNotEmpty() || !hub.account.state.active) }
+            assertEquals(listOf("the bookmarks"), hub.account.state.unsaved)
+            main { hub.account.keepProfiles() }
+            // A server that is right again is believed again.
+            clash.list = null; clash.newer = null
+            sync()
+            assertEquals(listOf(new), marked())
+            main { hub.removeBookmark(new) }
+            cleanUp()
+        }
+    }
+
+    /** The list says there is something newer, and only the download is an older copy. */
+    @Test fun anOlderCopyOfTheBookmarksThatComesAsTheNewestIsRefused() {
+        ready()
+        Clash().use { clash ->
+            val old = "https://old.example/"
+            val new = "https://new.example/"
+            fun marked() = main { hub.profiles.bookmarks().map { it.url } }
+            fun mark(url: String) = main { hub.applyShared(AccountRecord.Shared(listOf(Bookmark(url, "kept")), null, null), merge = true) }
+            fun shared(f: String) = File(hub.profiles.root, ".account_$f")
+            main { hub.account.required = false; hub.account.api = clash.api; hub.profiles.create("work") }
+            signIn("work", "kept")
+            makeAccount(someone("n"))
+            mark(old); sync()
+            val oldVersion = shared("version").readText().toLong()
+            val oldBytes = shared("record").readBytes()
+            main { hub.removeBookmark(old) }
+            mark(new); sync()
+            val version = shared("version").readText().toLong()
+            val work = """{"id":"${text("work", "id")}","version":${text("work", "version")}}"""
+            clash.list = """{"records":[$work,{"id":"${AccountRecord.SHARED_ID}","version":${version + 1},"gone":false}]}"""
+            clash.newer = Triple(AccountRecord.SHARED_ID, oldVersion, oldBytes)
+            syncFails()
+            assertEquals(listOf(new), marked())
+            assertEquals("$version", shared("version").readText())
+            clash.list = null; clash.newer = null
+            sync()
+            main { hub.removeBookmark(new) }
+            cleanUp()
+        }
+    }
+
+    // ---- a file that cannot be read for a moment is not a missing one ----
+
+    private fun unreadable(f: File, during: () -> Unit) {
+        assertTrue(f.setReadable(false))
+        try { during() } finally { f.setReadable(true) }
+    }
+
+    /** Built without the record it has, the next one would replace the account's with less. */
+    @Test fun aRecordThatCannotBeReadIsNotReplaced() {
+        ready()
+        main { hub.account.required = false; hub.account.api = server; hub.profiles.create("work") }
+        signIn("work", "kept")
+        val user = someone("u")
+        makeAccount(user)
+        val before = text("work", "version")
+        val sharedBefore = File(hub.profiles.root, ".account_version").readText()
+        signIn("work", "changed")
+        main { hub.account.touched("work") }
+        unreadable(hub.profiles.fileOf("work", "account_record")) {
+            syncFails()
+            assertEquals(before, text("work", "version"))
+        }
+        main { hub.applyShared(AccountRecord.Shared(listOf(Bookmark("https://new.example/", "New")), null, null), merge = true) }
+        unreadable(File(hub.profiles.root, ".account_record")) {
+            syncFails()
+            assertEquals(sharedBefore, File(hub.profiles.root, ".account_version").readText())
+        }
+        sync()
+        main { hub.removeBookmark("https://new.example/") }
+        cleanUp()
+    }
+
+    /** The Keystore does not give the password now. That is no reason to tell the account that there is none. */
+    @Test fun aProxyPasswordThatCannotBeReadStaysInTheAccount() {
+        ready()
+        main { hub.account.required = false; hub.account.api = server; hub.profiles.create("work") }
+        main { assertNull(hub.setProxy("work", ProxySpec(ProxyKind.Http, "127.0.0.1", 9, "me", "secret"))) }
+        val user = someone("y")
+        makeAccount(user)
+        // As after a start at which the password could not be unsealed.
+        main { hub.forgetPasswordForTest("work"); hub.account.touched("work") }
+        sync()
+        val got = serverRecordOfWork(user)
+        assertEquals("secret", (got["proxy"] as List<*>)[4])
+        loggedIn { hub.account.logIn(user, password) }
+        cleanUp()
+    }
+
+    private fun serverRecordOfWork(user: String): Map<*, *> = Device(user).let { d -> d.logIn(); d.read(d.named("work")).also { d.call("POST", "/release") } }
+
+    /** The link works once: what was taken must outlive a moment in which its key cannot be read. */
+    @Test fun aSharedProfileIsNotThrownAwayWhenItsKeyCannotBeRead() {
+        val bytes = File(app.filesDir, "share_taken")
+        val key = File(app.filesDir, "share_taken_key")
+        bytes.writeBytes(byteArrayOf(1, 2, 3))
+        key.writeText("sealed")
+        try {
+            unreadable(key) { main { Sharing(app, app, hub) } }
+            assertTrue(bytes.isFile && key.isFile)
+        } finally { bytes.delete(); key.delete() }
+    }
+
     // ---- the second review's findings (docs/android-accounts-findings.md) ----
 
     private fun serverRecord(user: String, id: String): Map<*, *> = Device(user).let { d -> d.logIn(); d.read(id).also { d.call("POST", "/release") } }

@@ -4,10 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>wisp: a small browser that keeps every login apart</title>
-<meta name="description" content="wisp is a small browser for Windows, Mac and Android. Every profile has its own cookies, its own proxy and its own device look, and sleeps when you are not using it.">
+<meta name="description" content="wisp is a small browser for {{PLATFORMS}}. Every profile has its own cookies, its own proxy and its own device look, and sleeps when you are not using it.">
 <meta name="theme-color" content="#0a1c1e">
 <meta property="og:title" content="Hundreds of logins. None of them meet.">
-<meta property="og:description" content="A small browser for Windows, Mac and Android that keeps every login apart.">
+<meta property="og:description" content="A small browser for {{PLATFORMS}} that keeps every login apart.">
 <meta property="og:image" content="https://browser.yashnas.xyz/film/wide-idle.webp">
 <meta property="og:url" content="https://browser.yashnas.xyz/">
 <link rel="icon" href="/static/flame.svg" type="image/svg+xml">
@@ -39,11 +39,11 @@
   <main class="shots" id="top">
     <section class="shot hero" id="scene-idle"><div class="hold"><div class="cap" data-at="0 .62">
       <h1>Hundreds of logins. None of them meet.</h1>
-      <p>wisp is a small browser for Windows, Mac and Android. Every profile has its own cookies, its own proxy and its own device look, and sleeps when you are not using it.</p>
+      <p>wisp is a small browser for {{PLATFORMS}}. Every profile has its own cookies, its own proxy and its own device look, and sleeps when you are not using it.</p>
       <div class="cta" data-first>
         <a class="btn" data-for="windows" href="#download">Download for Windows<small>{{WINDOWS_META}}</small></a>
         <a class="btn quiet" data-for="macos" href="#download">Download for Mac<small>{{MAC_META}}</small></a>
-        <a class="btn quiet" data-for="android" href="#download">Download for Android<small>{{ANDROID_META}}</small></a>
+        <a class="btn quiet" data-for="android" href="#download">Download for Android<small>{{ANDROID_META}}</small></a>{{IPHONE_TOP}}
       </div>
     </div></div></section>
 
@@ -136,7 +136,7 @@
         <li><b>Some sites ask you to sign in again after sharing.</b> Those that tie a login to one device, or keep it in a kind of storage wisp does not copy (IndexedDB).</li>
         <li><b>On Android, a proxy ends video calls.</b> Once a profile with a proxy has been open, calls work in no profile until wisp starts again without opening one. Otherwise a page could go around the proxy.</li>
         <li><b>On Mac and iPhone, a proxy does not cover everything.</b> A site can make the system itself fetch a certificate's missing issuer outside the proxy. A system-wide VPN covers it.</li>
-        <li><b>No browser extensions.</b> Userscripts cover part of what they do.</li>
+        <li>{{EXTENSIONS}}</li>
         <li><b>The DNS setting does not cover everything on Android.</b> Video calls and downloads there still use the phone's own DNS.</li>
         <li><b>One page per profile.</b> There are no tabs inside a profile: a link that wants a new window opens in the same one.</li>
         <li>{{LOSS}}</li>

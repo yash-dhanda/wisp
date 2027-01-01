@@ -115,6 +115,7 @@ new Image().src='/tried?'+encodeURIComponent(said);
                 out, "200 OK", "text/html", page("Signed in", "<script>localStorage.setItem('token','t0k3n')</script>"),
                 "Set-Cookie: sid=secret1; Path=/; HttpOnly; Max-Age=86400\r\nSet-Cookie: tmp=2; Path=/\r\n",
             )
+            path.startsWith("/button") -> reply(out, "200 OK", "text/html", page("Button", "<p><button disabled style='font-size:24px' onclick=\"document.title='pressed '+(++window.n||(window.n=1))\">Press</button><script>console.log('the page says hello');console.error('and an error')</script>"))
             path.startsWith("/page") -> reply(out, "200 OK", "text/html", page("Page ${path.removePrefix("/page")}"))
             path.startsWith("/long") -> reply(out, "200 OK", "text/html", page("Long", (1..120).joinToString("") { "<p>Line $it of a long page</p>" }))
             path.startsWith("/probe") -> reply(out, "200 OK", "text/html", Probe.page(if (path.startsWith("/probe-rtc")) Probe.RTC else Probe.LOOK, "/never", "new Image().src='/said?'+encodeURIComponent(t)+'&'+location.pathname").toByteArray())

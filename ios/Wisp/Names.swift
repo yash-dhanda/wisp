@@ -1,6 +1,13 @@
 import Foundation
 
 let home = "https://duckduckgo.com"
+let google = "https://www.google.com"
+private let bangs = [
+    "yt": "https://www.youtube.com/results?search_query=", "gh": "https://github.com/search?q=",
+    "w": "https://en.wikipedia.org/w/index.php?search=", "r": "https://www.reddit.com/search/?q=",
+    "maps": "https://www.google.com/maps/search/", "amz": "https://www.amazon.com/s?k=",
+    "g": "https://www.google.com/search?q=", "ddg": "https://duckduckgo.com/?q=",
+]
 
 /// Profile names double as folder names, so this is also the path guard. Same rule as desktop and Android.
 func validName(_ s: String) -> Bool {
@@ -45,13 +52,21 @@ func avatarColour(_ n: String) -> UInt32 {
 private let queryAllowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~")
 
 /// What the address box loads: a URL as typed, a host made into https, or a search.
-func addressOf(_ input: String) -> String? {
+func addressOf(_ input: String, google useGoogle: Bool = false) -> String? {
     let v = input.trimmingCharacters(in: .whitespacesAndNewlines)
     if v.isEmpty { return nil }
+    func query(_ words: String) -> String { words.addingPercentEncoding(withAllowedCharacters: queryAllowed) ?? words }
+    // "!yt cats" searches that site; an unknown bang is an ordinary search.
+    if v.hasPrefix("!") {
+        let parts = v.dropFirst().split(separator: " ", maxSplits: 1)
+        if parts.count == 2, let base = bangs[parts[0].lowercased()] {
+            return base + query(parts[1].trimmingCharacters(in: .whitespaces))
+        }
+    }
     if v.contains("://") || v.hasPrefix("about:") { return v }
     let localhost = v.hasPrefix("localhost")
     if v.contains(where: { $0.isWhitespace }) || !(v.contains(".") || localhost) {
-        return home + "/?q=" + (v.addingPercentEncoding(withAllowedCharacters: queryAllowed) ?? v)
+        return (useGoogle ? google + "/search?q=" : home + "/?q=") + query(v)
     }
     return (localhost ? "http://" : "https://") + v
 }

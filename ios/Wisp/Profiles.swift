@@ -72,6 +72,23 @@ final class Profiles {
         return id
     }
 
+    /// A new, empty store for the profile; the old one is the caller's to remove.
+    func newStoreID(_ name: String) throws {
+        let id = UUID()
+        try withUnsafeBytes(of: id.uuid) { Data($0) }.write(to: dir(name).appendingPathComponent("store_id"), options: .atomic)
+    }
+
+    /// The page new profiles start on (`.home`, as on Android), or nil.
+    func startPage() -> String? {
+        let s = (try? String(contentsOf: root.appendingPathComponent(".home"), encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return s?.hasPrefix("http") == true ? s : nil
+    }
+
+    func setStartPage(_ url: String?) {
+        let f = root.appendingPathComponent(".home")
+        if let url, url.hasPrefix("http") { try? url.write(to: f, atomically: true, encoding: .utf8) } else { try? fm.removeItem(at: f) }
+    }
+
     /// The id if the profile has one; never makes one (deleting must not create files).
     func existingStoreID(_ name: String) -> UUID? {
         guard let d = try? dir(name) else { return nil }

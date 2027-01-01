@@ -2,6 +2,7 @@
 # Keep it true: a line belongs here only once the released app on that system does it.
 # A line that starts with @ is shown only for the apps whose released version has accounts, one with ! only for the others.
 # A capital letter (W, M, A): that app gets the function with its first release that has accounts.
+# Letters after a + (a+wm): those apps have it only once released with the console and the script button (build.py).
 
 # Profiles
 A separate login per profile | wma | Cookies, sign-ins, site data and cache stay inside one profile. Open the same site as ten different people and none of them meet.
@@ -9,9 +10,10 @@ Make one by typing a name | wma | The box that finds profiles also creates them:
 Find by name or by site | wma | Type part of a name, or of the site a profile is on.
 Pick from a full page | wma | With no profile open, the whole window lists them: awake ones first, each with its colour and site. It stays quick with thousands.
 Rename or delete | wma | Deleting takes the profile's logins and site data with it.
-Clear a profile's data | a | Signs it out of every site and forgets its history. The profile and its settings stay.
-Choose the page new profiles start on | a | Search, or the page you are looking at.
+Clear a profile's data | a+m | Signs it out of every site and forgets its history. The profile and its settings stay.
+Choose the page new profiles start on | a+wm | Search, or the page you are looking at.
 Open a link in another profile | a | Hold a link to choose the profile it opens in.
+Open this page in another profile | +wm | Moves the page on screen to another profile, which opens it with its own logins.
 Links from other apps ask first | a | wisp waits for you to tap the profile a link should load in.
 Export settings to a file | a | A zip with a profile's settings, history and device look, without its logins. Import makes a profile from one.
 
@@ -28,7 +30,7 @@ Import cookies | wma | Paste what a cookie extension exports as JSON, a cookies.
 # Proxy
 A proxy for each profile | wma | HTTP or SOCKS5, with a user name and password if it needs them. Set it when you create the profile or later.
 Never falls back to your connection | wma | If the proxy fails, pages stop loading and wisp says why. Only turning the proxy off in the profile's settings lets it connect directly.
-Downloads take the proxy too | wa | A file comes through the profile's proxy, or not at all.
+Downloads take the proxy too | wma | A file comes through the profile's proxy, or not at all.
 Test it first | wma | One button makes a single request through the proxy and tells you if it works, and what is wrong if it does not.
 Paste the whole proxy | a | Any common form, such as user:pass@host:port, fills in the fields.
 Finds the proxy's type | a | Leave it on Auto and wisp asks the proxy whether it is HTTP or SOCKS5.
@@ -60,19 +62,20 @@ A crash stays in one profile | wma | If a page's engine dies, that profile goes 
 Keeps running with the screen off | a | Awake profiles go on working in the background. A notification shows it, with a button to sleep them all.
 
 # Browsing
-One box for addresses and search | wma | Searches with DuckDuckGo. On Android you can switch to Google.
+One box for addresses and search | wma | Words that are no address are searched with DuckDuckGo.
+Search with Google | a+wm | A switch makes Google search what you type instead.
 Pull down to refresh | wma | At the top of a page, pull or scroll down to reload. You can switch it off.
 Find in page | wma | Jumps between matches.
 Zoom | wma | Remembered for each profile.
 Swipe between profiles | a | Along the bottom bar. Hold the counter to go back to the last one.
 History for each profile | WMa | The last 200 pages. Remove one page or all of them.
 Bookmarks for all profiles | WMa | One list that every profile can open.
-Print or save as PDF | a | With the phone's own print screen.
+Print or save as PDF | a+m | With the system's own print screen.
 Default browser | a | Make wisp the app that opens links. It asks which profile to use.
-Sites with a name and password box | a | wisp asks you, and only for the site you are on.
+Sites with a name and password box | a+m | wisp asks you, and only for the site you are on.
 Hold a link or picture | a | Copy it, share it or save it.
-Search shortcuts | a | Start with !yt, !gh, !w, !r, !maps or !amz to search that site directly.
-Cleaner links | a | Tracking codes such as utm_source and fbclid are removed from links you copy or share.
+Search shortcuts | a+wm | Start with !yt, !gh, !w, !r, !maps or !amz to search that site directly.
+Cleaner links | a+m | Tracking codes such as utm_source and fbclid are removed from a link you copy or share through wisp.
 Full-screen video | a | Hides the system bars and turns with the phone.
 Stops at bad certificates | a | A page whose security certificate is not trusted is not loaded.
 
@@ -92,6 +95,7 @@ Ctrl +, Ctrl −, Ctrl 0 | w | Zoom in, zoom out, normal size.
 Cmd K: switch profile | m | The last profile is already picked, so Cmd K, Enter flips between two.
 Cmd 1 to 9: go to an awake profile | m | In the order of the sidebar, like tabs.
 Cmd L, Cmd R, Cmd F | m | Address, reload, find in page.
+Cmd P and Cmd Shift C | +m | Print or save as PDF, and copy the page's link without its tracking parts.
 Cmd D and Cmd Y | m | Bookmark the page, and open bookmarks and history.
 Cmd [ and Cmd ] | m | Back and forward.
 Cmd +, Cmd −, Cmd 0 | m | Zoom in, zoom out, normal size.
@@ -106,6 +110,17 @@ Userscripts | wma | Run your own JavaScript on the sites you choose. Works with 
 Install from Greasy Fork | wma | Open a script's page and install it. wisp shows what it can use and where it runs before you agree.
 Paste your own | wma | Paste a whole script and review it before it is added.
 Off for some profiles | wma | Switch a script off in the profiles that should not run it.
+
+# Script button
+The script button | +wma | Like an extension's button, and nothing runs until you use it. Click it and the page in front gets a small script that every 2 seconds enables the first disabled button and presses the first button, also Buy, Send or Delete. It runs in that profile until you leave that site or the profile sleeps, and not in frames. Click again to stop.
+Websites where it always runs | +wma | Paste a link and the script always runs on that host, with or without www, in every profile. Remove it to stop. The list stays on your device.
+A switch for the button | +wma | The screens to log in or make an account ask whether you want it, already set to on. Off takes the button away and the list does nothing. Change it in settings at any time.
+
+# Developer tools
+Developer console | +wma | Opens inside wisp, for the page in front. On a computer it is the web engine's own console: F12, Cmd Option I or Ctrl Option I on the Mac, Ctrl Shift I on Windows, or the menu. On Android it is a panel at the bottom that shows messages and errors and runs a line of code, with the page still usable above it.
+
+# Extensions
+Browser extensions | +w | Unpacked extensions, each put in its folder by hand. There is no screen for them and they are not backed up. A profile with a proxy never gets one.
 
 # Updates and privacy
 Tells you about updates | wa | wisp asks this site whether there is a newer version. Nothing is installed until you say so, and you can turn the check off.

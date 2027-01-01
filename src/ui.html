@@ -156,6 +156,8 @@
   .icon:active:not(:disabled) { background: var(--press); }
   html[data-os="mac"] .icon { width: 28px; height: 28px; color: var(--muted); }
   html[data-os="mac"] .icon:hover:not(:disabled) { color: var(--text); }
+  html[data-os="mac"] .top { gap: 0; }
+  html[data-os="mac"] .top > .icon { width: 26px; }
 
   /* Avatars: a colour per profile, so a glance finds it. Asleep ones go grey. */
   .av { --c: #0f6cbd; width: 24px; height: 24px; flex: none; display: grid; place-items: center; position: relative;
@@ -354,6 +356,12 @@
   .upd .icon { width: 26px; height: 26px; color: var(--muted); }
   .opts { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; font-size: 12px; color: var(--muted); }
   .chk { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+  .switch { display: flex; align-items: center; justify-content: space-between; gap: 12px; cursor: pointer; }
+  .switch input { appearance: none; flex: none; position: relative; width: 36px; height: 22px; margin: 0; border-radius: 11px; background: var(--press); box-shadow: inset 0 0 0 1px var(--muted); cursor: pointer; transition: background .15s; }
+  .switch input::after { content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 8px; background: var(--muted); transition: transform .15s; }
+  .switch input:checked { background: var(--accent); box-shadow: none; }
+  .switch input:checked::after { background: #fff; transform: translateX(14px); }
+  .icon[aria-pressed="true"]#press, html[data-os="mac"] #press[aria-pressed="true"] { color: #fff; background: var(--accent); }
   .chk input { margin: 0; width: 16px; height: 16px; accent-color: var(--accent); }
   .opts .btn { align-self: flex-start; height: 26px; padding: 0 10px; }
   #o-dns-box:not([hidden]), #o-upd-box:not([hidden]) { display: flex; flex-direction: column; gap: 6px; }
@@ -379,6 +387,12 @@
   #star[aria-pressed="true"] { color: var(--accent-text); }
   #star[aria-pressed="true"] svg { fill: currentColor; }
   .b-row { flex: none; flex-direction: row; align-items: center; }
+  #p-on { display: flex; flex-direction: column; gap: 8px; }
+  #p-on h3, #p-on p { margin: 0; }
+  #p-form { display: flex; gap: 6px; }
+  #p-form .tx { flex: 1; min-width: 0; }
+  #p-form .btn { flex: none; }
+  #p-list b { flex: 1; min-width: 0; overflow-wrap: anywhere; }
   .b-open { flex: 1; min-width: 0; text-align: left; display: flex; flex-direction: column; }
   .b-open b, .b-open span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
   .b-open span { font-size: 12px; color: var(--muted); }
@@ -450,6 +464,7 @@
   <button class="icon" id="fwd" onclick="post('fwd')" title="Forward (Alt+Right)" aria-label="Forward"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10M8.5 3.5 13 8l-4.5 4.5"/></svg></button>
   <button class="icon" id="reload" onclick="post('reload')" title="Reload (Ctrl+R)" aria-label="Reload"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8a5 5 0 1 1-1.5-3.6M13 3v3h-3"/></svg></button>
   <button class="icon" id="star" onclick="post('star')" aria-pressed="false" aria-label="Bookmark this page" disabled><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m8 2 1.8 3.8 4.2.5-3.1 2.9.8 4.1L8 11.2l-3.7 2.1.8-4.1L2 6.3l4.2-.5L8 2Z"/></svg></button>
+  <button class="icon" id="press" onclick="post('press')" aria-pressed="false" hidden><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m6.5 6.5 6.7 2.6-2.9 1.2-1.2 2.9-2.6-6.7ZM6 1.8v1.7M1.8 6h1.7M3 3l1.2 1.2M9 3 7.8 4.2M3 9l1.2-1.2"/></svg></button>
   <button class="icon ads" id="ads" hidden><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2 3.5 3.8v3.7c0 3 1.9 5.3 4.5 6.5 2.6-1.2 4.5-3.5 4.5-6.5V3.8L8 2Z"/></svg><span></span></button>
   <div id="who" title="Profile you are browsing as"><span class="av" aria-hidden="true"></span><span>No profile open</span></div>
 </div>
@@ -491,6 +506,7 @@
   <b id="ask-who"></b>
   <p id="ask-text" tabindex="0"></p>
   <input id="ask-in" type="text" aria-labelledby="ask-text" autocomplete="off" spellcheck="false">
+  <input id="ask-pass" type="password" aria-label="Password" placeholder="Password" autocomplete="off">
   <label id="ask-more"><input type="checkbox" id="ask-hush"> Stop this page from asking</label>
   <div><button class="btn" id="ask-no">Cancel</button> <button class="btn primary" id="ask-yes">OK</button></div>
 </div>
@@ -517,6 +533,7 @@
   <p id="full" hidden></p>
   <div class="opts">
     <label class="chk" title="Scrolling or dragging down at the top of a page reloads it, like Chrome. Changes apply at once."><input type="checkbox" id="o-pull"> Pull to refresh</label>
+    <label class="chk" title="What you type that is no address is searched with DuckDuckGo, unless this is on. !g, !yt, !gh, !w, !r, !maps, !amz and !ddg search that site."><input type="checkbox" id="o-google"> Search with Google</label>
     <div id="o-upd-box" hidden>
       <label class="chk" title="wisp itself asks browser.yashnas.xyz, directly and not through any profile's proxy, whether a newer version exists. Nothing else is sent."><input type="checkbox" id="o-upd"> Check for updates</label>
       <p class="note" id="o-upd-note">Update checks are wisp's own traffic: they go direct to browser.yashnas.xyz, never through a profile's proxy.</p>
@@ -537,8 +554,13 @@
       <button class="btn" id="o-acct" title="Your account, backing up and logging out">Account…</button>
       <p class="note" id="o-acct-note" role="status"></p>
     </div>
+    <label class="knob" id="o-else-box" hidden title="Open the page on screen in another profile">Open this page in <select id="o-else"></select></label>
+    <button class="btn" id="o-home" title="The page a new profile opens first"></button>
+    <button class="btn" id="o-clear" hidden title="Sign this profile out of every site. Its name and settings stay."></button>
     <button class="btn" id="o-marks" title="Your bookmarks, and where this profile has been">Bookmarks and history…</button>
     <button class="btn" id="o-scripts" title="Userscripts: add, switch on and off, update">Scripts…</button>
+    <button class="btn" id="o-press" title="The script button by the page's controls, and the websites where its script always runs">Script button…</button>
+    <button class="btn" id="o-console" title="The developer console of the page in front (F12)" onclick="post('console')">Console</button>
     <button class="btn" id="o-add" title="Add a profile someone sent you as a link">Add a shared profile…</button>
   </div>
 </section>
@@ -666,6 +688,23 @@
   </div>
 </div>
 
+<div id="pdlg" class="scrim" hidden>
+  <div class="dlg-drag" aria-hidden="true" onmousedown="if (event.button === 0) post('drag')"></div>
+  <div class="panel" role="dialog" aria-modal="true" aria-labelledby="p-title">
+    <h2 class="dlg-title" id="p-title" tabindex="-1">Script button</h2>
+    <label class="switch"><span><b>Have the script button</b></span><input type="checkbox" role="switch" id="p-have"></label>
+    <p class="note">It does nothing until you click it or add a website. Where it runs, it presses the first button every 2 seconds, also Buy, Send or Delete.</p>
+    <div id="p-on">
+      <h3 class="lbl">Always run on these websites</h3>
+      <p class="note">In every profile. Kept on this computer.</p>
+      <form id="p-form" onsubmit="return false"><input class="tx" id="p-link" aria-label="Link of a website" placeholder="Paste a link" autocomplete="off" autocapitalize="off" spellcheck="false"><button class="btn">Add</button></form>
+      <p class="ferr" id="p-err" role="alert" hidden></p>
+      <div class="sdlg-list" id="p-list" role="list"></div>
+    </div>
+    <div class="btns"><button type="button" class="btn" id="p-close">Close</button></div>
+  </div>
+</div>
+
 <div id="adlg" class="scrim" hidden>
   <div class="dlg-drag" aria-hidden="true" onmousedown="if (event.button === 0) post('drag')"></div>
   <div class="panel" role="dialog" aria-modal="true" aria-labelledby="a-title">
@@ -696,6 +735,10 @@
         <label class="lbl" for="a-new-pass2">The password again</label>
         <input class="tx" id="a-new-pass2" type="password" autocomplete="off" spellcheck="false">
       </div>
+      <div class="fld">
+        <label class="switch"><span><b>Have the script button</b></span><input type="checkbox" role="switch" class="a-press" aria-describedby="a-press-1"></label>
+        <p class="note" id="a-press-1">wisp has a script button by the page's controls. It does nothing until you click it or add a website. Where it runs, it presses the first button every 2 seconds, also Buy, Send or Delete.</p>
+      </div>
       <div class="btns">
         <button type="button" class="btn" data-a="close">Cancel</button>
         <button type="submit" class="btn primary" id="a-make-go">Make account</button>
@@ -713,6 +756,10 @@
         <button type="button" class="link" id="a-to-forgot">Forgot your password?</button>
       </div>
       <p class="note" id="a-stay"><b>Press Back up on your other device first:</b> this one gets what was last backed up, and the other is logged out. Downloads do not come along, and sites that keep their login in IndexedDB (WhatsApp Web, for one) ask you to sign in again.</p>
+      <div class="fld">
+        <label class="switch"><span><b>Have the script button</b></span><input type="checkbox" role="switch" class="a-press" aria-describedby="a-press-2"></label>
+        <p class="note" id="a-press-2">wisp has a script button by the page's controls. It does nothing until you click it or add a website. Where it runs, it presses the first button every 2 seconds, also Buy, Send or Delete.</p>
+      </div>
       <div class="btns">
         <button type="button" class="btn" data-a="close">Cancel</button>
         <button type="submit" class="btn primary" id="a-login-go">Log in</button>
@@ -974,27 +1021,33 @@
     asked = { number, name };
     $('ask').hidden = !number;
     if (!number) return;
-    $('ask-who').textContent = (host || 'This page') + (kind === 'alert' ? ' says:' : ' asks:');
+    const login = kind === 'login';
+    $('ask-who').textContent = (host || 'This page') + (login ? ' wants a name and password:' : kind === 'alert' ? ' says:' : ' asks:');
     $('ask-text').textContent = text;
-    $('ask-in').hidden = kind !== 'prompt';
+    $('ask-in').hidden = kind !== 'prompt' && !login;
+    $('ask-in').placeholder = login ? 'Name' : '';
+    $('ask-pass').hidden = !login;
+    $('ask-pass').value = '';
     $('ask-in').value = preset;
     $('ask-no').hidden = kind === 'alert';
     $('ask-more').hidden = !again;
     $('ask-hush').checked = false;
-    const at = kind === 'prompt' ? $('ask-in') : $('ask-yes');
+    const at = kind === 'prompt' || login ? $('ask-in') : $('ask-yes');
     at.focus();
     if (kind === 'prompt') at.select();
   }
   function said(yes) {
     const number = asked.number, hush = $('ask-hush').checked ? 'hush' : '';
     if (!number) return;
+    const answer = $('ask-pass').hidden ? $('ask-in').value : $('ask-in').value + '\t' + $('ask-pass').value;
     asks(0);
-    post(['said:' + number, yes ? 'yes' : 'no', hush, $('ask-in').value].join('\t'));
+    $('ask-pass').value = '';
+    post(['said:' + number, yes ? 'yes' : 'no', hush, answer].join('\t'));
   }
   $('ask-yes').onclick = () => said(true);
   $('ask-no').onclick = () => said(false);
   $('ask').onkeydown = e => {
-    if (e.isComposing || !(e.key === 'Escape' || e.key === 'Enter' && e.target === $('ask-in'))) return;
+    if (e.isComposing || !(e.key === 'Escape' || e.key === 'Enter' && (e.target === $('ask-in') || e.target === $('ask-pass')))) return;
     e.preventDefault();
     e.stopPropagation();
     said(e.key === 'Enter');
@@ -1067,21 +1120,32 @@
   }
 
   // Last state pushed by Rust, plus what is being edited locally.
-  let S = { all: [], live: [], active: '', address: '', max: 0, pinned: [], lite: [], loading: [], sites: {}, ads: {}, proxied: {}, wispMB: 0, freeMB: 0, floorMB: 0, pressure: false, pull: true, updates: null, update: '', busy: '' };
+  let S = { all: [], live: [], active: '', address: '', max: 0, pinned: [], lite: [], loading: [], sites: {}, ads: {}, proxied: {}, wispMB: 0, freeMB: 0, floorMB: 0, pressure: false, pull: true, updates: null, update: '', busy: '', press: { have: false, can: false, runs: false, sites: [] } };
   let P = new Set(), L = new Set(), LD = new Set();
   let renaming = null, draft = '', confirming = null, drawn = null, want = null, building = false;
   let rows = new Map(), visible = [], hiName = null; // the drawn rows, in order, and the switcher's highlight
   const MAX_ROWS = 300;
   const NO_CAP = 100000; // the RAM bench runs with no limit
 
-  function go(v) {
+  // "!yt cats" searches that site; an unknown bang is an ordinary search.
+  const BANGS = { yt: 'https://www.youtube.com/results?search_query=', gh: 'https://github.com/search?q=',
+    w: 'https://en.wikipedia.org/w/index.php?search=', r: 'https://www.reddit.com/search/?q=',
+    maps: 'https://www.google.com/maps/search/', amz: 'https://www.amazon.com/s?k=',
+    g: 'https://www.google.com/search?q=', ddg: 'https://duckduckgo.com/?q=' };
+
+  // What the address box sends to the page: a URL as typed, a host made into https, or a search.
+  function addressOf(v) {
     v = v.trim();
-    if (!v) return;
-    if (!v.includes('://') && !v.startsWith('about:')) {
-      if (/\s/.test(v) || !(v.includes('.') || v.startsWith('localhost'))) v = 'https://duckduckgo.com/?q=' + encodeURIComponent(v);
-      else v = (v.startsWith('localhost') ? 'http://' : 'https://') + v;
-    }
-    post('go:' + v);
+    const bang = /^!(\S+)\s+(.+)$/.exec(v), base = bang && Object.hasOwn(BANGS, bang[1].toLowerCase()) && BANGS[bang[1].toLowerCase()];
+    if (base) return base + encodeURIComponent(bang[2].trim());
+    if (v.includes('://') || v.startsWith('about:')) return v;
+    if (/\s/.test(v) || !(v.includes('.') || v.startsWith('localhost')))
+      return (S.google ? 'https://www.google.com/search?q=' : 'https://duckduckgo.com/?q=') + encodeURIComponent(v);
+    return (v.startsWith('localhost') ? 'http://' : 'https://') + v;
+  }
+
+  function go(v) {
+    if (v.trim()) post('go:' + addressOf(v));
   }
 
   // Profiles matching the find box by name or by the site they are on: awake first, then asleep.
@@ -1092,12 +1156,15 @@
     return { awake: hit.filter(n => live.has(n)), asleep: hit.filter(n => !live.has(n)) };
   }
 
-  // Enter in the find box: open the exact name, else the first match, else create it.
+  // The profile with this name in other letters. On most Macs and PCs "Work" and "work" are one folder.
+  const same = name => S.all.find(n => n.toLowerCase() === name.toLowerCase());
+
+  // Enter in the find box: open the exact name (else the same in other letters), else the first match, else create it.
   function submitFind() {
     const raw = $('find').value.trim();
     if (!raw) return;
     const { awake, asleep } = shown();
-    const target = S.all.includes(raw) ? raw : (awake[0] || asleep[0] || (okName(raw) ? raw : ''));
+    const target = S.all.includes(raw) ? raw : (same(raw) || awake[0] || asleep[0] || (okName(raw) ? raw : ''));
     if (!target) return;
     $('find').value = '';
     post('open:' + target);
@@ -1159,10 +1226,12 @@
   // Cmd on macOS (where the menu bar usually takes these first), Ctrl elsewhere. Never Control on
   // a Mac: there Control+K and Control+F are text editing keys.
   document.addEventListener('keydown', e => {
+    if (e.key === 'F12' && !MAC()) { e.preventDefault(); return post('console'); } // the Mac's is in its menu bar
     if (A.gate || A.open) return acctKey(e);
     if (X.open) return shareKey(e);
     if (SC.open) return scriptKey(e);
     if (!$('bdlg').hidden) return marksKey(e);
+    if (!$('pdlg').hidden) return pressKey(e);
     if (D.open) return dialogKey(e); // the dialog traps Tab and closes on Escape; no shortcut reaches the page behind it
     const mod = (MAC() ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) && !e.altKey && !e.shiftKey;
     if (mod && e.key.toLowerCase() === 'k') { e.preventDefault(); focusFind(true); }
@@ -1349,7 +1418,7 @@
     if (asleep.length > MAX_ROWS) {
       parts.push(el('p', { className: 'hint', textContent: (asleep.length - MAX_ROWS) + ' more asleep. Type in the box above to find one.' }));
     }
-    if (raw && !S.all.includes(raw)) {
+    if (raw && !same(raw)) {
       parts.push(okName(raw)
         ? el('ul', {}, el('li', { className: 'create' },
             keyed(el('button', { className: 'open', onclick: () => { $('find').value = ''; post('open:' + raw); draw(); } }, icon('plus'), el('span', { className: 'nm', textContent: 'Create “' + raw + '”' })), 'create:'),
@@ -1442,7 +1511,7 @@
       const v = clean($('d-name').value).trim();
       if (!v) return 'Enter a name for the profile.';
       if (!okName(v)) return 'Names use letters, digits, - and _ only, up to 64 characters.';
-      if (S.all.some(n => n.toLowerCase() === v.toLowerCase())) return 'A profile named “' + v + '” already exists. Pick another name.';
+      if (same(v)) return 'A profile named “' + v + '” already exists. Pick another name.';
       return '';
     },
     host() {
@@ -1697,11 +1766,23 @@
 
   // ---- update notice, settings, userscripts. Everything from scripts is shown as text, never as markup.
   const SC = { open: false, view: 'list', list: [], profile: '', pend: null, from: null, waiting: false };
+  let clearing = ''; // the profile whose data the next click clears
   function hub() {
     $('o-pull').checked = S.pull;
+    $('o-google').checked = S.google;
+    const page = /^https?:/.test(S.address), others = S.all.filter(n => n !== S.active);
+    $('o-home').hidden = !S.home && !page;
+    $('o-home').textContent = S.home && (S.home === S.address || !page) ? 'New profiles start on search again' : 'New profiles start on this page';
+    $('o-clear').hidden = !MAC() || !S.active;
+    if (clearing !== S.active) clearing = '';
+    $('o-clear').textContent = clearing ? 'Click again to sign ' + clearing + ' out everywhere' : 'Clear this profile’s data…';
+    $('o-else-box').hidden = !S.active || !page || !others.length;
+    if (document.activeElement !== $('o-else'))
+      $('o-else').replaceChildren(el('option', { value: '', textContent: 'choose…' }), ...others.map(n => el('option', { value: n, textContent: n })));
     $('o-upd-box').hidden = S.updates === null;
     $('o-upd').checked = S.updates === true;
     $('upd').hidden = !S.update;
+    press();
     $('upd-text').textContent = S.update ? 'Update available: ' + S.update : '';
     if (SC.open) scriptbusy(S.busy);
     dns();
@@ -1729,6 +1810,13 @@
   };
   $('o-dns-form').onsubmit = () => { const u = $('o-dns-url').value.trim(); if (u) { picked = false; $('o-dns-url').blur(); post('dns:' + u); } return false; };
   $('o-pull').onchange = e => post('pull:' + (e.target.checked ? 1 : 0));
+  $('o-google').onchange = e => post('google:' + (e.target.checked ? 1 : 0));
+  $('o-clear').onclick = () => {
+    if (clearing === S.active) { clearing = ''; post('cleardata:' + S.active); } else clearing = S.active;
+    hub();
+  };
+  $('o-home').onclick = () => post('homeset:' + ($('o-home').textContent.includes('search') ? '' : S.address));
+  $('o-else').onchange = e => { const n = e.target.value; e.target.value = ''; e.target.blur(); if (n) post('elsewhere:' + n); };
   $('o-upd').onchange = e => post('checkupd:' + (e.target.checked ? 1 : 0));
   $('upd-go').onclick = () => post('upd_open');
   $('upd-x').onclick = () => post('upd_dismiss');
@@ -1769,8 +1857,57 @@
 
   // Bookmarks. Titles and addresses come from pages: only ever set as text.
   let marksFrom = null;
+  // The script button, and the websites where its script always runs.
+  function press() {
+    const p = S.press, b = $('press');
+    b.hidden = !p.have;
+    b.disabled = !p.can;
+    b.setAttribute('aria-pressed', String(p.runs));
+    b.title = p.runs ? 'Stop the script on this page' : 'Run the script on this page: it presses the first button every 2 seconds';
+    b.setAttribute('aria-label', 'Script button');
+    for (const box of [$('p-have'), ...document.querySelectorAll('.a-press')]) box.checked = p.have;
+    $('p-on').hidden = !p.have;
+    const rows = p.sites.join();
+    if ($('p-list').dataset.rows === rows) return;
+    $('p-list').dataset.rows = rows;
+    $('p-list').replaceChildren(...p.sites.map(s => el('div', { className: 'sc b-row', role: 'listitem' }, el('b', { textContent: s }),
+      el('button', { type: 'button', className: 'icon b-del', textContent: '✕', title: 'Remove', ariaLabel: 'Remove ' + s, onclick: () => { post('press_del:' + s); $('p-link').focus(); } }))));
+  }
+  let pressFrom = null;
+  function pressOpen(from) {
+    if (!$('bdlg').hidden || !$('pdlg').hidden || D.open || SC.open || X.open || A.open || A.gate) return;
+    pressFrom = from || document.activeElement;
+    $('p-link').value = '';
+    $('p-err').hidden = true;
+    $('pdlg').hidden = false;
+    $('p-title').focus();
+  }
+  function pressClose() {
+    $('pdlg').hidden = true;
+    if (pressFrom && pressFrom.focus) pressFrom.focus();
+  }
+  function pressKey(e) {
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); return pressClose(); }
+    if (e.key !== 'Tab') return;
+    const t = [...$('pdlg').querySelectorAll('button, input')].filter(n => !n.disabled && n.offsetParent !== null);
+    const i = t.indexOf(document.activeElement);
+    if (e.shiftKey ? i <= 0 : (i === -1 || i === t.length - 1)) { e.preventDefault(); t[e.shiftKey ? t.length - 1 : 0].focus(); }
+  }
+  $('o-press').onclick = e => pressOpen(e.currentTarget);
+  $('p-close').onclick = pressClose;
+  for (const box of [$('p-have'), ...document.querySelectorAll('.a-press')]) box.onchange = () => post('press_have:' + (box.checked ? 1 : 0));
+  $('p-form').onsubmit = () => {
+    const said = $('p-link').value.trim();
+    let u = null;
+    try { u = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(said) ? said : 'https://' + said); } catch {}
+    const ok = !!u && /^https?:$/.test(u.protocol) && !!u.hostname && (u.hostname.includes('.') || u.hostname === 'localhost' || u.hostname[0] === '[');
+    $('p-err').hidden = ok;
+    $('p-err').textContent = ok ? '' : 'That is not the link of a website.';
+    if (ok) { $('p-link').value = ''; post('press_add:' + u.hostname); }
+    return false;
+  };
   function marksOpen(from) {
-    if (!$('bdlg').hidden || D.open || SC.open || X.open || A.open || A.gate) return;
+    if (!$('bdlg').hidden || !$('pdlg').hidden || D.open || SC.open || X.open || A.open || A.gate) return;
     marksFrom = from || document.activeElement;
     $('bdlg').hidden = false;
     $('b-title').focus();
@@ -2319,7 +2456,9 @@
           pinned: names(x.pinned), lite: names(x.lite), loading: names(x.loading), sites, ads, proxied,
           prev: typeof x.prev === 'string' ? x.prev : '', star: typeof x.star === 'string' ? x.star : '',
           wispMB: num(x.wispMB), freeMB: num(x.freeMB), floorMB: num(x.floorMB), pressure: x.pressure === true,
+          google: x.google === true, home: typeof x.home === 'string' ? x.home : '',
           pull: x.pull !== false, updates: typeof x.updates === 'boolean' ? x.updates : null, update: typeof x.update === 'string' ? x.update : '',
+          press: { have: false, can: false, runs: false, sites: [], ...x.press },
           dns: Array.isArray(x.dns) && x.dns.length === 3 && typeof x.dns[0] === 'string' ? x.dns : null, busy: typeof x.busy === 'string' ? x.busy : '' };
     P = new Set(S.pinned); L = new Set(S.lite); LD = new Set(S.loading);
     if (asked.number && asked.name !== S.active) asks(0);

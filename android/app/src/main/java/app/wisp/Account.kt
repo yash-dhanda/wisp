@@ -303,9 +303,23 @@ class Account(private val app: Application, private val context: Context, privat
     /** Its logins have arrived but are not in its browser yet. */
     fun pending(name: String) = profiles.exists(name) && file(name, "pending").exists()
 
-    private fun record(name: String): String? = listOf("id", "record_id").firstNotNullOfOrNull { at ->
-        runCatching { String(AccountCrypto.openRecord(data!!, text(name, at)!!, text(name, "sealed")!!.toLong(), file(name, "record").readBytes())) }.getOrNull()
+    /**
+     * The record this phone keeps of `name`, opened; null when there is none, or it does not open. Throws when it cannot be read
+     * now: what is built without it would replace the account's with less.
+     */
+    private fun record(name: String): String? {
+        val kept = file(name, "record")
+        if (!kept.exists()) return null
+        val sealed = kept.readBytes()
+        val key = readKey()
+        val version = text(name, "sealed")?.toLongOrNull() ?: return null
+        return listOf("id", "record_id").firstNotNullOfOrNull { at ->
+            val id = text(name, at) ?: return@firstNotNullOfOrNull null
+            runCatching { String(AccountCrypto.openRecord(key, id, version, sealed)) }.getOrNull()
+        }
     }
+
+    private fun readKey() = data ?: throw IOException("This phone could not read the account's key just now.")
 
     internal fun keyForTest() = data
 
@@ -334,7 +348,7 @@ class Account(private val app: Application, private val context: Context, privat
     /** Put the waiting logins of `name` into its browser, then `done`. Before any page of it loads. Main thread. */
     fun place(name: String, done: () -> Unit) {
         placing[name]?.let { it.add(done); return }
-        val got = record(name)?.let { runCatching { SharedProfile.fromJson(it) }.getOrNull() }
+        val got = runCatching { record(name)?.let { SharedProfile.fromJson(it) } }.getOrNull()
         if (got == null) return done() // it stays waiting: nothing may be thrown away
         val waiting = mutableListOf(done).also { placing[name] = it }
         val version = text(name, "sealed")
@@ -411,7 +425,7 @@ class Account(private val app: Application, private val context: Context, privat
 
     private fun clearState() {
         prefs.edit().clear().commit()
-        for (f in listOf("record", "version", "hash", "sent")) File(profiles.root, ".account_$f").delete()
+        for (f in listOf("record", "version", "hash", "sent", "older")) File(profiles.root, ".account_$f").delete()
     }
 
     // ---- the backup ----
@@ -454,7 +468,7 @@ class Account(private val app: Application, private val context: Context, privat
     private fun replaced(other: String) {
         val busy = state.busy
         show { it.copy(busy = busy ?: "Your profiles moved to $other...") } // nothing is signed in to while they are compared
-        val keepShared = sharedUnsaved() // read now: opening the record needs the key
+        val keepShared = runCatching { sharedUnsaved() }.getOrDefault(true) // read now: opening the record needs the key
         val leaving = ArrayList<String>()
         for (name in onMain { profiles.names() }) {
             val safe = runCatching {
@@ -498,12 +512,17 @@ class Account(private val app: Application, private val context: Context, privat
         val listed = list.map { it.id }.toSet()
         onMain {
             for (name in profiles.names()) if (text(name, "version") != null && text(name, "id") !in listed) forgetSaved(name)
-            if (AccountRecord.SHARED_ID !in listed) for (f in listOf("version", "hash", "sent")) sharedFile(f).delete()
         }
+        // No wisp deletes the shared record, and a server that keeps to its rules never has less of it than it had. One that
+        // does is not believed: nothing is taken, sent or forgotten, or an older copy would pass for a newer one from then on.
+        val common = list.firstOrNull { it.id == AccountRecord.SHARED_ID }
+        val seen = sharedVersion()
+        val back = common?.gone == true || seen > 0 && (common == null || common.version < seen)
+        if (back) sharedFile("older").createNewFile() else sharedFile("older").delete()
         val joining = !prefs.getBoolean("joined", false)
         val left = ArrayList<String>() // need a proxy, which this WebView cannot use
         for (e in list) {
-            if (e.id == AccountRecord.SHARED_ID) { pullShared(e, joining); continue }
+            if (e.id == AccountRecord.SHARED_ID) { if (!back) pullShared(e, joining); continue }
             val deleted = gone().firstOrNull { it.startsWith(e.id) }
             if (deleted != null) {
                 val parts = deleted.split(':')
@@ -590,15 +609,24 @@ class Account(private val app: Application, private val context: Context, privat
 
     private fun sharedFile(f: String) = File(profiles.root, ".account_$f")
 
-    private fun sharedText(): String? = runCatching {
-        String(AccountCrypto.openRecord(data!!, AccountRecord.SHARED_ID, sharedFile("version").readText().toLong(), sharedFile("record").readBytes()))
-    }.getOrNull()
+    private fun sharedVersion() = sharedFile("version").takeIf { it.isFile }?.readText()?.toLongOrNull() ?: 0
+
+    /** As [record], for the bookmarks. */
+    private fun sharedText(): String? {
+        val kept = sharedFile("record")
+        val at = sharedFile("version")
+        if (!kept.exists() || !at.exists()) return null
+        val sealed = kept.readBytes()
+        val version = at.readText().toLongOrNull() ?: return null
+        val key = readKey()
+        return runCatching { String(AccountCrypto.openRecord(key, AccountRecord.SHARED_ID, version, sealed)) }.getOrNull()
+    }
 
     private fun pullShared(e: Entry, joining: Boolean) {
-        val have = sharedFile("version").takeIf { it.isFile }?.readText()?.toLongOrNull() ?: 0
-        if (e.gone || e.version <= have) return
+        if (e.gone || e.version <= sharedVersion()) return
         val got = request("GET", "/records/${e.id}")
         val version = got.version ?: return
+        if (version < e.version) throw IOException("The server offered an older copy of the bookmarks. Nothing was changed.")
         val plain = String(AccountCrypto.openRecord(data!!, e.id, version, got.body))
         val last = sharedText()
         onMain {
@@ -646,7 +674,9 @@ class Account(private val app: Application, private val context: Context, privat
             // The name in the record changes only when the user renamed the profile here, not when this phone added -2 to it.
             val called = if (old != null && text(name, "local") == name) text(name, "name") ?: name else name
             val p = hub.pack(name, called, logins.cookies, logins.storage)
-            Content(called, AccountRecord.write(p, profiles.adsOn(name), base), logins.whole)
+            // A password that cannot be read now leaves the account its proxy. One changed here and not yet there is not backed up.
+            val lost = hub.proxyUnread(name) && old?.proxy?.copy(pass = "") != hub.proxyOf(name)
+            Content(called, AccountRecord.write(p, profiles.adsOn(name), base), logins.whole && !lost)
         }
     }
 
@@ -715,16 +745,18 @@ class Account(private val app: Application, private val context: Context, privat
 
     /** Bookmarks, home page or search differ from what the server was last given. */
     private fun sharedUnsaved(): Boolean {
+        if (sharedFile("older").exists()) return true // what is here may be the only good copy
         val base = sharedText()
         return AccountRecord.hash(onMain { hub.sharedContent(base) }) != sharedFile("hash").takeIf { it.isFile }?.readText()
     }
 
     private fun pushShared(): Boolean {
+        if (sharedFile("older").exists()) return false
         val base = sharedText()
         val plain = onMain { hub.sharedContent(base) }
         val hash = AccountRecord.hash(plain)
         if (sharedFile("hash").takeIf { it.isFile }?.readText() == hash) return true
-        val before = sharedFile("version").takeIf { it.isFile }?.readText()?.toLongOrNull() ?: 0
+        val before = sharedVersion()
         if (plain.toByteArray().size > AccountCrypto.UNPACKED_MAX) return false // the others could not read it
         val sealed = AccountCrypto.sealRecord(data!!, AccountRecord.SHARED_ID, before + 1, plain.toByteArray())
         sharedFile("sent").writeText(hash)

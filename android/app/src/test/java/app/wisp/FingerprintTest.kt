@@ -34,22 +34,22 @@ class FingerprintTest {
 
     @Test fun scriptStartMatchesRust() {
         assertEquals(
-            "(()=>{const S=[50462976,117835012,185207048,252579084],HC=10,DM=4,DESK=false,SW=1440,SH=900",
+            "(function boot(window,Navigator){const S=[50462976,117835012,185207048,252579084],HC=10,DM=4,DESK=false,SW=1440,SH=900",
             head(Fingerprint.script(ascending, false)),
         )
         assertEquals(
-            "(()=>{const S=[4294967295,4294967295,4294967295,4294967295],HC=10,DM=4,DESK=false,SW=2560,SH=1440",
+            "(function boot(window,Navigator){const S=[4294967295,4294967295,4294967295,4294967295],HC=10,DM=4,DESK=false,SW=2560,SH=1440",
             head(Fingerprint.script(allFf, false)),
         )
         assertEquals(
-            "(()=>{const S=[16843009,16843009,16843009,16843009],HC=10,DM=4,DESK=false,SW=1440,SH=900",
+            "(function boot(window,Navigator){const S=[16843009,16843009,16843009,16843009],HC=10,DM=4,DESK=false,SW=1440,SH=900",
             head(Fingerprint.script(allOne, false)),
         )
         assertEquals(
-            "(()=>{const S=[2018915346,4041129114,1009589775,2020170315],HC=4,DM=8,DESK=false,SW=1920,SH=1080",
+            "(function boot(window,Navigator){const S=[2018915346,4041129114,1009589775,2020170315],HC=4,DM=8,DESK=false,SW=1920,SH=1080",
             head(Fingerprint.script(mixed, false)),
         )
-        assertTrue(Fingerprint.script(mixed, false).endsWith("})();"))
+        assertTrue(Fingerprint.script(mixed, false).endsWith("})(self,self.Navigator||self.WorkerNavigator);"))
         assertTrue(Fingerprint.script(mixed, true).contains("DESK=true"))
     }
 
@@ -74,6 +74,8 @@ class FingerprintTest {
         val start = text.indexOf("const BODY: &str = r#\"") + "const BODY: &str = r#\"".length
         val body = text.substring(start, text.indexOf("\"#;", start))
         assertEquals(body, Fingerprint.BODY)
+        val from = text.indexOf("const WORKERS: &str = r#\"") + "const WORKERS: &str = r#\"".length
+        assertEquals(text.substring(from, text.indexOf("\"#;", from)), Fingerprint.WORKERS)
     }
 
     @Test fun seedIsKeptPerProfileSurvivesRenameAndGoesOnDelete() {

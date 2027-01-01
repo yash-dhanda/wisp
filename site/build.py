@@ -73,16 +73,26 @@ def size_label(n):
 
 # The last Mac build. Kept here (site/mac) and served as it is.
 # "notes" is this version's entry under "What changed": change it with the version.
-MAC = {"file": "wisp-macos-arm64.zip", "version": "0.4.1", "date": "2027-01-01",
-       "notes": """<p><strong>If you use a proxy, please update.</strong> In 0.4.0 and older, a click on an ad link made for Apple's click measurement made macOS ask that site for a key outside the proxy, which showed it your network address. That measurement is now off in a profile with a proxy, and pages there cannot open the share sheet.</p>
-<ul><li>Files a site offers can be saved. They go to your Downloads folder, through the profile's proxy if it has one, and a box shows how far they are.</li>
+MAC = {"file": "wisp-macos-arm64.zip", "version": "0.5.0", "date": "2027-01-01",
+       "notes": """<p>A developer console, a script button, and more of what the Android app does.</p>
+<ul><li>Developer console: F12, Cmd+Option+I, Ctrl+Option+I, the View menu or the sidebar opens the web engine's own console under the page on screen.</li>
+<li>Script button, in the sidebar and the menu bar. It does nothing until you click it or add a website. Where it runs, every 2 seconds it enables the first disabled button and presses the first button on the page, also <strong>Buy, Send or Delete</strong>. A click runs it in that profile until you leave that site or the profile sleeps. A website on your list has it in every profile. The log in and account screens ask whether you want the button, with the switch on; off takes it away.</li>
+<li>Searches such as !yt or !gh go straight to that site, and you can have plain words searched with Google.</li>
+<li>Choose the page new profiles start on, open the page on screen in another profile, or clear a profile's data.</li>
+<li>Print or save as PDF (Cmd+P), and copy a page's link without its tracking parts (Cmd+Shift+C).</li>
+<li>Sites that ask for a name and password with a box of their own can be signed in to.</li>
+<li><strong>With a proxy, update:</strong> a profile opened again under other capitals ("work" and "Work") was opened twice, and a proxy given to one did not reach the other.</li>
+<li>A page could show another site's address over its own content. The address shown is now that of the page on screen.</li>
+<li>Closing wisp while a file is downloading says so first, and a full disk no longer empties a profile's last page or zoom.</li></ul>
+<p>To update, quit wisp and replace the old app. Your profiles and sign-ins stay.</p>"""}
+# Earlier ones, for the list of changes: date, version, notes.
+MAC_BEFORE = [("2027-01-01", "0.4.1", """<p><strong>If you use a proxy, please update.</strong> In 0.4.0 and older, a click on an ad link made for Apple's click measurement made macOS ask that site for a key outside the proxy, which showed it your network address. That measurement is now off in a profile with a proxy, and pages there cannot open the share sheet.</p>
+<ul><li>Files a site offers can be saved. They go to your Downloads folder, through the profile's proxy if it has one, and the sidebar says when they are saved.</li>
 <li>Userscripts keep the values they save, can use files that come with them (@resource) and have their menu. One broken script no longer stops the others, and scripts install from GitHub too.</li>
 <li>A page's questions and messages now show in the sidebar. Before, nothing showed and every question was answered no.</li>
 <li>The sidebar loads no page but its own, such as one from a link dropped on it.</li>
-<li>Bookmarks, userscripts and a profile's sign-ins are no longer replaced when a file cannot be read for a moment.</li></ul>
-<p>To update, quit wisp and replace the old app. Your profiles and sign-ins stay.</p>"""}
-# Earlier ones, for the list of changes: date, version, notes.
-MAC_BEFORE = [("2026-12-31", "0.4.0", """<p>One account for your profiles, sharing, cookie import, userscripts, bookmarks and history. wisp now needs an account: a username and a password, no email. Your profiles go into the one you make.</p>
+<li>Bookmarks, userscripts and a profile's sign-ins are no longer replaced when a file cannot be read for a moment.</li></ul>"""),
+              ("2026-12-31", "0.4.0", """<p>One account for your profiles, sharing, cookie import, userscripts, bookmarks and history. wisp now needs an account: a username and a password, no email. Your profiles go into the one you make.</p>
 <ul><li><strong>Save the recovery code</strong> that wisp shows when you make the account. Without your password or this code nobody can open it.</li>
 <li>An account is on one device at a time: logging in on another moves your profiles there, as of the last backup. Anyone who logs in to it gets all your profiles, signed in, so do not share it.</li>
 <li>Share a profile, or several, with its logins by a link that opens once. If the connection drops while you open one, wisp can try again as long as it stays open.</li>
@@ -136,7 +146,7 @@ STEPS = {
 }
 
 # What the iPhone card says before anybody downloads: the two places a proxy does not reach, and what is not there.
-IPHONE_LIMITS = """<p class="small">A proxy does not cover everything on the iPhone. A site can make iOS itself fetch a certificate's missing issuer outside the proxy, and so learn your network address; only a system-wide VPN covers that. "Open in" another app uses the normal connection. In a profile with a proxy, video calls do not work. The list of functions further down is for Windows and Android, and the iPhone app does not do all of it yet.</p>"""
+IPHONE_LIMITS = """<p class="small">A proxy does not cover everything on the iPhone. A site can make iOS itself fetch a certificate's missing issuer outside the proxy, and so learn your network address; only a system-wide VPN covers that. "Open in" another app uses the normal connection. In a profile with a proxy, video calls do not work. The list of functions further down is for Windows, Mac and Android, and the iPhone app does not do all of it yet. It has a developer console under the page, and a script button that, where you run it, presses the first button every 2 seconds, also Buy, Send or Delete.</p>"""
 
 
 def mac_limits(version):
@@ -162,11 +172,15 @@ def about_iphone(entry):
     """The words that depend on whether there is an iPhone build to download."""
     if entry:
         return {
+            "PLATFORMS": "Windows, Mac, Android and iPhone",
+            "IPHONE_TOP": f'\n        <a class="btn quiet" data-for="ios" href="#get-ios">Download for iPhone<small>Version {entry["version"]}, {entry["size"]}</small></a>',
             "DOWNLOAD_INTRO": "Four apps with the same idea of a profile. Each uses the web engine your system already has and keeps up to date, which is why they are so small.",
             "FUNCTIONS_INTRO": "The complete list for Windows, Mac and Android, and which of them does each thing.",
             "IPHONE_ANSWER": 'Yes, for iOS 17 or newer. It is not in the App Store, so you install it yourself with your own Apple ID; <a href="#get-ios">the download says how</a>. It does not yet do everything the other apps do.',
         }
     return {
+        "PLATFORMS": "Windows, Mac and Android",
+        "IPHONE_TOP": "",
         "DOWNLOAD_INTRO": "Three apps with the same idea of a profile. Each uses the web engine your system already has and keeps up to date, which is why they are so small.",
         "FUNCTIONS_INTRO": "The complete list for Windows, Mac and Android, and which of them does each thing.",
         "IPHONE_ANSWER": "Not to download yet. An iPhone app is being made, and none is published.",
@@ -177,6 +191,13 @@ def about_iphone(entry):
 NO_ACCOUNTS_UP_TO = {"windows": "0.4.0", "android": "0.3.1", "macos": "0.3.2"}
 NAMES = {"windows": "Windows", "android": "Android", "macos": "Mac", "ios": "iPhone"}
 APPS = {"w": "Windows", "m": "Mac", "a": "Android"}  # those of the function list
+# The last release of each without the developer console and the script button.
+NO_BUTTON_UP_TO = {"windows": "0.4.0", "android": "0.3.1", "macos": "0.4.1"}
+
+
+def with_button(releases):
+    """The letters of the function list whose released app has the console and the script button."""
+    return "".join(mark for mark, pid in (("w", "windows"), ("m", "macos"), ("a", "android")) if newer(releases[pid]["version"], NO_BUTTON_UP_TO[pid]))
 
 
 def listed(names):
@@ -233,17 +254,20 @@ def windows_note(released):
     return f'      <p class="soon"><b>For Windows, this list describes version {WINDOWS_LISTED}, which is not out yet.</b> Version {released}, the one to download today, has no proxies, no profile sharing and no cookie import.</p>\n'
 
 
-def functions(accounts):
+def functions(accounts, button):
     """The list in functions.txt as HTML. `accounts` are those of "wma" whose released app has accounts: a line that
     starts with @ holds only for those, one that starts with ! only for the others. A capital W, M or A: that app has the
-    function once it is one of those."""
+    function once it is one of those. Letters after a + (a+wm) are of apps that have it only if they are in `button`, the
+    apps released with the newest functions."""
     out, group = [], None
     for line in (SITE / "functions.txt").read_text().splitlines():
         if line.startswith("# ") and " | " not in line and not line.endswith("."):
             group = line[2:]
         elif line.count(" | ") == 2 and not line.startswith("#"):
             name, on, text = line.split(" | ")
-            on = "".join(c.lower() for c in on if c.islower() or c.lower() in accounts)
+            had, _, newest = on.partition("+")
+            had = "".join(c.lower() for c in had if c.islower() or c.lower() in accounts)
+            on = "".join(c for c in "wma" if c in had or (c in newest and c in button))
             if name[0] in "@!":
                 on = "".join(c for c in on if (c in accounts) == (name[0] == "@"))
                 name = name[1:]
@@ -353,6 +377,8 @@ def main():
     accounts, account_words = about_accounts(releases)
     fill = about_iphone(releases.get("ios")) | account_words | {
         "CARDS": "\n".join(cards),
+        "EXTENSIONS": "<b>Browser extensions only on Windows.</b> Unpacked ones, put in a folder by hand, and never in a profile with a proxy. On the other systems userscripts cover part of what they do."
+        if "w" in with_button(releases) else "<b>No browser extensions.</b> Userscripts cover part of what they do.",
         "SMALL": f"About {max(round(app['bytes'] / 1_000_000) for app in (win, mac, droid))} MB on Windows, Mac and Android.",
         "WINDOWS_META": f'Version {win["version"]}, {win["size"]}',
         "MAC_LEAVE": "0.4.0 or older" if newer(mac["version"], "0.4.0") else "0.3.1",
@@ -361,7 +387,7 @@ def main():
         "MAC_CLICKS": "" if newer(mac["version"], "0.4.0") else f"<p>A second one is open in {mac['version']}: a click on an ad link made for Apple's click measurement makes macOS ask that site for a key outside the proxy, which shows it your network address. The next version closes it. Until then, do not count on a proxy to hide your address in wisp for Mac.</p>",
         "MAC_META": f'Version {mac["version"]}, {mac["size"]}',
         "ANDROID_META": f'Version {droid["version"]}, {droid["size"]}',
-        "FUNCTIONS": windows_note(win["version"]) + functions(accounts),
+        "FUNCTIONS": windows_note(win["version"]) + functions(accounts, with_button(releases)),
         "CHANGELOG": changes.result(),
         "BUILT": f"Last changed {nice(datetime.date.today().isoformat())}.",
     }

@@ -78,6 +78,7 @@ mod syncing;
 #[cfg(any(windows, test))]
 mod relay;
 mod fingerprint;
+mod press;
 mod pool;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod selftest;
@@ -253,6 +254,8 @@ enum Msg {
     Quit,
     /// The first page of a waking profile has arrived: (profile, address).
     Arrived(String, String),
+    /// (macOS) A page has come to this profile and takes the place of the one before.
+    There(String),
     /// A profile finished loading a page.
     Loaded(String),
     /// A profile's page got another title: (profile, title).
@@ -260,8 +263,8 @@ enum Msg {
     /// A profile's download, on macOS: (profile, how it stands).
     #[cfg(target_os = "macos")]
     Download(String, mac::downloads::News),
-    /// What a profile read for wisp, on macOS: (profile, number of the question, type and bytes or why not).
-    #[cfg(target_os = "macos")]
+    /// What a profile read for wisp, on macOS and Windows: (profile, number of the question, type and bytes or why not).
+    #[cfg(any(windows, target_os = "macos"))]
     File(String, usize, Result<(String, Vec<u8>), String>),
     /// A profile's web process ended on its own: (profile, engine's reason).
     Died(String, String),
@@ -330,6 +333,18 @@ fn downloading(profile: &str) -> bool {
         false
     }
 }
+
+/// Windows keeps some names for devices ("nul"; before Windows 11 also "con", "aux" and others): no folder has one.
+/// Elsewhere nothing is.
+fn device_path(path: &Path) -> bool {
+    cfg!(windows) && std::path::absolute(path).is_ok_and(|p| p.as_os_str().as_encoded_bytes().starts_with(br"\\.\"))
+}
+
+const DEVICE_NAME: &str = "Windows keeps that name for itself. Pick another name.";
+
+/// Windows: unpacked browser extensions, a folder each, in this folder of the profiles' folder (not a profile: the dot).
+#[cfg(windows)]
+const EXTENSIONS: &str = ".extensions";
 
 fn data_root() -> PathBuf {
     let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
@@ -451,6 +466,8 @@ impl Host {
 
 struct Profile {
     view: WebView, // declared first so it drops before its context
+    #[cfg(target_os = "macos")]
+    pane: Option<mac::console::Pane>,
     _ctx: WebContext,
     /// Value of `App::tick` when this profile was last shown; lowest = first to be put to sleep.
     used: u64,
@@ -461,10 +478,39 @@ struct Profile {
     /// WebView2 may drop the second of two addresses given that quickly (see `App::arrived`).
     first: Option<String>,
     next: Option<String>,
+    /// (macOS) The address wisp or the user asked for, until a page comes: it is shown meanwhile (see `address`).
+    asked: Option<String>,
+    /// Where the script button was clicked last, and whether the script runs there since (see `press`).
+    pressed: Option<(String, bool)>,
+    /// It runs in the page that is there.
+    pressing: bool,
     /// Page zoom, 1.0 = 100%. Kept in the profile's `zoom` file so it survives sleep.
     zoom: f64,
     /// The last title heard of, with the address it was for.
     title: (String, String),
+}
+
+impl Profile {
+    /// The address of the page that is there.
+    fn page(&self) -> Option<String> {
+        #[cfg(target_os = "macos")]
+        return mac::page::there(&self.view);
+        #[cfg(not(target_os = "macos"))]
+        self.view.url().ok()
+    }
+
+    /// Run `js` in the page. On macOS out of the page's sight, in a world of its own.
+    fn run_apart(&self, js: &str) {
+        #[cfg(target_os = "macos")]
+        mac::page::run_apart(&self.view, js);
+        #[cfg(not(target_os = "macos"))]
+        let _ = self.view.evaluate_script(js);
+    }
+
+    /// The same, or that of the page on its way if the user asked for it and not the page itself.
+    fn address(&self) -> Option<String> {
+        self.view.url().ok().filter(|now| self.asked.as_ref() == Some(now)).or_else(|| self.page())
+    }
 }
 
 /// Data stores of deleted profiles still to remove (macOS): id -> (tries this run, last try).
@@ -501,6 +547,7 @@ struct App {
     /// password is `network::KEEP` means.
     net_edit: Option<String>,
     /// Userscripts, pull to refresh and the update notice (see scripthub.rs).
+    press: press::Press,
     hub: scripthub::Hub,
     /// Sending a profile to someone and taking one in (see sharing.rs).
     sharing: sharing::Sharing,
@@ -523,6 +570,9 @@ struct App {
     /// to sleep for that.
     pressure: bool,
     eased_at: Option<Instant>,
+    /// When the user was told that closing wisp would cut a download off.
+    #[cfg(target_os = "macos")]
+    warned: Option<Instant>,
     wisp_kb: u64,
     avg_kb: u64,
     measured_at: Instant,
@@ -617,6 +667,7 @@ impl App {
                 .with_html(html)
                 .with_navigation_handler(move |url| own_page(&url, first.replace(false)))
                 .with_bounds(host.rects(true).0)
+                .with_devtools(false) // for pages only, and a debug build has it on by itself
                 .with_ipc_handler(move |req| drop(ipc.send_event(Msg::Ui(req.into_body())))),
         )?;
         #[cfg(target_os = "linux")]
@@ -632,6 +683,7 @@ impl App {
             Arc::new(Mutex::new(ids.as_chunks::<16>().0.iter().map(|&id| (id, (0, None))).collect()))
         };
         let hub = scripthub::Hub::new(&root);
+        let press = press::Press::load(&root);
         let account = syncing::Syncing::new(&root);
         let mut app = Self {
             host,
@@ -654,6 +706,7 @@ impl App {
             lite: BTreeSet::new(),
             net: BTreeMap::new(),
             net_edit: None,
+            press,
             hub,
             sharing: Default::default(),
             account,
@@ -665,6 +718,8 @@ impl App {
             free_kb: 0,
             pressure: false,
             eased_at: None,
+            #[cfg(target_os = "macos")]
+            warned: None,
             wisp_kb: 0,
             avg_kb: 0,
             measured_at: Instant::now(),
@@ -728,7 +783,7 @@ impl App {
         let tenths = if step == 0 { 10.0 } else { (p.zoom * 10.0).round() + f64::from(step) };
         p.zoom = (tenths / 10.0).clamp(Self::ZOOM_MIN, Self::ZOOM_MAX);
         p.view.zoom(p.zoom)?;
-        let _ = fs::write(file, format!("{:.1}", p.zoom));
+        let _ = network::write_atomic(&file, format!("{:.1}", p.zoom).as_bytes(), false);
         self.touch(asker, "s");
         Ok(())
     }
@@ -773,6 +828,9 @@ impl App {
         match word {
             "bookmark" => self.on_ui("star").map(|()| true),
             "reload" | "back" | "fwd" => self.on_ui(word).map(|()| false),
+            "press" => self.on_ui("press").map(|()| true),
+            "console" => self.on_ui("console").map(|()| false),
+            "copylink" | "print" => self.on_ui(word).map(|()| false),
             _ => self.page_said(&active, word),
         }
     }
@@ -834,8 +892,24 @@ impl App {
         names
     }
 
+    /// `name`, or the profile whose folder that is on a disk that takes "Work" for "work". Awake under both names it
+    /// would be on screen twice, and a proxy given to one would not reach the other.
+    fn known(&self, name: &str) -> String {
+        if self.live.contains_key(name) || !valid_name(name) || !self.root.join(name).exists() {
+            return name.to_string();
+        }
+        // Not `names`: that clears away what turns up under a name just deleted, and this may be a new profile of that name.
+        let folders = || fs::read_dir(&self.root).into_iter().flatten().flatten().filter_map(|e| e.file_name().into_string().ok());
+        if folders().any(|n| n == name) {
+            return name.to_string();
+        }
+        folders().find(|n| n.eq_ignore_ascii_case(name)).unwrap_or_else(|| name.to_string())
+    }
+
     /// Show `name`, waking it first if it is asleep (see `load`). Creates the profile if new.
     fn open(&mut self, name: &str, url: Option<&str>) -> Res {
+        let known = self.known(name);
+        let name = known.as_str();
         #[cfg(windows)]
         if self.unmoved(name) && !self.sharing.moving(name) && self.may_use() {
             return self.finish_move(name, true);
@@ -894,9 +968,13 @@ impl App {
         }
         self.ghosts.retain(|(ghost, _)| ghost != name); // the name is a real profile again
         let dir = self.root.join(name);
+        if device_path(&dir) {
+            return Err(DEVICE_NAME.into());
+        }
         fs::create_dir_all(&dir)?;
         let last = fs::read_to_string(dir.join("last_url")).unwrap_or_default();
-        let url = url.unwrap_or(if last.starts_with("http") { last.trim() } else { HOME });
+        let start = scripthub::start_page(&self.root).unwrap_or_else(|| (if self.hub.google { "https://www.google.com" } else { HOME }).to_string());
+        let url = url.unwrap_or(if last.starts_with("http") { last.trim() } else { &start });
         // The profile's proxy, set before its page loads: a proxy changed on a live store only reaches
         // connections opened afterwards, so editing one puts the profile to sleep first.
         #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
@@ -934,6 +1012,7 @@ impl App {
             .with_visible(false)
             .with_autoplay(self.bench)
             .with_bounds(self.host.rects(false).1)
+            .with_devtools(true)
             .with_initialization_script_for_main_only(PAGE_WINDOWS, false)
             // This profile's userscripts, in every frame. Fixed for the life of the webview: a script
             // changed meanwhile reaches the profile when it next wakes (see `scripthub`).
@@ -973,6 +1052,8 @@ impl App {
                 move |event, url| {
                     if matches!(event, PageLoadEvent::Finished) {
                         let _ = proxy.send_event(Msg::Loaded(owner.clone()));
+                    } else if cfg!(target_os = "macos") {
+                        let _ = proxy.send_event(Msg::There(owner.clone()));
                     } else if first.get() && url.starts_with("http") {
                         first.set(false);
                         let _ = proxy.send_event(Msg::Arrived(owner.clone(), url));
@@ -1029,9 +1110,20 @@ impl App {
             use wry::WebViewBuilderExtWindows;
             // These replace wry's own arguments (win::environment repeats them), and must be the
             // same for every profile in one folder.
-            builder.with_profile_name(webview2_name(&dir)?).with_additional_browser_args(env_args)
+            let builder = builder.with_profile_name(webview2_name(&dir)?).with_additional_browser_args(env_args);
+            // Every browser of these folders says the same about extensions, or WebView2 fails the next one.
+            let builder = builder.with_browser_extensions_enabled(true);
+            // Never in a profile with a proxy: an extension may change the proxy, and the page would go direct.
+            let extensions = self.root.join(EXTENSIONS);
+            if !net.is_on() && extensions.is_dir() { builder.with_extensions_path(extensions) } else { builder }
         };
         let view = self.host.attach(builder)?;
+        #[cfg(target_os = "macos")]
+        let pane = mac::console::Pane::around(&view);
+        #[cfg(target_os = "macos")]
+        if let Some(pane) = &pane {
+            pane.show(false);
+        }
         #[cfg(windows)]
         win::remember_data(&view, &dir).map_err(|e| {
             format!("This WebView2 is too old to keep profiles apart ({e}). Update Microsoft Edge WebView2 Runtime.")
@@ -1109,7 +1201,8 @@ impl App {
             self.sharing.session.remove(name);
         }
         let first = cfg!(windows).then(|| url.to_string());
-        self.live.insert(name.to_string(), Profile { view, _ctx: ctx, used: 0, loading: Some(Instant::now()), first, next: None, zoom, title: Default::default() });
+        let asked = view.url().ok();
+        self.live.insert(name.to_string(), Profile { view, #[cfg(target_os = "macos")] pane, _ctx: ctx, used: 0, loading: Some(Instant::now()), first, next: None, asked, pressed: None, pressing: false, zoom, title: Default::default() });
         self.touch(name, "la");
         self.estimate(true);
         Ok(())
@@ -1121,6 +1214,10 @@ impl App {
         let tick = self.tick;
         for (n, p) in &mut self.live {
             p.view.set_visible(n == name)?;
+            #[cfg(target_os = "macos")]
+            if let Some(pane) = &p.pane {
+                pane.show(n == name);
+            }
             if n == name {
                 p.used = tick;
             }
@@ -1166,8 +1263,8 @@ impl App {
         }
         if let Some(p) = self.live.remove(name) {
             // Only web addresses: a page that has not got far enough to have one keeps the last.
-            if let Some(url) = p.view.url().ok().filter(|u| u.starts_with("http")) {
-                let _ = fs::write(self.root.join(name).join("last_url"), url);
+            if let Some(url) = p.address().filter(|u| u.starts_with("http")) {
+                let _ = network::write_atomic(&self.root.join(name).join("last_url"), url.as_bytes(), false); // on a full disk the last one stays
             }
             drop(p); // the webview goes first, then its cache
             self.slept(name);
@@ -1229,6 +1326,20 @@ impl App {
         self.queue.retain(|n| self.pinned.contains(n));
     }
 
+    /// Whether the window may close now. A download would be lost with it: the first time wisp says so instead,
+    /// and closes when asked again within 10 seconds. Not asked on a log out or the Dock's Quit.
+    #[cfg(target_os = "macos")]
+    fn may_close(&mut self) -> bool {
+        let files = mac::downloads::running();
+        if files.is_empty() || self.warned.is_some_and(|t| t.elapsed() < Duration::from_secs(10)) {
+            return true;
+        }
+        self.warned = Some(Instant::now());
+        let text = if let [file] = &files[..] { format!("{file} is still downloading. Quit again now to stop it.") } else { format!("{} files are still downloading. Quit again now to stop them.", files.len()) };
+        self.sync(&text);
+        false
+    }
+
     fn close_all(&mut self) {
         self.queue.clear();
         for name in self.live.keys().cloned().collect::<Vec<_>>() {
@@ -1275,7 +1386,7 @@ impl App {
             .map(|(n, _)| n.as_str())
             .chain(self.queue.iter().filter(|n| !self.live.contains_key(*n)).map(String::as_str))
             .collect();
-        let _ = fs::write(self.root.join(".awake"), names.join("\n"));
+        let _ = network::write_atomic(&self.root.join(".awake"), names.join("\n").as_bytes(), false);
     }
 
     /// Wake queued profiles in the background: at most `pool::MAX_LOADING` loading at once, and
@@ -1321,6 +1432,7 @@ impl App {
     fn go(&mut self, url: &str) -> Res {
         let Some(p) = self.active.as_deref().and_then(|name| self.live.get_mut(name)) else { return Ok(()) };
         p.view.load_url(url)?;
+        p.asked = p.view.url().ok();
         p.next = p.first.is_some().then(|| url.to_string());
         Ok(())
     }
@@ -1346,11 +1458,12 @@ impl App {
             if self.active.as_deref() != Some(name) {
                 quiet::hidden(&p.view);
             }
-            if let Some(site) = p.view.url().ok().and_then(|url| share::origin_of(&url)) {
+            if let Some(site) = p.page().and_then(|url| share::origin_of(&url)) {
                 let _ = self.account.files.saw(name, &site); // lost: only sites with a cookie are asked
             }
             self.touch(name, "l");
         }
+        self.press_page(name, !cfg!(target_os = "macos")); // there `There` said so already
         self.visited(name);
         self.hub_loaded(name);
         self.refresh()
@@ -1525,7 +1638,7 @@ impl App {
         let dir = self.root.join(name);
         let mut sites = Self::ads_on(&dir);
         if show { sites.insert(site) } else { sites.remove(&site) };
-        fs::write(dir.join(Self::ADS_ON), sites.iter().map(String::as_str).collect::<Vec<_>>().join("\n"))?;
+        network::write_atomic(&dir.join(Self::ADS_ON), sites.iter().map(String::as_str).collect::<Vec<_>>().join("\n").as_bytes(), false)?;
         self.touch(name, "s");
         let Some(p) = self.live.get(name) else { return Ok(()) };
         adblock::set_ads_on(&p.view, sites);
@@ -1641,6 +1754,33 @@ impl App {
         Ok(())
     }
 
+    /// Sign a profile out of every site. It gets a new, empty data store, so nothing is left behind: no
+    /// cookies, site storage, cache or workers. Its name, settings and last address stay.
+    #[cfg(target_os = "macos")]
+    fn clear_data(&mut self, name: &str) -> Res {
+        if self.sharing.moving(name) {
+            return Err(format!("{name}'s logins are still being put in place. One moment.").into());
+        }
+        self.account.files.cleared(name)?;
+        let (awake, shown) = (self.live.contains_key(name), self.active.as_deref() == Some(name));
+        self.shut(name);
+        self.sharing.session.remove(name);
+        self.drop_store(name);
+        for file in ["store_id", "history"] {
+            let file = self.root.join(name).join(file);
+            if file.exists() {
+                fs::remove_file(file)?;
+            }
+        }
+        self.touch(name, "sl");
+        if shown {
+            self.open(name, None)?;
+        } else if awake {
+            self.load(name, None)?;
+        }
+        Ok(())
+    }
+
     /// Have the profile's site data removed, which is not in its folder.
     #[cfg_attr(target_os = "linux", allow(clippy::unused_self))]
     fn drop_store(&self, name: &str) {
@@ -1742,7 +1882,7 @@ impl App {
 
     fn on_ui(&mut self, msg: &str) -> Res {
         let (cmd, arg) = msg.split_once(':').unwrap_or((msg, ""));
-        if self.account_cmd(cmd, arg) || (!self.may_use() && !matches!(cmd, "ready" | "drag")) {
+        if self.account_cmd(cmd, arg) || (!self.may_use() && !matches!(cmd, "ready" | "drag" | "press_have")) {
             return Ok(());
         }
         // A page that waits for an answer goes nowhere else.
@@ -1764,12 +1904,19 @@ impl App {
                 self.account.files.deleting(arg)?;
                 self.remove(arg)?;
             }
+            #[cfg(target_os = "macos")]
+            "cleardata" if valid_name(arg) && self.root.join(arg).is_dir() => self.clear_data(arg)?,
             "ren" => {
                 let (old, new) = arg.split_once(':').ok_or("bad rename")?;
                 if !valid_name(old) || !valid_name(new) {
                     return Err("Names use letters, digits, - and _ only.".into());
                 }
-                if self.root.join(new).exists() {
+                // On a disk that takes "Work" for "work", that is this profile's own folder.
+                let own = new != old && new.eq_ignore_ascii_case(old) && !self.names().iter().any(|n| n == new);
+                if device_path(&self.root.join(new)) {
+                    return Err(DEVICE_NAME.into());
+                }
+                if !own && self.root.join(new).exists() {
                     return Err(format!("A profile named {new} already exists. Pick another name.").into());
                 }
                 if self.sharing.moving(old) {
@@ -1782,6 +1929,9 @@ impl App {
                 // WebKitGTK may have written a folder back under a name just deleted: not a profile.
                 self.sweep_ghosts();
                 let dir = self.root.join(&name);
+                if device_path(&dir) {
+                    return Err(DEVICE_NAME.into());
+                }
                 if dir.exists() {
                     return Err(format!("A profile named {name} already exists. Pick another name.").into());
                 }
@@ -1955,6 +2105,14 @@ impl App {
             "back" => drop(self.active_view().map(|v| v.evaluate_script("history.back()")).transpose()?),
             "fwd" => drop(self.active_view().map(|v| v.evaluate_script("history.forward()")).transpose()?),
             "reload" => drop(self.active_view().map(|v| v.reload()).transpose()?),
+            "console" => {
+                if let Some(view) = self.active_view() {
+                    #[cfg(target_os = "macos")]
+                    if mac::console::is_open(view) { mac::console::close(view) } else { mac::console::open(view) }
+                    #[cfg(not(target_os = "macos"))]
+                    view.open_devtools();
+                }
+            }
             // The answer to a page's question: its number, "yes" or "no", "hush" or nothing, and the text.
             #[cfg(target_os = "macos")]
             "said" => {
@@ -1976,7 +2134,7 @@ impl App {
             "drag" => self.host.window.drag_window()?,
             _ => {
                 // "ready" and anything unknown: just re-render; the hub knows its own commands.
-                if !self.library_cmd(cmd, arg)? && !self.share_cmd(cmd, arg) {
+                if !self.press_cmd(cmd, arg)? && !self.library_cmd(cmd, arg)? && !self.share_cmd(cmd, arg) {
                     self.hub_cmd(cmd, arg)?;
                 }
             }
@@ -2015,7 +2173,7 @@ impl App {
     /// syntax, and a `Vec`'s is a valid JS array. Uses the cached RAM numbers: no measuring here.
     fn sync(&self, error: &str) {
         let live: Vec<&String> = self.live.keys().collect();
-        let url = self.active_view().and_then(|v| v.url().ok()).unwrap_or_default();
+        let url = self.active.as_ref().and_then(|name| self.live.get(name)?.address()).unwrap_or_default();
         let pinned: Vec<&String> = self.pinned.iter().collect();
         let lite: Vec<&String> = self.lite.iter().collect();
         let loading: Vec<&String> = self.loading().chain(self.sharing.placed_now()).collect();
@@ -2023,12 +2181,12 @@ impl App {
         let sites: Vec<String> = self
             .live
             .iter()
-            .filter_map(|(name, p)| Some(format!("{name:?}:{:?}", p.view.url().ok()?)))
+            .filter_map(|(name, p)| Some(format!("{name:?}:{:?}", p.address()?)))
             .collect();
         // Profiles with a proxy and where it points, for the row's "proxy" mark and its tooltip.
         let proxied: Vec<String> = self.net.iter().map(|(name, net)| format!("{name:?}:{:?}", self.net_label(name, net))).collect();
         let extra = format!(
-            "{{pinned:{pinned:?},lite:{lite:?},loading:{loading:?},ads:{{{}}},sites:{{{}}},account:{},prev:{:?},wispMB:{},freeMB:{},floorMB:{},pressure:{},proxied:{{{}}},star:{:?},{}}}",
+            "{{pinned:{pinned:?},lite:{lite:?},loading:{loading:?},ads:{{{}}},sites:{{{}}},account:{},prev:{:?},wispMB:{},freeMB:{},floorMB:{},pressure:{},proxied:{{{}}},star:{:?},{},{}}}",
             self.ads(),
             sites.join(","),
             self.account_state(),
@@ -2039,6 +2197,7 @@ impl App {
             self.pressure,
             proxied.join(","),
             self.star(),
+            self.press_extra(),
             self.hub_extra()
         );
         // The questions of a page that is no longer on screen are over; the sidebar hides them by itself.
@@ -2080,6 +2239,13 @@ impl App {
                 Ok(false) => return,
                 done => done.map(drop),
             },
+            Msg::There(name) => {
+                if let Some(p) = self.live.get_mut(&name) {
+                    p.asked = None;
+                }
+                self.press_page(&name, true);
+                Ok(())
+            }
             Msg::Arrived(name, url) => match self.arrived(&name, &url) {
                 Ok(()) => return,
                 failed => failed,
@@ -2110,7 +2276,7 @@ impl App {
             }
             Msg::NetTest(id, result) => return self.net_result(&id, &result),
             Msg::Install(profile, url) => self.hub_install_link(&profile, &url),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(windows, target_os = "macos"))]
             Msg::File(profile, number, answer) => self.hub_file(&profile, number, answer),
             Msg::Read(profile, kind, raw) => self.hub_read(&profile, kind, &raw),
             Msg::Offer(url, profile, route) => {
@@ -2180,6 +2346,11 @@ impl App {
             self.host.hbox.set_child_packing(&widget, wide, wide, 0, gtk::PackType::Start);
         }
         for p in self.live.values() {
+            #[cfg(target_os = "macos")]
+            if let Some(pane) = &p.pane {
+                pane.place(content);
+                continue; // the page and its console share it between them
+            }
             let _ = p.view.set_bounds(content);
         }
     }
@@ -2588,7 +2759,7 @@ fn main() -> Res {
             return Ok(());
         }
         #[cfg(any(windows, target_os = "macos"))]
-        ["--apptest"] | ["--apptest", "second-lock" | "proxy-change" | "share-route" | "accounts" | "upgrade" | "library" | "scripts" | "downloads" | "outside" | "asks" | "screens" | "iphone" | "stress"] => {
+        ["--apptest"] | ["--apptest", "second-lock" | "proxy-change" | "share-route" | "accounts" | "upgrade" | "library" | "scripts" | "downloads" | "outside" | "asks" | "press" | "parity" | "console" | "pages" | "screens" | "iphone" | "stress"] => {
             if let Err(failed) = apptest::run(args.get(1).map_or("", String::as_str)) {
                 println!("FAIL {failed}");
                 std::process::exit(1);
@@ -2703,6 +2874,10 @@ fn main() -> Res {
             #[cfg(not(target_os = "macos"))]
             Event::WindowEvent { event: WindowEvent::ThemeChanged(theme), .. } => paint_ground(&app.host.window, theme),
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
+                #[cfg(target_os = "macos")]
+                if bench.is_none() && !app.may_close() {
+                    return;
+                }
                 if bench.is_none() {
                     app.save_awake(); // which profiles to wake next start
                     if app.account_quit() {
@@ -2842,21 +3017,46 @@ mod tests {
     }
 
     /// Something else can have a file for a moment, or this app too many open.
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[test]
     fn what_cannot_be_read_now_is_not_replaced() {
         use crate::{sync::Files, userscripts::Library};
-        use std::{fs, os::unix::fs::PermissionsExt};
+        use std::fs;
+        // Until what this gives is dropped, `file` cannot be read, and can still be replaced.
+        #[cfg(unix)]
+        fn hold(file: &std::path::Path) -> impl Drop {
+            use std::os::unix::fs::PermissionsExt;
+            struct Held(std::path::PathBuf);
+            impl Drop for Held {
+                fn drop(&mut self) {
+                    let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o600)); // gone: it was replaced
+                }
+            }
+            fs::set_permissions(file, fs::Permissions::from_mode(0o200)).unwrap();
+            Held(file.to_path_buf())
+        }
+        // Windows: another program has it open and lets others delete or rename it, nothing more.
+        #[cfg(windows)]
+        fn hold(file: &std::path::Path) -> impl Drop {
+            use std::os::windows::fs::OpenOptionsExt;
+            const FILE_SHARE_DELETE: u32 = 4;
+            struct Held(#[allow(dead_code)] fs::File);
+            impl Drop for Held {
+                fn drop(&mut self) {}
+            }
+            let held = Held(fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_DELETE).open(file).unwrap());
+            assert!(fs::read(file).is_err(), "the file can still be read");
+            held
+        }
         let root = std::env::temp_dir().join(format!("wisp-unread-{}", std::process::id()));
         let dir = root.join("work");
         fs::create_dir_all(&dir).unwrap();
-        let readable = |file: &std::path::Path, yes: bool| fs::set_permissions(file, fs::Permissions::from_mode(if yes { 0o600 } else { 0o200 })).unwrap();
         let mut wrong = Vec::new();
         let mut kept = |what: &'static str, file: std::path::PathBuf, change: &mut dyn FnMut() -> bool| {
             let before = fs::read(&file).unwrap();
-            readable(&file, false);
+            let held = hold(&file);
             let done = change();
-            readable(&file, true);
+            drop(held);
             if done || fs::read(&file).unwrap() != before {
                 wrong.push(what);
             }
@@ -2884,20 +3084,20 @@ mod tests {
         let first = library.install(&source("one"), "", "").unwrap();
         kept("the list of scripts", scripts.join("index"), &mut || Library::open(&scripts).install(&source("two"), "", "").is_ok());
         let file = scripts.join(format!("{first}.user.js"));
-        readable(&file, false);
+        let held = hold(&file);
         Library::open(&scripts).install(&source("three"), "", "").unwrap();
-        readable(&file, true);
+        drop(held);
         if Library::open(&scripts).get(&first).is_none() {
             wrong.push("a script");
         }
 
         files.note(Some("work"), "l").unwrap();
         let note = dir.join("account_changed");
-        readable(&note, false);
+        let held = hold(&note);
         if !files.item(Some("work".into())).logins {
             wrong.push("that a login changed");
         }
-        readable(&note, true);
+        drop(held);
         let _ = fs::remove_dir_all(&root);
         assert!(wrong.is_empty(), "lost: {wrong:?}");
     }

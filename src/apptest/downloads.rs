@@ -70,12 +70,18 @@ impl Lab {
                 // A profile is not put to sleep to save memory while it does this.
                 lab.act(|app| { let was = std::mem::replace(&mut app.max_live, 1); app.active = None; app.evict(); app.max_live = was; })?;
                 ensure(lab.app.live.contains_key("saver"), "it was put to sleep in the middle of a download")?;
+                // Quitting would lose it: the first time wisp says so and stays.
+                ensure(!lab.act(|app| app.may_close())?, "wisp closed in the middle of a download")?;
+                lab.holds("document.body.innerText.includes('drip.bin is still downloading')")?;
+                ensure(lab.act(|app| app.may_close())?, "asked again, wisp did not close")?;
+                lab.app.warned = None;
                 if stop.is_empty() { lab.click("$('dl-stop').click()")? } else { lab.say(stop)? }
                 lab.idle(700);
                 ensure(!part(lab), &format!("{what} left {:?}", lab.on_disk()))?;
                 let sent = lab.site.dripped();
                 lab.idle(700);
                 ensure(lab.site.dripped() == sent, &format!("after {what} the file goes on arriving"))?;
+                ensure(lab.act(|app| app.may_close())?, "with nothing on its way wisp did not close")?;
             }
             Ok(())
         })?;

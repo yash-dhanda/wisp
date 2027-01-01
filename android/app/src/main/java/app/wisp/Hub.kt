@@ -76,6 +76,9 @@ data class ScriptOffer(
     val usesXhr: Boolean get() = grants.any { it == "GM_xmlhttpRequest" || it == "GM.xmlHttpRequest" }
 }
 
+/** A command a script put in wisp's menu, by GM_registerMenuCommand. */
+data class ScriptCommand(val number: Int, val script: String, val text: String)
+
 data class HubState(
     val all: List<String> = emptyList(),
     val live: Set<String> = emptySet(),
@@ -128,12 +131,18 @@ data class HubState(
     val pullRefresh: Boolean = true,
     val scripts: List<ScriptInfo> = emptyList(),
     val offer: ScriptOffer? = null,
+    /** The menu commands of the scripts on the page on screen, as last read. */
+    val commands: List<ScriptCommand> = emptyList(),
     /** What the script screen is waiting for (fetching @require files, an update), or null. */
     val scriptBusy: String? = null,
     /** The newer version of wisp that is out, if the user has not dismissed it. */
     val update: String? = null,
     val updating: Boolean = false,
     val updateChecks: Boolean = true,
+    /** Whether the script button is there, the websites it always runs on, and whether it runs on the page on screen. */
+    val scriptButton: Boolean = true,
+    val scriptSites: List<String> = emptyList(),
+    val scriptRunning: Boolean = false,
     /** The Share sheet, and a shared profile that someone sent. */
     val shareOut: ShareOut? = null,
     val shareIn: ShareIn? = null,
@@ -220,9 +229,21 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
     // ---- userscripts, pull to refresh and updates (state) ----
     val scripts = ScriptStore(File(app.filesDir, "scripts"))
     private var offer: ScriptOffer? = null
+    private var commands: List<ScriptCommand> = emptyList() // here: publish() runs before the class is through
     private var scriptBusy: String? = null
     private var offerGen = 0
     private var fullscreenOn = false
+    // ---- the script button and the console (state) ----
+    // Either that cannot be read: it may say "off", so nothing runs, and nothing is written over it.
+    private var buttonOn = runCatching { profiles.setting("script_button") != 0L }.getOrDefault(false)
+    private var buttonSites = runCatching { profiles.scriptSites() }.getOrDefault(emptyList())
+    /** Per profile: what a click of the button chose, and on which website. Gone when the profile leaves it. */
+    private val clicked = HashMap<String, Pair<String, Boolean>>()
+    private val _consoleSeq = MutableStateFlow(0L)
+    /** Changes when a console has a new line. */
+    val consoleSeq: StateFlow<Long> = _consoleSeq
+    private var consoleQueued = false
+    private val consoleTick = Runnable { consoleQueued = false; _consoleSeq.value++ }
     internal var updateSite = UPDATE_SITE
     private var release: Release? = null
     private var dismissedUpdate: String? = null
@@ -343,6 +364,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
 
     private fun drop(name: String) {
         val l = live.remove(name) ?: return
+        clicked.remove(name)
         guarded("flushValues") { l.page.bridge?.flush() }
         guarded("removeView") { (l.page.view.parent as? ViewGroup)?.removeView(l.page.view) }
         l.page.view.destroy() // first: a dead WebView must never be left alive by a later failure
@@ -561,7 +583,9 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
     /** What a record holds of profile `name`, apart from its logins. `called` is its name in the account. */
     internal fun pack(name: String, called: String, cookies: List<WebCookie>, storage: Map<String, Map<String, String>>): SharedProfile {
         val files = SharedProfile.FILES.mapNotNull { f -> profiles.fileOf(name, f).takeIf { it.isFile }?.let { f to it.readText().trim() } }.toMap()
-        return SharedProfile(called, cookies, storage, historyOf(name).take(200), files, profiles.fpSeed(name), secretProxyOf(name), isProxied(name))
+        // Without its password it is no proxy to tell the account of: locked and without one keeps what the account has.
+        val proxy = if (proxyUnread(name)) ProxySpec() else secretProxyOf(name)
+        return SharedProfile(called, cookies, storage, historyOf(name).take(200), files, profiles.fpSeed(name), proxy, isProxied(name))
     }
 
     /**
@@ -787,7 +811,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
         if (proxyWait) { main.postDelayed({ restore() }, 50); return } // the saved proxy must be in place before any page loads
         restored = true
         runCatching {
-            val keep = profiles.names().mapNotNull { profiles.existingEngineId(it) }.toSet() + Profile.DEFAULT_PROFILE_NAME
+            val keep = profiles.engineIds() + Profile.DEFAULT_PROFILE_NAME // throws rather than leave one out
             val store = ProfileStore.getInstance()
             store.allProfileNames.filter { it !in keep }.forEach { runCatching { store.deleteProfile(it) } }
         }
@@ -856,6 +880,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
     }
     override fun onUrl(profile: String, url: String) {
         if (url.startsWith("http") && lastUrls[profile] != url) { lastUrls[profile] = url; profiles.setLastUrl(profile, url); loginsChanged(profile) }
+        syncButton(profile)
         publish()
     }
     override fun onProgress(profile: String, percent: Int) { live[profile]?.progress = percent; if (profile == active) publish() }
@@ -899,7 +924,7 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
     override fun onPermissionGone(profile: String) { host?.closeQuestions(profile) }
     override fun onSiteLogin(profile: String, handler: HttpAuthHandler, host: String?) {
         val h = this.host
-        val page = live[profile]?.page?.url.orEmpty()
+        val page = live[profile]?.page?.asked.orEmpty() // a page's own login is asked for before the page is there
         val name = host?.trim()?.lowercase()
         // Only the site of the page itself may ask, and only on screen. wisp's own helper never does: its login is answered elsewhere.
         if (h == null || profile != active || name == null || forwarder?.let { isForwarderHost(name, it.port) } == true || splitHostPort(name, 80)?.first != hostOf(page)) return handler.cancel()
@@ -914,14 +939,16 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
     override fun onDownload(profile: String, url: String, userAgent: String, contentDisposition: String, mimeType: String) {
         val data = url.startsWith("data:")
         if (!data && !url.startsWith("http://") && !url.startsWith("https://")) return say("$profile: this kind of download is not supported yet.")
-        // Android's downloader fetches a file from the phone's own address: never for a profile with a proxy. wisp does that one itself.
-        if (!data && !isProxied(profile)) { host?.download(profile, profiles.engineId(profile), url, userAgent, contentDisposition, mimeType); return }
         val cm = runCatching { ProfileStore.getInstance().getProfile(profiles.engineId(profile))?.cookieManager }.getOrNull()
-        if (!data) say("$profile: downloading through its proxy...")
+        // Android's downloader fetches a file from the phone's own address: never for a profile with a proxy. It also sends a
+        // cookie it is given on to wherever a redirect leads: never for a download that has one. wisp does those itself.
+        if (!data && !isProxied(profile) && runCatching { cm?.getCookie(url) }.getOrNull() == null) { host?.download(profile, profiles.engineId(profile), url, userAgent, contentDisposition, mimeType); return }
+        if (!data) say(if (isProxied(profile)) "$profile: downloading through its proxy..." else "$profile: downloading...")
+        val dns = doh
         Thread {
             val done = runCatching {
                 if (data) Downloads.saveData(app, url)
-                else Downloads.fetch(app, url, { at -> listOfNotNull("User-Agent" to userAgent, "Accept" to "*/*", cm?.getCookie(at)?.let { "Cookie" to it }) }, contentDisposition, mimeType, { routeOf(profile) }) { h, n -> traffic.add(profile, h, n) }
+                else Downloads.fetch(app, url, { at -> listOfNotNull("User-Agent" to userAgent, "Accept" to "*/*", cm?.getCookie(at)?.let { "Cookie" to it }) }, contentDisposition, mimeType, { routeOf(profile) }, dns?.let { d -> d::lookup }) { h, n -> traffic.add(profile, h, n) }
             }
             main.post { say(done.fold({ "$profile: saved $it to Downloads." }, { "$profile: the download failed. " + if (it is Exception) ProxyNet.explain(it, secretProxyOf(profile)) else it.toString() })) }
         }.apply { isDaemon = true }.start()
@@ -954,8 +981,107 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
         return id to f.token
     }
 
-    override fun onScriptText(profile: String, url: String, text: String) {
-        if (profile == active) offerScript(text, url, quiet = true, profile = profile)
+    // ---- the script button ----
+
+    private fun websiteOf(name: String) = live[name]?.page?.url?.takeIf { it.startsWith("http") }?.let(::hostOf)?.let(::bareHost)
+
+    private fun runsButton(name: String): Boolean {
+        val host = websiteOf(name) ?: return false
+        return buttonOn && (clicked[name]?.takeIf { it.first == host }?.second ?: (host in buttonSites))
+    }
+
+    /** Start or stop the script in `name`'s page, as the button and the list say now. */
+    private fun syncButton(name: String) {
+        val page = live[name]?.page ?: return
+        val host = websiteOf(name)
+        if (clicked[name]?.first != host) clicked.remove(name)
+        guarded("script button") { page.view.evaluateJavascript(if (host != null && runsButton(name)) scriptStartJs(host, page.buttonKey) else scriptStopJs(page.buttonKey), null) }
+    }
+
+    /** A click of the button: the page on screen, in this profile only, while it stays on this website. */
+    fun toggleScriptButton() {
+        val name = active ?: return
+        val host = websiteOf(name) ?: return
+        if (!buttonOn) return
+        clicked[name] = host to !runsButton(name)
+        syncButton(name)
+        publish()
+    }
+
+    fun setScriptButton(on: Boolean) {
+        profiles.setSetting("script_button", if (on) null else 0)
+        buttonOn = on
+        clicked.clear()
+        live.keys.toList().forEach(::syncButton)
+        publish()
+    }
+
+    /** Add the website of a pasted link to the list. Returns why not, or null. */
+    fun addScriptSite(typed: String): String? {
+        val host = listedHost(typed) ?: return "That is not the address of a website."
+        saveScriptSites(host) { (it + host).distinct().sorted() }
+        return null
+    }
+
+    fun removeScriptSite(host: String) = saveScriptSites(host) { it - host }
+
+    private fun saveScriptSites(changed: String, change: (List<String>) -> List<String>) {
+        // Read again first: a list that cannot be read is not written over.
+        val next = runCatching { change(profiles.scriptSites()).also(profiles::saveScriptSites) }
+            .getOrElse { message = "Could not save the list: ${it.message}"; return publish() }
+        buttonSites = next
+        for (n in live.keys.toList()) { if (clicked[n]?.first == changed) clicked.remove(n); syncButton(n) }
+        publish()
+    }
+
+    // ---- the console ----
+
+    override fun onConsole(profile: String, kind: String, text: String) {
+        val page = live[profile]?.page ?: return
+        page.console.add(kind, text)
+        // A page can write thousands of lines a second: the screen hears of them ten times a second.
+        if (!consoleQueued) { consoleQueued = true; main.postDelayed(consoleTick, 100) }
+    }
+
+    fun consoleLines(name: String): List<ConsoleLine> = live[name]?.page?.console?.all().orEmpty()
+    fun clearConsole() { live[active]?.page?.console?.clear(); _consoleSeq.value++ }
+
+    /** Run what was typed in the page on screen, as its own code. An error in it arrives as a line of the console. */
+    fun runInConsole(code: String) {
+        val name = active ?: return
+        val page = live[name]?.page ?: return
+        if (code.isBlank()) return
+        onConsole(name, "in", code)
+        page.view.evaluateJavascript(code) { value -> if (value != null && value != "null") onConsole(name, "out", value) }
+    }
+
+    override fun onScriptText(profile: String, url: String, text: String?) {
+        if (profile != active) return
+        if (text != null) return offerScript(text, url, quiet = true, profile = profile)
+        readText(profile, url) { got, _ -> if (got != null && profile == active) offerScript(got, url, quiet = true, profile = profile) }
+    }
+
+    /** The text at `url` as the profile's page shows it; when the page lets nothing read it, wisp asks for it itself, the way the profile goes out. */
+    private fun scriptText(profile: String, url: String, done: (String?, String?) -> Unit) {
+        Engine.fetchText(context, profiles.engineId(profile), lookOf(profile), url) { text, err ->
+            if (err == Engine.UNREADABLE) readText(profile, url, done) else done(text, err)
+        }
+    }
+
+    private fun readText(profile: String, url: String, done: (String?, String?) -> Unit) {
+        try { requireNetwork(profile) } catch (e: Exception) { return done(null, e.message) }
+        val look = lookOf(profile)
+        val phone = android.webkit.WebSettings.getDefaultUserAgent(context)
+        val agent = UserAgents.build(look.ua, phone) ?: phone
+        val dns = doh
+        Thread {
+            val got = runCatching {
+                val (bytes, type) = Downloads.read(url, { listOf("User-Agent" to agent, "Accept" to "*/*") }, { routeOf(profile) }, SCRIPT_MAX_BYTES, dns?.let { d -> d::lookup })
+                if (type.contains("html", ignoreCase = true)) throw java.io.IOException("the address is a web page, not a script")
+                String(bytes, Charsets.UTF_8).removePrefix("\uFEFF")
+            }
+            main.post { done(got.getOrNull(), got.exceptionOrNull()?.message) }
+        }.apply { isDaemon = true }.start()
     }
 
     override fun onLoadError(profile: String, description: String) {
@@ -980,6 +1106,8 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
 
     /** The saved proxy for a profile, without its password. */
     fun proxyOf(name: String): ProxySpec = (proxies[name] ?: ProxySpec()).copy(pass = "")
+    /** It has a password saved that could not be read. */
+    internal fun proxyUnread(name: String) = proxies[name]?.pass?.isEmpty() == true && proxyStore.hasPassword(name)
     fun proxyHasPass(name: String): Boolean = proxies[name]?.pass?.isNotEmpty() == true
 
     /** `spec` with the saved password filled in, when the password was left empty for the same user name. */
@@ -998,6 +1126,9 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
         }
         open(name)
     }
+
+    /** A test leaves `name` as a start would at which its password could not be unsealed. */
+    internal fun forgetPasswordForTest(name: String) { proxies[name]?.let { proxies[name] = it.copy(pass = "") } }
 
     /** Save `spec` as profile `name`'s proxy. An awake profile is put to sleep and woken again once WebView is set up. Returns why not, or null. */
     fun setProxy(name: String, spec: ProxySpec): String? {
@@ -1198,6 +1329,30 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
     /** Scripts changed: awake pages get the new set for their next load. */
     private fun refreshScripts() { for ((n, l) in live) guarded("userscripts") { installScriptsIn(n, l.page) } }
 
+    private fun menuCall(page: Page, what: String) = "window['${page.bridgeName}m']?window['${page.bridgeName}m']('${page.menuKey}',$what):''"
+
+    /** Ask the page on screen which commands its scripts have, for the menu. */
+    fun readScriptMenu() {
+        commands = emptyList()
+        val name = active
+        val page = name?.let { live[it]?.page }
+        if (page?.bridgeName == null) return publish()
+        page.view.evaluateJavascript(menuCall(page, "'list'")) { raw ->
+            if (active != name) return@evaluateJavascript
+            commands = runCatching {
+                val list = org.json.JSONArray(org.json.JSONTokener(raw).nextValue() as String)
+                (0 until minOf(list.length(), 50)).map { i -> list.getJSONArray(i).let { ScriptCommand(it.getInt(0), it.getString(1), it.getString(2)) } }
+            }.getOrDefault(emptyList())
+            publish()
+        }
+        publish()
+    }
+
+    fun runScriptCommand(number: Int) {
+        val page = active?.let { live[it]?.page }?.takeIf { it.bridgeName != null } ?: return
+        page.view.evaluateJavascript(menuCall(page, "'run',$number"), null)
+    }
+
     fun scriptSource(id: String): String? = scripts.get(id)?.source
 
     fun setScriptEnabled(id: String, on: Boolean) { scripts.setEnabled(id, on); refreshScripts(); publish() }
@@ -1235,35 +1390,35 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
 
     fun cancelOffer() { offerGen++; offer = null; scriptBusy = null; publish() }
 
-    private fun finishInstall(o: ScriptOffer, required: String) {
-        message = try { val s = scripts.install(o.text, required, o.sourceUrl); "Installed ${s.meta.name}." }
+    private fun finishInstall(o: ScriptOffer, required: String, resources: String) {
+        message = try { val s = scripts.install(o.text, required, o.sourceUrl, resources); "Installed ${s.meta.name}." }
         catch (e: Exception) { "Not installed: ${e.message}" }
         offer = null; scriptBusy = null
         refreshScripts()
         publish()
     }
 
-    /** The user said yes. @require files are fetched first, through the profile the script came from; one that fails stops the install. */
+    /** The user said yes. @require and @resource files are fetched first, through the profile the script came from; one that fails stops the install. */
     fun acceptOffer() {
         val o = offer ?: return
         if (scriptBusy != null) return
         val meta = parseMetadata(o.text) ?: return cancelOffer()
-        if (meta.requires.isEmpty()) return finishInstall(o, "")
+        if (meta.requires.isEmpty() && meta.resources.isEmpty()) return finishInstall(o, "", "")
         val profile = o.profile?.takeIf { profiles.exists(it) } ?: active
-        if (profile == null) { offer = null; message = "Not installed: open a profile first, its page fetches the @require files."; return publish() }
+        if (profile == null) { offer = null; message = "Not installed: open a profile first, the files the script needs are fetched through it."; return publish() }
         try { requireNetwork(profile) } catch (e: Exception) { offer = null; message = "Not installed: ${e.message}"; return publish() }
         val gen = ++offerGen
-        scriptBusy = "Fetching the @require files through $profile..."
+        scriptBusy = "Fetching the files it needs through $profile..."
         publish()
         val parts = ArrayList<String>()
         fun fail(why: String) { offer = null; scriptBusy = null; message = "Not installed: $why"; publish() }
         fun next(i: Int) {
             if (gen != offerGen) return
-            if (i >= meta.requires.size) return finishInstall(o, parts.joinToString("\n;\n"))
+            if (i >= meta.requires.size) return fetchResources(o, meta, profile, gen, parts.joinToString("\n;\n"), ::fail)
             val u = resolveUrl(o.sourceUrl, meta.requires[i])
             if (u == null) return fail("@require ${meta.requires[i]} is not a web address.")
-            Engine.fetchText(context, profiles.engineId(profile), lookOf(profile), u) { text, err ->
-                if (gen != offerGen) return@fetchText
+            scriptText(profile, u) { text, err ->
+                if (gen != offerGen) return@scriptText
                 when {
                     text == null -> fail("@require $u failed: $err.")
                     text.toByteArray().size > SCRIPT_MAX_BYTES -> fail("@require $u is over 2 MB.")
@@ -1272,6 +1427,32 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
             }
         }
         next(0)
+    }
+
+    /** The @resource files are bytes, which a page cannot hand over: wisp fetches them itself, the way the profile goes out. */
+    private fun fetchResources(o: ScriptOffer, meta: ScriptMeta, profile: String, gen: Int, required: String, fail: (String) -> Unit) {
+        if (meta.resources.isEmpty()) return finishInstall(o, required, "")
+        val urls = meta.resources.map { (name, ref) -> name to (resolveUrl(o.sourceUrl, ref) ?: return fail("@resource $name is not a web address.")) }
+        val look = lookOf(profile)
+        val phone = android.webkit.WebSettings.getDefaultUserAgent(context)
+        val agent = UserAgents.build(look.ua, phone) ?: phone
+        val dns = doh
+        Thread {
+            val got = runCatching {
+                var left = 2 * SCRIPT_MAX_BYTES
+                urls.map { (name, url) ->
+                    val (bytes, type) = try {
+                        Downloads.read(url, { listOf("User-Agent" to agent, "Accept" to "*/*") }, { routeOf(profile) }, left, dns?.let { d -> d::lookup })
+                    } catch (e: Exception) { throw java.io.IOException("@resource $url failed: ${e.message}.") }
+                    left -= bytes.size
+                    Triple(name, type.filter { it.isLetterOrDigit() || it in "/+.-" }.ifEmpty { "application/octet-stream" }, java.util.Base64.getEncoder().encodeToString(bytes))
+                }
+            }
+            main.post {
+                if (gen != offerGen) return@post
+                got.fold({ finishInstall(o, required, UserscriptJs.resources(it)) }, { fail(it.message ?: "a @resource file could not be fetched.") })
+            }
+        }.apply { isDaemon = true }.start()
     }
 
     private fun resolveUrl(base: String, ref: String): String? {
@@ -1291,8 +1472,8 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
         scriptBusy = "Fetching ${s.meta.name} through $profile..."
         val gen = ++offerGen
         publish()
-        Engine.fetchText(context, profiles.engineId(profile), lookOf(profile), url) { text, err ->
-            if (gen != offerGen) return@fetchText
+        scriptText(profile, url) { text, err ->
+            if (gen != offerGen) return@scriptText
             scriptBusy = null
             val meta = text?.let { parseMetadata(it) }
             when {
@@ -1445,7 +1626,10 @@ class Hub(private val app: Application, val profiles: Profiles, private val rule
             dns = doh?.url,
             pullRefresh = pullOn(),
             scripts = scripts.list().map { ScriptInfo(it.id, it.meta.name, it.meta.version, it.meta.description, it.enabled, it.off, scriptUrl(it) != null) },
-            offer = offer,
+            offer = offer, commands = commands,
+            scriptButton = buttonOn,
+            scriptSites = buttonSites,
+            scriptRunning = active?.let { runsButton(it) } ?: false,
             scriptBusy = scriptBusy,
             update = release?.version?.takeIf { it != dismissedUpdate && updatesOn() },
             updating = updating,

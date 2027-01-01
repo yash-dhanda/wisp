@@ -79,6 +79,14 @@ Sign-in popups that report back to the page that opened them may not finish.
 On macOS a page's own questions ("Are you sure?") show in the sidebar, with the site's name; one from a profile that is not on
 screen is answered with no, and a page that keeps asking can be told to stop.
 
+**Searching and pages.** `!yt cats` searches YouTube; `!g`, `!ddg`, `!gh`, `!w`, `!r`, `!maps` and `!amz` work the
+same way. Words are searched with DuckDuckGo, or Google with "Search with Google" in the sidebar. "New profiles start
+on this page" sets what a new profile opens, and "Open this page in" moves the page on screen to another profile. On
+macOS, View > Print (Cmd+P) prints or saves as PDF, and Go > Copy Page Link (Cmd+Shift+C) copies the address without
+its tracking parts.
+"Clear this profile's data" (macOS) signs it out of every site; its name and settings stay. A site's own name and
+password box is asked in the sidebar.
+
 ## Downloads (macOS)
 
 A file goes to your Downloads folder, through the profile's proxy if it has one. The sidebar says when it is saved, with a button
@@ -102,6 +110,13 @@ so the page can also see what a script does, and:
 - a script's requests (`GM_xmlhttpRequest`) go out as the page's own, through the profile's proxy, and reach other sites only where those let any page read them.
 - the commands a script puts in a menu are under its name in the Scripts panel, for the page that is open.
 - `GM_cookie`, `GM_webRequest` and tab functions are not there; the install panel says so for a script that asks for them.
+
+## Extensions (Windows)
+
+Put each unpacked extension (the folder with its `manifest.json`) inside `%LOCALAPPDATA%\wisp\profiles\.extensions`. A profile
+gets them the next time it wakes; restart wisp after removing one. A profile with a proxy never gets any: an extension can
+change the browser's proxy. They are not backed up with the account and there is no screen for them. The Mac, iPhone and Android
+apps have no extensions.
 
 ## Bookmarks and history (Windows, macOS, Linux)
 
@@ -213,6 +228,7 @@ It behaves like a Mac app:
 
 - The Edit menu makes Cmd+C, Cmd+V, Cmd+X, Cmd+A, Cmd+Z work in pages and in the sidebar.
 - Cmd+Q and Cmd+W save each profile's page before closing, so each one reopens at the page it was on.
+  While a file is downloading the first one only says so; press it again within 10 seconds to quit.
 - Two-finger swipe on the trackpad goes back and forward.
 - The window has the Mac look: traffic lights in the sidebar, light or dark following System Settings.
 
@@ -265,6 +281,20 @@ is counted while it is off, for proxied profiles too.
 For DNS and data, pages and downloads pass through a small helper inside wisp on the phone, which only wisp can
 use. A proxied profile still reaches nothing but its proxy, except for the certificate-issuer fetch described under
 **Proxy per profile** below. Such pages do not use HTTP/3.
+
+**Console.** "Console" under Page in the menu puts the page's console under the page: its logs, warnings and
+errors from then on, and a line to run code in it. The page stays in view and cannot use the console to reach wisp.
+
+**Script button.** Next to the address. Tapped, it enables the page's first disabled button and presses its first button
+every 2 seconds, in that profile while it stays on that website; tap again to stop. Settings keeps a list of websites
+where it always runs, the same for every profile, and a switch to have no button at all. The log in and account screens
+ask too.
+
+**As on Android.** Menu > Page has Forward, Share Link (tracking parts cut off), Open in Another Profile, Print or Save
+as PDF, and the page new profiles start on. Hold the number of awake profiles to go back to the one before, or swipe
+along the bar to step through them. Pull down to refresh, "Search with Google" and the list of downloads are in Settings.
+"Clear Data" on a profile's card signs it out of every site. `!yt cats` and other !bangs search that site. A site's own
+name and password box is shown. The start page and search engine stay on the phone; on Android they go with the account.
 
 **Page settings.** Text size scales the whole page in five steps. Identity selects the browser appearance and can turn off
 WebRTC. Settings > Userscripts installs and manages scripts with per-profile switches. These settings stay on the phone.
@@ -443,6 +473,15 @@ encrypted, as a proxy bills them) as they pass through wisp's local helper, so i
 a proxy, their downloads too. "Count data for every profile" in the menu sends the others through the helper
 too; a download in one of those is made by Android's download manager and is not counted.
 
+Console: "Console" in the menu opens a panel under the page with what the page logs and its errors, and a line to run
+code in it. Drag its top bar to size it.
+
+Script button (the triangle by the address): it does nothing until you tap it or add a website. Where it runs, it
+enables and presses the first button of the page every 2 seconds, also Buy, Send or Delete, in the top page only. A tap
+runs it in that profile while it stays on that website; tap again to stop. "Script button…" under Settings lists
+websites where it always runs, in every profile (kept on the phone, not in the account), and takes the button away. The
+screens where you make an account or log in ask whether you want it.
+
 Ads: "Block ads and trackers" in the menu shows how many requests of the page were stopped and switches blocking
 off for that site in that profile.
 
@@ -466,9 +505,11 @@ The web engine is the system Android System WebView (or Chrome). Keep it updated
 an old WebView is the first thing to check if a site misbehaves. Separate profiles need an Android
 System WebView that supports them: if wisp says so, update it from the Play Store.
 
-Build it yourself with `scripts/build-android.sh` (JDK 21 and the Android SDK; signing key and
-password come from `~/.config/wisp/signing.env`, outside the repo). It writes
-`dist/wisp-android.apk`. Make a key once and put its details in that file:
+Build it yourself with `scripts/build-android.sh` (JDK 17 or newer and the Android SDK; signing key and
+password come from `~/.config/wisp/signing.env`, outside the repo, or, without that file, the key is
+`~/.config/wisp/wisp.keystore` and the script asks for the password). It writes `dist/wisp-android.apk` only if the APK is
+signed with wisp's own certificate (in the script: change `CERT` for a key of your own). Make a key once and put its
+details in that file:
 
 ```
 keytool -genkeypair -v -keystore ~/.config/wisp/wisp.keystore -alias wisp \

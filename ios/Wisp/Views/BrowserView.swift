@@ -21,14 +21,24 @@ struct BrowserView: View {
     @State private var text = ""
     @State private var prefill = ""   // what the box held when it opened; only typing filters the suggestions
     @FocusState private var focused: Bool
+    @State private var consoleHeight: CGFloat = 260
 
     var body: some View {
         let s = hub.state
         let active = s.active
         VStack(spacing: 0) {
-            WebHost(hub: hub)
-            if let active, s.loading.contains(active) {
-                Rectangle().fill(Color.accentColor).frame(height: 2)
+            GeometryReader { room in
+                VStack(spacing: 0) {
+                    WebHost(hub: hub)
+                    if let active, s.loading.contains(active) {
+                        Rectangle().fill(Color.accentColor).frame(height: 2)
+                    }
+                    if let log = s.console, !editing {
+                        ConsoleView(log: log, height: $consoleHeight, most: room.size.height - 100,
+                                    run: hub.runInConsole, close: hub.closeConsole)
+                            .id(ObjectIdentifier(log)) // the line being typed belongs to this page's console
+                    }
+                }
             }
             if let m = s.message, active != nil {
                 Banner(text: m) { hub.dismissMessage() }
@@ -82,12 +92,30 @@ struct BrowserView: View {
                     .disabled(active == nil)
                     .accessibilityIdentifier("address")
                 }
-                // The switcher button shows how many profiles are awake, like a browser's tab count.
-                Button(action: openSwitcher) {
+                if s.scriptHave {
+                    Button { hub.pressScript() } label: {
+                        Image(systemName: "cursorarrow.rays")
+                            .frame(minWidth: 28, minHeight: 28)
+                            .foregroundStyle(s.scriptRuns ? Color.white : s.scriptCan ? Color.accentColor : Color.secondary)
+                            .background(s.scriptRuns ? Color.accentColor : .clear, in: RoundedRectangle(cornerRadius: 7))
+                    }
+                    .disabled(!s.scriptCan)
+                    .accessibilityLabel("Page script")
+                    .accessibilityValue(s.scriptRuns ? "Running" : "Off")
+                }
+                // The switcher button shows how many profiles are awake, like a browser's tab count. Held, it offers the one before.
+                Menu {
+                    if let previous = s.previous, s.all.contains(previous), previous != active {
+                        Button { hub.openPrevious() } label: { Label("Back to \(previous)", systemImage: "arrow.uturn.backward") }
+                    }
+                    Button(action: openSwitcher) { Label("Show Profiles", systemImage: "square.on.square") }
+                } label: {
                     Text("\(s.live.count)")
                         .font(.footnote.bold())
                         .frame(minWidth: 24, minHeight: 24)
                         .overlay(RoundedRectangle(cornerRadius: 6).stroke(lineWidth: 2))
+                } primaryAction: {
+                    openSwitcher()
                 }
                 .accessibilityLabel("\(s.live.count) profiles awake. Show profiles")
                 Menu {
@@ -119,9 +147,31 @@ struct BrowserView: View {
                         Button { openData(active) } label: {
                             Label(s.counting ? "Data Used: \(formatBytes(s.dataSession[active] ?? 0))…" : "Data Used…", systemImage: "chart.bar")
                         }
-                        Menu("Page Settings") {
+                        Menu("Page") {
+                            Button { hub.forward() } label: { Label("Forward", systemImage: "chevron.forward") }
+                            if let page = s.sites[active], let link = URL(string: stripTracking(page)) {
+                                ShareLink(item: link) { Label("Share Link…", systemImage: "link") }
+                            }
+                            if s.all.count > 1 {
+                                Menu("Open in Another Profile") {
+                                    ForEach(s.all.filter { $0 != active }, id: \.self) { other in Button(other) { hub.openPage(in: other) } }
+                                }
+                            }
+                            Button { hub.printPage() } label: { Label("Print or Save as PDF…", systemImage: "printer") }
+                            if let page = s.sites[active] {
+                                if page == s.startPage {
+                                    Button("New Profiles Start on Search") { hub.setStartPage(nil) }
+                                } else {
+                                    Button("New Profiles Start on This Page") { hub.setStartPage(page) }
+                                }
+                            }
                             TextSizeMenu(profile: active)
                             Button("Identity…") { hub.scripting.identityOf = IdentityTarget(profile: active) }
+                            if s.console == nil {
+                                Button { hub.openConsole() } label: { Label("Console", systemImage: "terminal") }
+                            } else {
+                                Button { hub.closeConsole() } label: { Label("Close Console", systemImage: "terminal") }
+                            }
                         }
                         Button(action: openSettings) { Label("Settings…", systemImage: "gearshape") }
                         Button(role: .destructive) { hub.sleep(active) } label: { Label("Put to sleep", systemImage: "moon") }
@@ -135,6 +185,11 @@ struct BrowserView: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
             .background(.bar)
+            // A swipe along the bar goes to the next or previous awake profile.
+            .simultaneousGesture(DragGesture(minimumDistance: 50).onEnded { drag in
+                guard !editing, abs(drag.translation.width) > 2 * abs(drag.translation.height) else { return }
+                hub.step(drag.translation.width < 0 ? 1 : -1)
+            })
         }
     }
 

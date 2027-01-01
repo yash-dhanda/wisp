@@ -640,8 +640,8 @@ impl App {
             return;
         }
         // An awake profile's address is newer than the one in its folder.
-        if let Some(url) = self.live.get(name).and_then(|p| p.view.url().ok()).filter(|u| u.starts_with("http")) {
-            let _ = fs::write(dir.join("last_url"), url);
+        if let Some(url) = self.live.get(name).and_then(super::Profile::address).filter(|u| u.starts_with("http")) {
+            let _ = network::write_atomic(&dir.join("last_url"), url.as_bytes(), false);
         }
         self.account.touched.remove(name); // from here on anything new is for the next sync
         if !logins {

@@ -18,6 +18,7 @@ import android.webkit.SslErrorHandler
 import android.webkit.ValueCallback
 import android.webkit.JsPromptResult
 import android.webkit.JsResult
+import android.webkit.ConsoleMessage
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -68,13 +69,18 @@ interface PageEvents {
     fun onSiteLogin(profile: String, handler: HttpAuthHandler, host: String?)
     /** The page's own address failed with a network error (description like net::ERR_TUNNEL_CONNECTION_FAILED). */
     fun onLoadError(profile: String, description: String)
-    /** A page whose address ends in .user.js finished loading; `text` is what it shows. The Hub offers to install it. */
-    fun onScriptText(profile: String, url: String, text: String)
+    /** A page whose address ends in .user.js finished loading; `text` is what it shows, or null when the page lets nothing read it. The Hub offers to install it. */
+    fun onScriptText(profile: String, url: String, text: String?)
+    /** A line the page (or a frame of it) wrote to its console. `kind` as in [ConsoleLine]. */
+    fun onConsole(profile: String, kind: String, text: String)
 }
 
 /** One profile's page. `url` and `lite` are read by the request filter on WebView's own thread. */
 class Page(val view: WebView) {
+    /** The page on screen, as the address bar names it: set when a page is there, not when one is asked for. */
     @Volatile var url: String = ""
+    /** The address the top page was last asked for. A request that never becomes a page (a 204) changes only this. */
+    @Volatile var asked = ""
     @Volatile var lite: Boolean = false
     /** Sites the user lets show their ads in this profile, and how many requests of the page on screen were stopped. */
     @Volatile var adsOn: Set<String> = emptySet()
@@ -84,6 +90,11 @@ class Page(val view: WebView) {
     /** The userscripts' saved values and the sources that run at document start (see Engine.installScripts). */
     var bridge: ScriptBridge? = null
     var bridgeName: String? = null
+    /** What wisp shows the scripts' menu commands to. */
+    var menuKey = ""
+    /** Where the script button's timer is kept in the page: named at random. */
+    val buttonKey = "w" + java.util.UUID.randomUUID().toString().replace("-", "").take(14)
+    val console = ConsoleLog()
     val scriptHandles = mutableListOf<ScriptHandler>()
     // Pull to refresh must stay out of a pinch and out of a zoomed-in page. Main thread only.
     var pinching = false
@@ -111,6 +122,9 @@ internal fun innerScrollProbe(x: Float, y: Float): String =
     "e=e.parentElement||(e.getRootNode&&e.getRootNode().host)}}catch(_){}return 0})($x,$y)"
 
 object Engine {
+    /** [fetchText]'s answer for a page in which nothing can run. */
+    const val UNREADABLE = "the page could not be read"
+
     fun supported(): Boolean = runCatching { WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE) }.getOrDefault(false)
 
     /** The Sec-CH-UA headers and navigator.userAgentData must say what the user-agent string says, or the page sees both. */
@@ -162,8 +176,9 @@ object Engine {
                 val bridge = ScriptBridge(store, profile, valuesDir) { u -> Handler(Looper.getMainLooper()).post { guarded("GM_openInTab") { page.view.loadUrl(u) } } }
                 page.view.addJavascriptInterface(bridge, name)
                 page.bridge = bridge; page.bridgeName = name
+                page.menuKey = java.util.UUID.randomUUID().toString().replace("-", "")
                 for (s in list) page.scriptHandles.add(
-                    WebViewCompat.addDocumentStartJavaScript(page.view, UserscriptJs.script(s, store.tokenFor(s.id), name), setOf("*")),
+                    WebViewCompat.addDocumentStartJavaScript(page.view, UserscriptJs.script(s, store.tokenFor(s.id), name, page.menuKey), setOf("*")),
                 )
             }
         }
@@ -211,7 +226,7 @@ object Engine {
                 v.evaluateJavascript(READER_JS) { r ->
                     val raw = if (r == null || r == "null") null else runCatching { org.json.JSONTokener(r).nextValue() as? String }.getOrNull()
                     when {
-                        raw == null -> end(null, "the page could not be read")
+                        raw == null -> end(null, UNREADABLE)
                         raw.startsWith("OK") -> end(raw.substring(2), null)
                         else -> end(null, raw.removePrefix("ERR:"))
                     }
@@ -282,26 +297,35 @@ object Engine {
         view.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
         view.webViewClient = object : WebViewClient() {
             override fun shouldInterceptRequest(v: WebView, request: WebResourceRequest): WebResourceResponse? {
-                if (request.isForMainFrame) { page.url = request.url.toString(); page.stopped.set(0); return null }
+                if (request.isForMainFrame) {
+                    page.asked = request.url.toString(); page.stopped.set(0)
+                    if (page.url.isEmpty()) page.url = page.asked // nothing is on screen yet that the name could be wrong about
+                    return null
+                }
                 val url = request.url.toString()
-                if (page.blocks(rules, url, page.url)) { page.stopped.incrementAndGet(); return blockedReply() }
-                if (page.lite && liteBlocks(kindOf(url, request.requestHeaders["Accept"]), url, page.url)) return blockedReply()
+                if (page.blocks(rules, url, page.asked)) { page.stopped.incrementAndGet(); return blockedReply() }
+                if (page.lite && liteBlocks(kindOf(url, request.requestHeaders["Accept"]), url, page.asked)) return blockedReply()
                 return null
             }
 
             override fun onPageStarted(v: WebView, url: String, favicon: Bitmap?) {
-                page.url = url
+                page.url = url; page.asked = url
                 page.zoomed = false; page.baseScale = 0f
                 if (!atStart) guarded("fingerprint") { v.evaluateJavascript(fpScript, null) }
                 guarded("onPageStarted") { events.onUrl(profile, url); events.onLoading(profile, true) }
             }
 
-            override fun onPageFinished(v: WebView, url: String) {
+            override fun onPageFinished(v: WebView, asked: String) {
+                // Also called, with its address, for a request that never became a page: the view knows which page is there.
+                val url = v.url ?: return
                 page.url = url
                 guarded("onPageFinished") { events.onUrl(profile, url); events.onLoading(profile, false) }
                 // A .user.js page: read what it shows (through this profile's own page) so the Hub can offer to install it.
                 if (isUserscriptUrl(url)) guarded("userscript page") {
-                    v.evaluateJavascript(READER_JS) { r -> guarded("userscript text") { unwrapReader(r)?.let { events.onScriptText(profile, url, it) } } }
+                    // A sandboxed page (as GitHub sends its raw files) answers "null": nothing runs in it.
+                    v.evaluateJavascript(READER_JS) { r -> guarded("userscript text") {
+                        if (r == null || r == "null") events.onScriptText(profile, url, null) else unwrapReader(r)?.let { events.onScriptText(profile, url, it) }
+                    } }
                 }
             }
 
@@ -315,7 +339,7 @@ object Engine {
             }
 
             override fun doUpdateVisitedHistory(v: WebView, url: String, isReload: Boolean) {
-                page.url = url
+                page.url = url; page.asked = url
                 guarded("doUpdateVisitedHistory") { events.onUrl(profile, url) }
             }
 
@@ -332,12 +356,12 @@ object Engine {
             override fun onReceivedSslError(v: WebView, handler: SslErrorHandler, error: SslError) {
                 handler.cancel()
                 val host = hostOf(error.url.orEmpty()) ?: return
-                if (host == hostOf(page.url)) guarded("onBadCertificate") { events.onBadCertificate(profile, host) }
+                if (host == hostOf(page.asked)) guarded("onBadCertificate") { events.onBadCertificate(profile, host) }
             }
 
             // A proxy that wants a login (407) lands here with the proxy as `host`. wisp answers that one itself; a site's goes to the user.
             override fun onReceivedHttpAuthRequest(v: WebView, handler: HttpAuthHandler, host: String?, realm: String?) {
-                val login = runCatching { events.proxyLogin(profile, host, hostOf(page.url)) }.getOrNull()
+                val login = runCatching { events.proxyLogin(profile, host, hostOf(page.asked)) }.getOrNull()
                 if (login != null) handler.proceed(login.first, login.second)
                 else runCatching { events.onSiteLogin(profile, handler, host) }.onFailure { handler.cancel() }
             }
@@ -353,6 +377,13 @@ object Engine {
             }
         }
         view.webChromeClient = object : WebChromeClient() {
+            // Kept for wisp's console, and not passed on to the phone's log.
+            override fun onConsoleMessage(m: ConsoleMessage): Boolean {
+                val kind = when (m.messageLevel()) { ConsoleMessage.MessageLevel.ERROR -> "error"; ConsoleMessage.MessageLevel.WARNING -> "warn"; else -> "log" }
+                val at = m.sourceId().orEmpty().let { if (it.isEmpty()) "" else "  (${it.substringBefore('?').substringAfterLast('/').ifEmpty { it }.take(80)}:${m.lineNumber()})" }
+                guarded("onConsole") { events.onConsole(profile, kind, m.message().orEmpty() + at) }
+                return true
+            }
             override fun onShowFileChooser(v: WebView, cb: ValueCallback<Array<Uri>>, params: FileChooserParams) =
                 events.onFileChooser(profile, cb, params)
 

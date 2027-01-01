@@ -56,12 +56,143 @@ final class FeatureScreens: XCTestCase {
         if let old = field.value as? String, old.hasPrefix("http") {
             field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: old.count))
         }
+        let start = Date()
         field.typeText(url + "\n")
+        // See `ScreensTests.go`: XCUITest lost track of the keyboard, and each later step would wait a minute, twice.
+        // wisp opens on the profile and page it was on.
+        if Date().timeIntervalSince(start) > 45 {
+            app.terminate()
+            app.launch()
+            XCTAssertTrue(app.buttons["address"].waitForExistence(timeout: 10))
+        }
     }
 
     private func settings() {
         tap(app.buttons["Menu"], "Menu")
         tap(app.buttons["Settings…"], "Settings")
+    }
+
+    func testTheConsoleOpensUnderThePageRunsCodeAndCloses() {
+        create("work")
+        go(site.base + "one")
+        XCTAssertTrue(shows("/one"))
+        tap(app.buttons["Menu"], "Menu")
+        tap(app.buttons["Page"], "Page")
+        picture("menu")
+        tap(app.buttons["Console"], "Console")
+        let line = app.textFields["consoleCode"]
+        tap(line, "the line to run code")
+        let intro = app.buttons["Continue"]
+        if intro.waitForExistence(timeout: 1) { intro.tap() }
+        line.typeText("console.warn('from ' + \"here\"); 6 * 7\n")
+        XCTAssertTrue(app.staticTexts["from here"].waitForExistence(timeout: 8), "what the page said is not shown")
+        XCTAssertTrue(app.staticTexts["42"].exists, "the result is not shown")
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Error")).firstMatch.exists, "an error that is not the page's")
+        XCTAssertTrue(shows("/one"), "the page is hidden")
+        XCTAssertTrue(app.webViews.staticTexts["/one"].isHittable, "the page is covered")
+        picture("console with keyboard")
+        let close = app.buttons["Close Console"]
+        XCTAssertTrue(close.isHittable, "close is out of reach")
+        app.swipeDown()
+        let handle = app.otherElements["Console height"]
+        XCTAssertTrue(handle.waitForExistence(timeout: 5), "nothing to size it with")
+        let before = handle.frame.minY
+        handle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            .press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.05)))
+        XCTAssertLessThan(handle.frame.minY, before - 40, "it did not grow")
+        XCTAssertTrue(app.webViews.staticTexts["/one"].isHittable, "the page is covered when the console is tall")
+        picture("console tall")
+        tap(close, "Close Console")
+        XCTAssertFalse(line.exists)
+    }
+
+    func testMakingAnAccountAsksAboutTheScriptButton() {
+        app.terminate()
+        app.ownAccount(accounts.url) // a new home: nobody is logged in
+        app.launch()
+        for way in ["Log In", "Make an Account"] {
+            tap(app.buttons[way], way)
+            let have = app.switches["Have it"]
+            XCTAssertTrue(have.waitForExistence(timeout: 8), "\(way) does not ask")
+            for _ in 0..<4 where !have.isHittable { app.swipeUp() }
+            XCTAssertEqual(have.value as? String, "1", "yes is chosen")
+            XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "also Buy, Send or Delete")).firstMatch.exists,
+                          "it does not say what it presses")
+            picture(way)
+            if way == "Log In" { tap(app.navigationBars.buttons.element(boundBy: 0), "back") }
+        }
+        let have = app.switches["Have it"]
+        have.switches.firstMatch.tap()
+        XCTAssertEqual(have.value as? String, "0")
+        app.terminate()
+        app.launch()
+        app.signUp("yash-2") // setUp has the first name
+        create("work")
+        go(site.base + "one")
+        XCTAssertFalse(app.buttons["Page script"].exists, "no was not kept")
+    }
+
+    func testTheScriptButtonPressesOnlyWhenAskedAndOnListedWebsites() {
+        create("work")
+        go(site.base + "button")
+        XCTAssertTrue(shows("/button"))
+        let pressed = app.webViews.buttons["pressed"]
+        XCTAssertFalse(pressed.waitForExistence(timeout: 3), "it ran unasked")
+        let button = app.buttons["Page script"]
+        XCTAssertEqual(button.value as? String, "Off")
+        tap(button, "the script button")
+        XCTAssertEqual(button.value as? String, "Running")
+        XCTAssertTrue(pressed.waitForExistence(timeout: 8), "nothing was pressed")
+        picture("running")
+        tap(button, "the script button")
+        XCTAssertEqual(button.value as? String, "Off")
+        settings()
+        let link = app.textFields["Paste a link"]
+        for _ in 0..<4 where !link.isHittable { app.swipeUp() }
+        tap(link, "the link box")
+        let intro = app.buttons["Continue"]
+        if intro.waitForExistence(timeout: 1) { intro.tap() }
+        link.typeText(site.base + "anything\n")
+        XCTAssertTrue(app.staticTexts["127.0.0.1"].waitForExistence(timeout: 5), "not listed")
+        picture("listed")
+        tap(app.buttons["Done"], "Done")
+        XCTAssertEqual(button.value as? String, "Running")
+        settings()
+        let have = app.switches["Have it"]
+        for _ in 0..<4 where !have.isHittable { app.swipeUp() }
+        have.switches.firstMatch.tap()
+        XCTAssertFalse(app.textFields["Paste a link"].exists, "the list is offered without the button")
+        tap(app.buttons["Done"], "Done")
+        XCTAssertFalse(button.exists, "the button is still there")
+    }
+
+    func testThePageMenuTheCardAndSettingsHaveWhatAndroidHas() {
+        create("work")
+        go(site.base + "one")
+        XCTAssertTrue(shows("/one"))
+        create("home")
+        tap(app.buttons["Menu"], "Menu")
+        tap(app.buttons["Page"], "Page")
+        for item in ["Forward", "Open in Another Profile", "Print or Save as PDF…"] {
+            XCTAssertTrue(app.buttons[item].waitForExistence(timeout: 5), "\(item) is missing")
+        }
+        picture("page menu")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.05, dy: 0.1)).tap()
+        settings()
+        let downloads = app.buttons["Downloads…"]
+        for _ in 0..<4 where !downloads.isHittable { app.swipeUp() }
+        XCTAssertTrue(app.switches["Search with Google"].exists, "no search switch")
+        XCTAssertTrue(app.switches["Pull down to refresh"].exists, "no pull switch")
+        tap(downloads, "Downloads")
+        XCTAssertTrue(app.navigationBars["Downloads"].waitForExistence(timeout: 5))
+        tap(app.navigationBars.buttons.element(boundBy: 0), "back")
+        tap(app.buttons["Done"], "Done")
+        button(containing: "Show profiles").tap()
+        app.buttons["card-work"].press(forDuration: 1.2)
+        tap(app.buttons["Clear Data"], "Clear Data")
+        picture("clear")
+        tap(app.buttons["Clear Data"], "Clear Data, again")
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "signed out of every site")).firstMatch.waitForExistence(timeout: 8))
     }
 
     func testAUserscriptIsInstalledRunsAndCanBeTurnedOff() {
@@ -105,7 +236,7 @@ final class FeatureScreens: XCTestCase {
         XCTAssertTrue(shows("/words"))
         let small = app.webViews.staticTexts["/words"].frame.height
         tap(app.buttons["Menu"], "Menu")
-        tap(app.buttons["Page Settings"], "Page Settings")
+        tap(app.buttons["Page"], "Page")
         tap(button(containing: "Text Size"), "Text Size")
         tap(app.buttons["200%"], "200%")
         sleep(1)
@@ -167,7 +298,7 @@ final class FeatureScreens: XCTestCase {
         tap(app.navigationBars.buttons["Save"], "Save")
         // Follow proxy too: with no answer from the proxy there is nothing to follow, and nothing goes direct.
         tap(app.buttons["Menu"], "Menu")
-        tap(app.buttons["Page Settings"], "Page Settings")
+        tap(app.buttons["Page"], "Page")
         tap(app.buttons["Identity…"], "Identity")
         let follow = app.switches["Follow proxy"].firstMatch
         XCTAssertTrue(follow.waitForExistence(timeout: 8))

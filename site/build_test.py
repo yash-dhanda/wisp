@@ -105,6 +105,40 @@ for ipa in (True, False):
         check("answer: not published", "Is there an iPhone app? Not to download yet" in text)
         check("download intro counts three", "Three apps" in text)
 
+# The file offered is the version the page says it is.
+with zipfile.ZipFile(build.SITE / "mac" / MAC["file"]) as z:
+    packed = plistlib.loads(z.read("wisp.app/Contents/Info.plist"))["CFBundleShortVersionString"]
+check(f"the Mac zip holds {packed}, the page says {MAC['version']}", packed == MAC["version"])
+
+# The console and the script button: only of an app whose released version has them.
+NEWEST = ("Developer console", "The script button", "Websites where it always runs", "A switch for the button")
+for win, mac, droid, apps in (("0.4.0", "0.4.1", "0.3.1", ""), ("0.4.0", "0.5.0", "0.3.1", "m"), ("0.5.0", "0.4.1", "0.3.1", "w"),
+                              ("0.4.0", "0.4.1", "0.4.0", "a"), ("0.5.0", "0.5.0", "0.4.0", "wma")):
+    versions = {"v": win, "android-": droid}
+    build.MAC = MAC | {"version": mac}
+    text, page = site(False, f"newest-{apps or 'none'}")
+    chips = {fn: on for on, fn in re.findall(r'<li data-on="([wma]+)"><b>([^<]+)</b>', page)}
+    for row in NEWEST:
+        check(f"newest '{apps}': '{row}' is said of those apps only", chips.get(row) == (apps or None))
+    new = lambda had, gets: "".join(c for c in "wma" if c in had or (c in gets and c in apps))
+    for row, had, gets in (("Search with Google", "a", "wm"), ("Search shortcuts", "a", "wm"), ("Choose the page new profiles start on", "a", "wm"),
+                           ("Open this page in another profile", "", "wm"), ("Clear a profile's data", "a", "m"), ("Print or save as PDF", "a", "m"),
+                           ("Cleaner links", "a", "m"), ("Sites with a name and password box", "a", "m"), ("Browser extensions", "", "w")):
+        name = row.replace("'", "&#x27;")
+        check(f"newest '{apps}': '{row}' is said of those apps only", chips.get(name) == (new(had, gets) or None))
+    check(f"newest '{apps}': extensions in the limits", ("No browser extensions" in text) == ("w" not in apps) and ("extensions only on Windows" in text) == ("w" in apps))
+    check(f"newest '{apps}': no empty group", "<ul class=\"fns\">\n      </ul>" not in page)
+    check(f"newest '{apps}': the script button says what it presses", ("Buy, Send or Delete" in text) == bool(apps))
+build.MAC = MAC
+versions = dict(NEW)
+for ipa in (True, False):
+    text, page = site(ipa, f"top-{ipa}")
+    top = page.split('id="scene-1"')[0]
+    check(f"iPhone {ipa}: a button at the top", ('data-for="ios" href="#get-ios"' in top) == ipa)
+    check(f"iPhone {ipa}: named in the description", ("Windows, Mac, Android and iPhone" in top.split("</head>")[0]) == ipa)
+    check(f"iPhone {ipa}: named under the headline", ("a small browser for Windows, Mac, Android and iPhone" in text) == ipa)
+    check(f"iPhone {ipa}: the list is called that of three apps", "is for Windows and Android" not in text)
+
 account = " ".join(re.sub(r"<[^>]+>", " ", (build.SITE / "account.html").read_text()).split())
 worker = (build.SITE / "worker" / "account.js").read_text()
 check("account page: the 300 MB limit is gone from the server", "MAX_TOTAL" not in worker and "300 MB" not in account)
@@ -135,9 +169,9 @@ for name, mine in (("no-accounts", ""), ("all-accounts", "wam"), ("all-accounts-
         check(f"{name}: '{row}' is Windows' and Mac's only once their release has it", chips.get(row) == ("w" if windows else "") + ("m" if mac else "") + "a")
     check(f"{name}: Windows and Mac have the per-profile script switch too", chips.get("Off for some profiles") == "wma")
     # What the published Mac app lacks, from its code. A line leaves this list with the release that has it.
-    for row in ("Downloads take the proxy too", "Counts the data", "Choose who looks up names", "Tried before it is saved", "Switch it off for one site", "Tells you about updates"):
+    for row in ("Counts the data", "Choose who looks up names", "Tried before it is saved", "Switch it off for one site", "Tells you about updates"):
         check(f"{name}: '{row}' is not said of the Mac app", row in chips and "m" not in chips[row])
-    for row in ("A proxy for each profile", "Never falls back to your connection", "Share a whole profile by link", "A limit on awake profiles", "Userscripts"):
+    for row in ("Downloads take the proxy too", "A proxy for each profile", "Never falls back to your connection", "Share a whole profile by link", "A limit on awake profiles", "Userscripts"):
         check(f"{name}: '{row}' is said of the Mac app", "m" in chips.get(row, ""))
     check(f"{name}: the function list can be narrowed to each app", re.findall(r'name="on" value="(\w*)"', page) == ["", "w", "m", "a"])
     check(f"{name}: the long blocklist is not said to be the Mac's", "Mac has a shorter list" in text)
@@ -175,6 +209,28 @@ for css in [build.SITE / "static" / "site.css", build.SITE / "page.html", build.
     for h in re.findall(r"#([0-9a-fA-F]{6})\b", css.read_text()):
         hue, light, sat = colorsys.rgb_to_hls(*(int(h[i:i + 2], 16) / 255 for i in (0, 2, 4)))
         check(f"{css.name}: #{h} is violet", not (250 <= hue * 360 <= 320 and sat > 0.2))
+
+# Who goes through the page with Tab must see where they are, and where the search box is: 3 to 1 at least.
+css = (build.SITE / "static" / "site.css").read_text()
+colour = dict(re.findall(r"--(\w+): (#[0-9a-f]{6});", css))
+
+
+def contrast(a, b):
+    def light(h):
+        parts = [int(h[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+        return sum(w * (c / 12.92 if c <= .04045 else ((c + .055) / 1.055) ** 2.4) for w, c in zip((.2126, .7152, .0722), parts))
+    hi, lo = sorted((light(a), light(b)), reverse=True)
+    return (hi + .05) / (lo + .05)
+
+
+for place, grounds in {".day-body": ("paper", "fog", "mist"), ".read": ("paper", "fog"), ".film": ("ink",), "footer": ("marsh",)}.items():
+    ring = re.search(re.escape(place) + r"[^{}]*\{ --ring: var\(--(\w+)\)", css)
+    for ground in grounds:
+        check(f"the focus ring is seen on {ground} in {place}", ring and contrast(colour[ring[1]], colour[ground]) >= 3)
+check("the ring is what focus shows", ":focus-visible { outline: 3px solid var(--ring" in css)
+border = re.search(r"input\[type=search\] \{[^}]*border: 1px solid (#[0-9a-f]{6})", css)
+check("the search box's example text is readable", "::placeholder { color: var(--moss); opacity: 1; }" in css and contrast(colour["moss"], colour["paper"]) >= 4.5)
+check("the search box has a border that is seen", border and min(contrast(border[1], colour[g]) for g in ("paper", "fog")) >= 3)
 
 print("\n".join("FAIL " + f for f in failed) or "site: all checks passed")
 sys.exit(1 if failed else 0)

@@ -219,7 +219,7 @@ fun SharedDialog(hub: Hub, i: ShareIn) {
             else if (i.error != null) { if (!i.taken) TextButton(onClick = { hub.sharing.fetch() }, enabled = !busy) { Text("Try again") } }
             else TextButton(onClick = { hub.sharing.fetch() }, enabled = !busy) { Text("Open") }
         },
-        dismissButton = { TextButton(onClick = { hub.sharing.dismiss() }, enabled = !busy || got == null) { Text(if (got != null || i.taken) "Throw away" else "Not now") } },
+        dismissButton = { TextButton(onClick = { hub.sharing.dismiss() }, enabled = !busy) { Text(if (got != null || i.taken) "Throw away" else "Not now") } },
     )
 }
 

@@ -20,12 +20,16 @@ use tao::event_loop::EventLoopProxy;
 
 /// wisp's own shortcuts, all with Cmd: (menu, title, word for `App::menu`, key). A menu item's tag
 /// is its place in this list, which is how a click finds its word.
-const SHORTCUTS: [(&str, &str, &str, &str); 20] = [
+const SHORTCUTS: [(&str, &str, &str, &str); 24] = [
     ("View", "Reload Page", "reload", "r"),
     ("View", "Zoom In", "zoomin", "="),
     ("View", "Zoom Out", "zoomout", "-"),
     ("View", "Actual Size", "zoom0", "0"),
     ("View", "Find in Page…", "find", "f"),
+    ("View", "Print…", "print", "p"),
+    ("Go", "Copy Page Link", "copylink", "C"),
+    ("View", "Run or Stop Script on This Page", "press", ""),
+    ("View", "Show or Hide Console", "console", ""),
     ("Go", "Switch Profile…", "switcher", "k"),
     ("Go", "Open Location…", "address", "l"),
     ("Go", "Back", "back", "["),
@@ -42,6 +46,9 @@ const SHORTCUTS: [(&str, &str, &str, &str); 20] = [
     ("Go", "Awake Profile 8", "nth8", "8"),
     ("Go", "Awake Profile 9", "nth9", "9"),
 ];
+
+/// AppKit's character for the F12 key.
+const F12: &str = "\u{F70F}";
 
 define_class!(
     // SAFETY: NSObject has no subclassing requirements, and `Target` has no `dealloc`.
@@ -94,6 +101,15 @@ pub fn install(proxy: EventLoopProxy<Msg>) {
             })
             .collect()
     };
+    // The console's item has a key of another kind, and two more that only the hidden items below it hold.
+    let console = |key: &str, mods: Mods| {
+        let place = SHORTCUTS.iter().position(|(_, _, word, _)| *word == "console").unwrap_or(SHORTCUTS.len());
+        let item = item(mtm, "Show or Hide Console", sel!(wispShortcut:), key, mods);
+        item.setTag(place as isize);
+        // SAFETY: as above.
+        unsafe { item.setTarget(Some(target)) };
+        item
+    };
     let cmd = Mods::Command;
     let none = Mods::empty();
     let bar = NSMenu::new(mtm);
@@ -124,6 +140,14 @@ pub fn install(proxy: EventLoopProxy<Msg>) {
         item(mtm, "Select All", sel!(selectAll:), "a", cmd),
     ]);
     let mut view = ours("View");
+    view.pop(); // the console, which comes next with its own keys
+    view.push(console("i", cmd | Mods::Option));
+    for (key, mods) in [(F12, none), ("i", Mods::Control | Mods::Option)] {
+        let more = console(key, mods);
+        more.setHidden(true);
+        more.setAllowsKeyEquivalentWhenHidden(true);
+        view.push(more);
+    }
     view.push(NSMenuItem::separatorItem(mtm));
     view.push(item(mtm, "Enter Full Screen", sel!(toggleFullScreen:), "f", cmd | Mods::Control));
     add_menu(&bar, "View", &view);

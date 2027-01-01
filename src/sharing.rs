@@ -558,6 +558,7 @@ impl App {
             // WebView2 refuses to open a folder it has open with others.
             .with_autoplay(self.bench)
             .with_javascript_disabled()
+            .with_devtools(false)
             .with_on_page_load_handler(move |event, url| {
                 if matches!(event, PageLoadEvent::Finished) {
                     let _ = tx.send_event(Msg::PorterAt(id, url));
@@ -571,7 +572,7 @@ impl App {
         #[cfg(windows)]
         let builder = {
             use wry::WebViewBuilderExtWindows;
-            builder.with_profile_name(super::webview2_name(&dir)?).with_additional_browser_args(args)
+            builder.with_profile_name(super::webview2_name(&dir)?).with_additional_browser_args(args).with_browser_extensions_enabled(true)
         };
         let view = self.host.attach(builder)?;
         #[cfg(windows)]
@@ -718,7 +719,7 @@ impl App {
         let js = if round.writing {
             let items: Vec<String> = items.iter().map(|(k, v)| format!("[{},{}]", js_string(k), js_string(v))).collect();
             // Only on the site it belongs to, whatever page came up.
-            format!("(o=>{{let r='ok';try{{if(location.origin==={})for(const [k,v] of o)localStorage.setItem(k,v)}}catch(e){{r='full'}}return JSON.stringify([location.origin,r])}})([{}])", js_string(origin), items.join(","))
+            format!("(o=>{{let r='ok';try{{if(location.origin==={}){{localStorage.clear();for(const [k,v] of o)localStorage.setItem(k,v)}}}}catch(e){{r='full'}}return JSON.stringify([location.origin,r])}})([{}])", js_string(origin), items.join(","))
         } else {
             READ_SITE.to_string()
         };
@@ -788,6 +789,9 @@ impl App {
                 // It may have been in this folder before: a login it has left since must not come back.
                 #[cfg(windows)]
                 let _ = crate::win::drop_cookies(&porter.view);
+                // Nor what a site has deleted from its storage since. Refused, each site is still emptied as it is written.
+                #[cfg(windows)]
+                let _ = crate::win::drop_saved(&porter.view, SITE_LIMIT);
                 cookies.retain(|c| c.expires == 0 || c.expires > now());
                 let refused = cookies.len() - put_cookies(&porter.view, &cookies)?;
                 self.begin(id, &name, porter, got, true, Then::Moved { wake, seen, lost: missed, refused, to })
@@ -944,8 +948,8 @@ impl App {
         let Some(choice) = self.sharing.choice.clone() else { return Ok(()) };
         let id = self.share_turn();
         // An awake profile's address is newer than the one in its folder.
-        if let Some(url) = self.live.get(name).and_then(|p| p.view.url().ok()).filter(|u| u.starts_with("http")) {
-            let _ = fs::write(self.root.join(name).join("last_url"), url);
+        if let Some(url) = self.live.get(name).and_then(super::Profile::address).filter(|u| u.starts_with("http")) {
+            let _ = network::write_atomic(&self.root.join(name).join("last_url"), url.as_bytes(), false);
         }
         if !choice.logins {
             return self.share_send(id, name, &choice, Vec::new(), Vec::new(), &[]);
@@ -1263,7 +1267,7 @@ impl App {
         self.sweep_ghosts();
         let name = (1..1000)
             .map(|n| if n == 1 { got.name.clone() } else { format!("{}-{n}", got.name.chars().take(60).collect::<String>()) })
-            .find(|n| !self.root.join(n).exists())
+            .find(|n| !self.root.join(n).exists() && !super::device_path(&self.root.join(n)))
             .ok_or("There are too many profiles with that name.")?;
         let dir = self.root.join(&name);
         fs::create_dir_all(&dir)?;

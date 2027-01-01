@@ -241,8 +241,10 @@ impl Files {
 
     pub fn item(&self, name: Option<String>) -> Item {
         let dir = self.dir(name.as_deref());
-        let id = self.id_in(&dir);
-        let (version, mark, waits, used) = head(&dir).map_or_else(Default::default, |(h, _)| (h.version, h.mark, h.waits, h.used));
+        // Read once: the sidebar asks this of every profile each time it is drawn.
+        let (held, kept) = head(&dir).unzip();
+        let id = self.id_with(&dir, kept);
+        let (version, mark, waits, used) = held.map_or_else(Default::default, |h| (h.version, h.mark, h.waits, h.used));
         // Not to be read now: then it may have changed. Taken for unchanged, it could go from this device unsent.
         let letters = network::text_kept(&dir.join(CHANGED)).map_or_else(|_| "sl".to_string(), Option::unwrap_or_default);
         let sending = fs::read_to_string(dir.join(SENDING)).ok().and_then(|t| t.split_once(' ').and_then(|(v, m)| Some((v.parse().ok()?, m.split(' ').map(str::to_string).collect()))));
@@ -257,11 +259,16 @@ impl Files {
 
     /// The id of the record of folder `dir`. Empty: it has none yet.
     fn id_in(&self, dir: &Path) -> String {
+        self.id_with(dir, head(dir).map(|h| h.1))
+    }
+
+    /// The same, with the id its record's head gave.
+    fn id_with(&self, dir: &Path, kept: Option<String>) -> String {
         if *dir == self.dir(None) {
             return COMMON.to_string();
         }
         let own = || fs::read_to_string(dir.join(ID)).unwrap_or_default();
-        Some(head(dir).map_or_else(own, |h| h.1)).filter(|id| account::valid_id(id)).unwrap_or_default()
+        Some(kept.unwrap_or_else(own)).filter(|id| account::valid_id(id)).unwrap_or_default()
     }
 
     /// The folder of record `id`. None: it was deleted meanwhile, or never here.
@@ -460,6 +467,16 @@ impl Files {
         }
     }
 
+    /// The user cleared the profile's data: nothing that waits for it, or was kept for it, may come back.
+    #[cfg(target_os = "macos")]
+    pub fn cleared(&self, name: &str) -> io::Result<()> {
+        self.placed(name)?;
+        match fs::remove_file(self.root.join(name).join(MISSED)) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    }
+
     /// The sites whose saved data the browser did not take when the profile was put in place: that they
     /// have nothing now is no reason to erase what the account has.
     pub fn missed(&self, name: &str) -> Vec<String> {
@@ -522,7 +539,7 @@ impl Files {
     pub fn free(&self, name: &str) -> io::Result<String> {
         (1..5000)
             .map(|n| if n == 1 { name.to_string() } else { format!("{}-{n}", name.chars().take(59).collect::<String>()) })
-            .find(|n| !self.root.join(n).exists())
+            .find(|n| !self.root.join(n).exists() && !crate::device_path(&self.root.join(n)))
             .ok_or_else(|| io::Error::other("There are too many profiles with that name."))
     }
 
@@ -545,7 +562,13 @@ impl Files {
         let mut name = got.name.clone();
         // On a disk that takes "Work" for "work", this profile's own folder is no other one's.
         let own = mine.as_ref().is_some_and(|m| m.eq_ignore_ascii_case(&name)) && !self.names().contains(&name);
-        if mine.as_ref() != Some(&name) && !own && self.root.join(&name).exists() {
+        if crate::device_path(&self.root.join(&name)) {
+            // No folder can have that name here: the one it was given before, or a free one.
+            name = match &mine {
+                Some(mine) => mine.clone(),
+                None => self.free(&name)?,
+            };
+        } else if mine.as_ref() != Some(&name) && !own && self.root.join(&name).exists() {
             let free = self.free(&name)?;
             // The one that is on the server keeps its name; one that only this device knows gives way.
             if self.item(Some(name.clone())).version == 0 {
@@ -1630,6 +1653,26 @@ mod tests {
         assert_eq!(a.all(), b.all());
     }
 
+    /// Windows keeps these names for devices; a profile can have one, also one made on another computer.
+    #[test]
+    fn a_profile_named_as_windows_names_a_device_arrives_like_any_other() {
+        let (wire, data) = (Fake::default(), account::random());
+        let mut a = Device::new("a", data).with(&wire, "active");
+        // One made on a computer where the name is like any other: its folder here has another, its record that one.
+        a.sign_in("old", "x");
+        synced(a.sync(&wire, Goal::Quiet));
+        let item = a.files.item(Some("old".into()));
+        let held = a.files.held(Some("old")).unwrap();
+        let text = Shared::from_json(&account::open_record(&data, &item.id, held.version, &held.sealed).unwrap()).unwrap();
+        let text = Shared { name: "nul".into(), ..text }.to_json();
+        let b = Device::new("b", data);
+        let name = b.files.receive(&item.id, &held, &text, &mut |_, _| panic!("nothing to rename")).unwrap();
+        assert_eq!(name, if cfg!(windows) { "nul-2" } else { "nul" });
+        assert!(b.files.root.join(&name).join(CHANGED).exists() == cfg!(windows), "the account is not told its name here");
+        // The newer version of it stays the same profile.
+        assert_eq!(b.files.receive(&item.id, &held, &text, &mut |_, _| panic!("renamed again")).unwrap(), name);
+    }
+
     #[test]
     fn hundreds_of_profiles_arrive() {
         let (wire, data) = (Fake::default(), account::random());
@@ -2116,6 +2159,17 @@ mod tests {
         }
     }
 
+    /// The list is as it should be, and only the download is an older copy.
+    #[test]
+    fn an_older_copy_of_the_bookmarks_that_comes_as_the_newest_is_refused() {
+        let wire = Fake::default();
+        let (mut a, (_, bytes, _)) = saved_twice(&wire);
+        let had = a.files.item(None).version;
+        wire.kept.lock().unwrap().records.insert(COMMON.into(), (had + 1, bytes, false));
+        named(a.sync(&wire, Goal::Full));
+        assert_eq!((marks(&a), a.files.item(None).version), (vec!["new".to_string()], had));
+    }
+
     #[test]
     fn a_server_that_is_right_again_is_believed_again() {
         let wire = Fake::default();
@@ -2502,6 +2556,105 @@ mod tests {
             synced(b.sync(wire, Goal::Full));
             assert_eq!(b.all(), pairs(&[("new", "n"), ("old", "1"), ("same", "s")]), "cut {cut}");
         });
+    }
+
+    /// Three devices take turns with one account, in an order nobody thought of: sign in, rename, delete, back up, be
+    /// killed at any step, take over with or without the one before hearing of it. Whatever was signed in last on
+    /// some device, and not deleted there, is there in the end.
+    #[test]
+    fn whatever_the_order_the_last_sign_ins_are_kept() {
+        let first: u64 = std::env::var("WISP_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(1);
+        let many: u64 = std::env::var("WISP_SEEDS").ok().and_then(|s| s.parse().ok()).unwrap_or(40);
+        for seed in first..first + many {
+            let mut state = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+            let mut dice = |sides: u64| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                (state >> 20) % sides
+            };
+            let wire = Fake::default();
+            let mut all: Vec<Device> = ["a", "b", "c"].iter().map(|n| Device::new(&format!("{n}0"), [9; 32])).collect();
+            wire.login(&all[0].token, "active");
+            let (mut now, mut turn, mut value) = (0, 0, 0);
+            let mut kept = std::collections::BTreeSet::new();
+            let mut log: Vec<String> = Vec::new();
+            for _ in 0..30 {
+                let names = all[now].files.names();
+                let some = (!names.is_empty()).then(|| names[dice(names.len().max(1) as u64) as usize].clone());
+                match (dice(12), some) {
+                    (0..=2, _) | (_, None) => {
+                        let name = format!("p{}", dice(6));
+                        if names.contains(&name) {
+                            all[now].open(&name);
+                            kept.remove(&all[now].login(&name));
+                        }
+                        value += 1;
+                        log.push(format!("{now} signs {name} in: v{value}"));
+                        all[now].sign_in(&name, &format!("v{value}"));
+                        kept.insert(format!("v{value}"));
+                    }
+                    (3, Some(name)) => {
+                        let new = format!("p{}", dice(9));
+                        if !names.contains(&new) {
+                            log.push(format!("{now} renames {name} to {new}"));
+                            all[now].files.rename(&name, &new).unwrap();
+                            all[now].files.note(Some(&new), "s").unwrap();
+                        }
+                    }
+                    (4, Some(name)) => {
+                        kept.remove(&all[now].login(&name));
+                        log.push(format!("{now} deletes {name}"));
+                        all[now].files.deleting(&name).unwrap();
+                        all[now].remove(name).unwrap();
+                    }
+                    (5..=7, _) => {
+                        // Killed after so many steps, or not at all.
+                        let cut = if dice(2) == 0 { dice(40) as i64 } else { i64::MAX };
+                        let fuse = Arc::new(AtomicI64::new(cut));
+                        all[now].files.fuse = fuse.clone();
+                        *wire.fuse.lock().unwrap() = Some(fuse.clone());
+                        let goal = if dice(2) == 0 { Goal::Quiet } else { Goal::Full };
+                        let end = all[now].sync(&wire, goal).is_ok();
+                        fuse.store(i64::MAX, SeqCst);
+                        all[now].files.empty_trash();
+                        all[now].files.wake();
+                        log.push(format!("{now} syncs, cut {cut}, whole {end}"));
+                    }
+                    _ => {
+                        let next = (now + 1 + dice(2) as usize) % 3;
+                        wire.set(&all[now].token, "replaced");
+                        turn += 1;
+                        all[next].token = format!("{:_<43}", format!("t{turn}"));
+                        wire.login(&all[next].token, "active");
+                        // It gets what the account has, before or after the other one gives up what it has.
+                        let before = dice(2) == 0;
+                        if before {
+                            synced(all[next].sync(&wire, Goal::Full));
+                        }
+                        let hears = dice(3) > 0;
+                        if hears && matches!(all[now].sync(&wire, Goal::Look), Ok(End::Replaced(..))) {
+                            all[now].leave().unwrap();
+                        }
+                        synced(all[next].sync(&wire, Goal::Full));
+                        log.push(format!("{next} takes over from {now}, first {before}, told {hears}"));
+                        now = next;
+                    }
+                }
+            }
+            // Each logs in once more and backs up, so that all there is comes to one.
+            for d in (0..3).chain([0]) {
+                wire.set(&all[now].token, "replaced");
+                turn += 1;
+                all[d].token = format!("{:_<43}", format!("t{turn}"));
+                wire.login(&all[d].token, "active");
+                synced(all[d].sync(&wire, Goal::Full));
+                now = d;
+            }
+            let there: Vec<String> = all[now].all().into_iter().map(|(_, v)| v).collect();
+            let lost: Vec<&String> = kept.iter().filter(|v| !there.contains(v)).collect();
+            assert!(lost.is_empty(), "seed {seed}: {lost:?} is nowhere, there is {:?}\n{}", all[now].all(), log.join("\n"));
+        }
     }
 
     #[test]

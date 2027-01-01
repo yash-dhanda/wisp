@@ -8,7 +8,20 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
-                NavigationLink("Userscripts…") { ScriptListView(scripts: hub.scripting) }
+                NavigationLink("Userscripts…") { ScriptListView(scripts: hub.scripting, find: {
+                    hub.go("https://greasyfork.org")
+                    dismiss()
+                }) }
+                ScriptButtonSection(button: hub.scriptButton)
+                Section {
+                    NavigationLink("Downloads…") { DownloadsView() }
+                    Toggle("Search with Google", isOn: Binding(get: { hub.state.google }, set: { hub.setGoogle($0) }))
+                    Toggle("Pull down to refresh", isOn: Binding(get: { hub.state.pull }, set: { hub.setPull($0) }))
+                } header: {
+                    Text("Browsing")
+                } footer: {
+                    Text("Search is DuckDuckGo unless Google is chosen.")
+                }
 
                 AccountSection()
                 DnsSection()

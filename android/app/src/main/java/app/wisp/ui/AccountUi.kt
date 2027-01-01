@@ -30,6 +30,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,6 +49,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import app.wisp.AccountState
 import app.wisp.Hub
+import app.wisp.SCRIPT_BUTTON_ABOUT
 import app.wisp.plural
 
 private const val WARNING = "Anyone who logs in to this account gets all your profiles, already signed in to your sites. Do not share it."
@@ -144,6 +146,10 @@ fun AccountScreen(hub: Hub, a: AccountState, profiles: Int, onCopy: (String) -> 
                     val differ = (new || forgot) && again.isNotEmpty() && again != password
                     if (differ) Text("The two passwords differ.", color = MaterialTheme.colorScheme.error)
                     a.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                    if (!forgot) {
+                        val state by hub.state.collectAsState()
+                        Toggle("Have the script button", "wisp has a script button by the page's controls. $SCRIPT_BUTTON_ABOUT", state.scriptButton) { hub.setScriptButton(it) }
+                    }
                     Button(
                         onClick = { if (new) account.signUp(user, password) else if (forgot) account.recover(user, code, password) else account.logIn(user, password) },
                         enabled = user.isNotBlank() && password.isNotEmpty() && (!(new || forgot) || again == password) && (!forgot || code.isNotBlank()),

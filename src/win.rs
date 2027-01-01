@@ -413,6 +413,26 @@ pub fn drop_cookies(view: &wry::WebView) -> windows_core::Result<()> {
     unsafe { view.webview().cast::<ICoreWebView2_2>()?.CookieManager()?.DeleteAllCookies() }
 }
 
+/// Remove what every site has in local storage in this webview's profile, and wait until it is gone.
+pub fn drop_saved(view: &wry::WebView, limit: std::time::Duration) -> Result<(), String> {
+    use webview2_com::{ClearBrowsingDataCompletedHandler, Microsoft::Web::WebView2::Win32::*};
+    use windows_core::Interface;
+    use wry::WebViewExtWindows;
+    let (tx, rx) = std::sync::mpsc::channel();
+    // SAFETY: COM calls on the thread that made the webview.
+    let ask = || unsafe {
+        view.webview().cast::<ICoreWebView2_13>()?.Profile()?.cast::<ICoreWebView2Profile2>()?.ClearBrowsingData(
+            COREWEBVIEW2_BROWSING_DATA_KINDS_LOCAL_STORAGE,
+            &ClearBrowsingDataCompletedHandler::create(Box::new(move |done| {
+                let _ = tx.send(done);
+                Ok(())
+            })),
+        )
+    };
+    ask().map_err(|e| e.to_string())?;
+    wait(&rx, limit).ok_or("the browser did not answer")?.map_err(|e| e.to_string())
+}
+
 /// Put one cookie into this webview's profile.
 pub fn set_cookie(view: &wry::WebView, c: &crate::share::Cookie) -> windows_core::Result<()> {
     use webview2_com::Microsoft::Web::WebView2::Win32::*;
@@ -470,6 +490,118 @@ pub fn proxy_login(view: &wry::WebView, proxy: &Proxy) -> windows_core::Result<(
     let mut token = 0;
     // SAFETY: COM call on the thread that made the webview, as wry makes them.
     unsafe { view.webview().cast::<ICoreWebView2_10>()?.add_BasicAuthenticationRequested(&handler, &mut token) }
+}
+
+/// Reading a file for wisp as a profile, over its connection and without touching its page: a site can
+/// forbid its page everything, also to fetch the files a userscript needs, as GitHub's raw files do.
+/// The browser's own loader (the DevTools one) is under no page's rules.
+pub mod read {
+    use crate::{json, network};
+    use webview2_com::{CallDevToolsProtocolMethodCompletedHandler, Microsoft::Web::WebView2::Win32::ICoreWebView2};
+    use windows_core::HSTRING;
+    use wry::WebViewExtWindows;
+
+    /// Type and bytes, or why not.
+    pub type Answer = Result<(String, Vec<u8>), String>;
+    type Done = Box<dyn FnOnce(Answer)>;
+
+    /// One question to the browser; `then` gets its answer on this thread.
+    fn call(view: &ICoreWebView2, method: &str, ask: String, then: impl FnOnce(Result<json::Json, String>) + 'static) {
+        let then = std::rc::Rc::new(std::cell::Cell::new(Some(then)));
+        let answered = then.clone();
+        let handler = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |error, answer| {
+            if let Some(then) = answered.take() {
+                then(error.map_err(|e| e.message()).and_then(|()| json::parse(&answer).ok_or("the browser's answer cannot be read".into())));
+            }
+            Ok(())
+        }));
+        // SAFETY: COM call on the thread that made the webview, with strings that outlive it.
+        if let Err(e) = unsafe { view.CallDevToolsProtocolMethod(&HSTRING::from(method), &HSTRING::from(ask), &handler) }
+            && let Some(then) = then.take()
+        {
+            then(Err(e.message()));
+        }
+    }
+
+    /// Ask for `url`, at most `limit` bytes of it. With `cookies` the profile's own go with the request.
+    pub fn file(view: &wry::WebView, url: &str, cookies: bool, limit: usize, done: impl FnOnce(Answer) + 'static) {
+        let (view, url, done) = (view.webview(), crate::userscripts::js_string(url), Box::new(done) as Done);
+        call(&view.clone(), "Page.getFrameTree", "{}".into(), move |tree| {
+            let frame = match tree {
+                Ok(tree) => tree.get("frameTree").and_then(|t| t.get("frame")).and_then(|f| f.get("id")).and_then(|i| i.str()).map(String::from),
+                Err(why) => return done(Err(why)),
+            };
+            let Some(frame) = frame else { return done(Err("the page is not there".into())) };
+            let ask = format!(
+                r#"{{"frameId":{},"url":{url},"options":{{"disableCache":true,"includeCredentials":{cookies}}}}}"#,
+                crate::userscripts::js_string(&frame)
+            );
+            call(&view.clone(), "Network.loadNetworkResource", ask, move |answer| {
+                let answer = match answer {
+                    Ok(answer) => answer,
+                    Err(why) => return done(Err(why)),
+                };
+                let Some(got) = answer.get("resource") else { return done(Err("the browser gave nothing".into())) };
+                let status = got.get("httpStatusCode").and_then(|s| s.num()).unwrap_or(0.0) as u32;
+                let kind = match got.get("headers") {
+                    Some(json::Json::Obj(all)) => all.iter().find(|(name, _)| name.eq_ignore_ascii_case("content-type")).and_then(|(_, v)| v.str()),
+                    _ => None,
+                };
+                let kind = kind.and_then(|k| k.split(';').next()).unwrap_or("application/octet-stream").trim().to_string();
+                let stream = got.get("stream").and_then(|s| s.str()).map(String::from);
+                let why = if status >= 300 {
+                    Some(format!("the site answered {status}"))
+                } else if got.get("success").and_then(|s| s.bool()) != Some(true) {
+                    Some(got.get("netErrorName").and_then(|e| e.str()).unwrap_or("it could not be fetched").to_string())
+                } else {
+                    None
+                };
+                match (why, stream) {
+                    (None, Some(stream)) => rest(view, stream, limit, Vec::new(), Box::new(move |bytes| done(bytes.map(|b| (kind, b))))),
+                    (why, stream) => {
+                        if let Some(stream) = stream {
+                            close(&view, &stream);
+                        }
+                        done(Err(why.unwrap_or_else(|| "it came back empty".into())))
+                    }
+                }
+            });
+        });
+    }
+
+    fn close(view: &ICoreWebView2, stream: &str) {
+        call(view, "IO.close", format!(r#"{{"handle":{}}}"#, crate::userscripts::js_string(stream)), |_| {});
+    }
+
+    /// The bytes of `stream`, one piece after another.
+    fn rest(view: ICoreWebView2, stream: String, limit: usize, mut so_far: Vec<u8>, done: Box<dyn FnOnce(Result<Vec<u8>, String>)>) {
+        let ask = format!(r#"{{"handle":{},"size":1048576}}"#, crate::userscripts::js_string(&stream));
+        call(&view.clone(), "IO.read", ask, move |answer| {
+            let piece = answer.and_then(|a| {
+                let data = a.get("data").and_then(|d| d.str()).ok_or("a piece of it is missing")?;
+                let bytes = match a.get("base64Encoded").and_then(|b| b.bool()) {
+                    Some(true) => network::unbase64(data).ok_or("a piece of it cannot be read")?,
+                    _ => data.as_bytes().to_vec(),
+                };
+                Ok((bytes, a.get("eof").and_then(|e| e.bool()) == Some(true)))
+            });
+            let fail = match piece {
+                Ok((bytes, end)) => {
+                    so_far.extend(bytes);
+                    if so_far.len() > limit {
+                        Some("it is too big".to_string())
+                    } else if end {
+                        None
+                    } else {
+                        return rest(view, stream, limit, so_far, done);
+                    }
+                }
+                Err(why) => Some(why),
+            };
+            close(&view, &stream);
+            done(fail.map_or(Ok(so_far), Err));
+        });
+    }
 }
 
 /// How many addresses `no_other_apps` has kept from another app, for `--apptest`.

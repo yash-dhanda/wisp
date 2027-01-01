@@ -1,3 +1,33 @@
+# Release notes: Mac 0.5.0
+
+Not released. Built from e76570b and packed as `site/mac/wisp-macos-arm64.zip` (sha256 4273eba03930). The shorter form is `MAC` in `site/build.py`. Tested with unit tests, `--selftest` and `--apptest`, not by hand as the normal app. Not notarized. The Mac blocks ads from its shorter list only, not the 92,000-host one.
+
+---
+
+**A developer console, a script button, and more of what the Android app does.**
+
+- **Developer console:** F12, Cmd+Option+I or Ctrl+Option+I, or the menu, opens the web engine's own console for the page on screen.
+- **Script button,** in the sidebar and the menu bar. It does nothing until you click it or add a website. Where it runs, every 2 seconds it enables the first disabled button and presses the first button on the page, also **Buy, Send or Delete**. A click runs it in that profile until you leave that site or the profile sleeps; click again to stop. It does not run in frames.
+- **Websites where it always runs:** paste a link and it runs on that host, with or without `www.`, in every profile. The list stays on this Mac.
+- The log in and account screens ask whether you want the button, with the switch on. Off takes it away and the list does nothing. You can change it in settings.
+
+- **Search:** `!yt cats` searches YouTube; `!g`, `!ddg`, `!gh`, `!w`, `!r`, `!maps` and `!amz` work the same way. "Search with Google" makes Google search plain words.
+- **Pages and profiles:** choose the page new profiles start on, move a page to another profile with "Open this page in", and clear a profile's data to sign it out of every site.
+- View > Print (Cmd+P) prints or saves as PDF. Go > Copy Page Link (Cmd+Shift+C) copies the address without tracking parts.
+- A site that asks for a name and password with a box of its own is now asked in the sidebar.
+
+**Fixed**
+
+- **Proxy:** a profile opened again under other capitals ("work" and "Work") was opened twice, and a proxy given to one did not reach the other. Both are now the same profile.
+- A page could show another site's address over its own content, by asking for that site and getting no answer. The address shown is now that of the page on screen.
+- Closing wisp while a file is downloading now says so first.
+- A full disk no longer empties a profile's last page, the list of awake profiles or the zoom.
+- A profile can be renamed to the same name in other capitals.
+
+**Install:** for Apple Silicon Macs with macOS 14 or newer. wisp is not notarized by Apple, so macOS blocks it when you first open it. **To update**, quit wisp and replace the old app with the new one. Your profiles stay. The app does not look for updates.
+
+---
+
 # Release notes: Mac 0.4.1
 
 Built from 90feb58 and packed as `site/mac/wisp-macos-arm64.zip`. Published 2027-01-01 with Yash's yes. The shorter form is `MAC` in `site/build.py`. Not notarized; tested with `--selftest` and `--apptest`, not by hand as the normal app.

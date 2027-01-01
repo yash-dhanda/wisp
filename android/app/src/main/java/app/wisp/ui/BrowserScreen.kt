@@ -12,6 +12,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -32,6 +33,10 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.IconToggleButton
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -80,9 +85,11 @@ fun BrowserScreen(hub: Hub, s: HubState, onSwitcher: () -> Unit, onBattery: () -
     var editing by remember(s.active) { mutableStateOf(false) } // a switch of profile closes the address box
     var typed by remember { mutableStateOf("") } // what the address box holds once the user changes it
     var finding by remember { mutableStateOf(false) }
+    var console by rememberSaveable { mutableStateOf(false) }
+    var consoleHeight by rememberSaveable { mutableStateOf(260f) } // in dp
     val active = s.active
     // Back closes the address box or the find bar before it goes back a page.
-    BackHandler(editing || finding) { if (editing) editing = false else { finding = false; hub.findClear() } }
+    BackHandler(editing || finding || console) { if (editing) editing = false else if (finding) { finding = false; hub.findClear() } else console = false }
     val ctx = LocalContext.current
     val frame = remember { FrameLayout(ctx) } // the page goes in here; the pull-to-refresh layout wraps it
     val pullSeen = remember { booleanArrayOf(false) } // the reload a pull started has been seen loading
@@ -91,6 +98,10 @@ fun BrowserScreen(hub: Hub, s: HubState, onSwitcher: () -> Unit, onBattery: () -
     Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding().then(if (covered) Modifier.clearAndSetSemantics {} else Modifier)) {
         UpdateBar(hub, s)
         if (finding) FindBar(hub) { finding = false; hub.findClear() }
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+        // The console takes the bottom of the page's room; the page above stays usable, at least a quarter of it.
+        val most = maxHeight.value * 0.75f
+        Column {
         Box(Modifier.weight(1f).fillMaxWidth()) {
             AndroidView(factory = { c ->
                 SwipeRefreshLayout(c).apply {
@@ -115,6 +126,13 @@ fun BrowserScreen(hub: Hub, s: HubState, onSwitcher: () -> Unit, onBattery: () -
                 }
                 srl.importantForAccessibility = if (covered) View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS else View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
             }, modifier = Modifier.fillMaxSize())
+        }
+        if (console && active != null) ConsolePanel(
+            hub, active, Modifier.fillMaxWidth().height(consoleHeight.coerceIn(minOf(120f, most), most).dp),
+            onDrag = { dp -> consoleHeight = (consoleHeight.coerceIn(minOf(120f, most), most) - dp).coerceIn(minOf(120f, most), most) },
+            onClose = { console = false },
+        )
+        }
         }
         s.message?.let { Banner(it) { hub.dismissMessage() } }
         if (editing && active != null) {
@@ -158,6 +176,13 @@ fun BrowserScreen(hub: Hub, s: HubState, onSwitcher: () -> Unit, onBattery: () -
                     }
                 }
             }
+            // The script button, like an extension's: lit while it runs on the page on screen.
+            if (s.scriptButton && !editing) IconToggleButton(
+                checked = s.scriptRunning, onCheckedChange = { hub.toggleScriptButton() },
+                enabled = active != null && s.sites[active]?.startsWith("http") == true,
+                colors = IconButtonDefaults.iconToggleButtonColors(checkedContainerColor = MaterialTheme.colorScheme.primary, checkedContentColor = MaterialTheme.colorScheme.onPrimary),
+                modifier = Modifier.semantics { stateDescription = if (s.scriptRunning) "Running" else "Off" },
+            ) { Icon(Icons.Filled.PlayArrow, "Script button") }
             // The switcher button shows how many profiles are awake, like a browser's tab count.
             // Tap: the switcher. Hold: straight back to the profile used before this one.
             Box(
@@ -171,7 +196,7 @@ fun BrowserScreen(hub: Hub, s: HubState, onSwitcher: () -> Unit, onBattery: () -
                     Text(if (s.live.size > 99) ":D" else s.live.size.toString(), fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium)
                 }
             }
-            Menu(hub, s, onFind = { finding = true }, onBattery = onBattery, onShare = onShare, onElsewhere = onElsewhere, onDownloads = onDownloads, onPrint = onPrint, onDefault = onDefault)
+            Menu(hub, s, onFind = { finding = true }, onConsole = { console = true }, onBattery = onBattery, onShare = onShare, onElsewhere = onElsewhere, onDownloads = onDownloads, onPrint = onPrint, onDefault = onDefault)
         }
     }
 }

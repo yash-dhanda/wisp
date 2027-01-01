@@ -198,6 +198,18 @@ class AppTest {
         send(MotionEvent.ACTION_UP, to)
     }
 
+    /** Drag what is labelled `label` by `dp` up (negative) or down. */
+    private fun dragFrom(label: String, dp: Int) {
+        var box = Rect()
+        waitFor("$label on the screen") { nodes(true, web = false).firstOrNull { it.label() == label }?.let { box = Rect().also(it::getBoundsInScreen) } != null }
+        val down = SystemClock.uptimeMillis(); val x = box.left + 40f; val from = box.exactCenterY(); val by = dp * activity.resources.displayMetrics.density
+        fun send(action: Int, y: Float) = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x, y, 0).let { it.source = InputDevice.SOURCE_TOUCHSCREEN; ui.injectInputEvent(it, true); it.recycle() }
+        send(MotionEvent.ACTION_DOWN, from)
+        for (i in 1..20) { SystemClock.sleep(14); send(MotionEvent.ACTION_MOVE, from + by * i / 20) }
+        send(MotionEvent.ACTION_UP, from + by)
+        SystemClock.sleep(300)
+    }
+
     private fun fresh(name: String, path: String = "/page-$name", spec: ProxySpec? = null) {
         main { hub.profiles.create(name); hub.profiles.setLastUrl(name, if (path.startsWith("http")) path else stage.near(path)); spec?.let { assertNull(hub.setProxy(name, it)) }; hub.open(name) }
         waitFor("$name to open") { state.active == name }
@@ -340,6 +352,14 @@ class AppTest {
         assertEquals("gamma", main { hub.sharing.incoming?.got?.name })
         assertEquals(2, main { hub.sharing.incoming?.of })
         main { hub.sharing.dismiss(); hub.sharing.dismiss() }
+    }
+
+    /** The server deletes it as it hands it over: a "Not now" while it is on its way must not throw away the only copy. */
+    @Test fun b_notNowWhileALinkIsBeingOpenedLosesNothing() {
+        val link = linkOf("alpha")
+        main { assertTrue(hub.sharing.offer(link)); hub.sharing.fetch(); hub.sharing.dismiss() }
+        waitFor("what is in it") { state.shareIn?.got != null }
+        main { hub.sharing.dismiss() }
     }
 
     @Test fun b_aShareThatCouldNotBeAddedIsStillThereAfterARestart() {
@@ -641,6 +661,58 @@ class AppTest {
         waitFor("the page without it") { stage.saw("/page-off").isNotEmpty() }
         SystemClock.sleep(1_000)
         assertEquals(2, stage.saw("/script").size)
+    }
+
+    @Test fun h_theConsoleAndTheScriptButtonOnScreen() {
+        fresh("tool", "/button")
+        waitFor("the page") { stage.saw("/button").isNotEmpty() && "tool" !in state.loading }
+        main { hub.scripts.install("// ==UserScript==\n// @name Menu test\n// @match *://*/*\n// @grant GM_registerMenuCommand\n// ==/UserScript==\nGM_registerMenuCommand('Say so from the menu',function(){document.title='said'});", "", "") }
+        main { hub.sleep("tool"); hub.open("tool") }
+        SystemClock.sleep(1_500)
+        tap("Menu"); waitFor("the menu, scrolled to the script's line") { shows("Say so from the menu") || nodes(true).lastOrNull { it.isScrollable && it.className != "android.webkit.WebView" }?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD).let { false } }
+        shot("60-menu-script")
+        tap("Say so from the menu")
+        waitFor("the command to run") { main { hub.pageOf("tool")!!.title } == "said" }
+        fun pageHeight() = main { hub.pageOf("tool")!!.height }
+        val full = pageHeight()
+        menu("Console")
+        waitFor("the page to make room") { pageHeight() in 1 until full }
+        val shared = pageHeight()
+        // The bar of the console is dragged up: the panel grows and the page, still there, gets smaller.
+        dragFrom("Console. Drag up or down to resize.", -200)
+        waitFor("the panel to grow") { pageHeight() in 1 until shared }
+        dragFrom("Console. Drag up or down to resize.", 200)
+        waitFor("the panel to shrink") { pageHeight() > shared - 40 }
+        waitFor("the console") { shows("the page says hello") && shows("and an error") }
+        type(0, "document.title+' and typed'")
+        tap("Run")
+        waitFor("the result") { shows("said and typed") }
+        shot("61-console")
+        tap("Script button")
+        assertTrue(state.scriptRunning)
+        waitFor("the button to be pressed", 30) { main { hub.pageOf("tool")!!.title }.orEmpty().startsWith("pressed") }
+        shot("62-running")
+        tap("Script button")
+        assertFalse(state.scriptRunning)
+        tap("Close console")
+        waitFor("the console to close") { !shows("the page says hello") && pageHeight() == full }
+        menu("Settings"); tap("Script button…"); waitFor("the switch") { shows("Have the script button") }
+        shot("63-script-button")
+        type(0, stage.near("/anything")); tap("Add")
+        waitFor("the website in the list") { state.scriptSites == listOf(stage.address) }
+        shot("64-websites")
+        tap("Remove ${stage.address}"); waitFor("it to go") { state.scriptSites.isEmpty() }
+        tap("Have the script button", starts = true); waitFor("the button to be gone") { !state.scriptButton }
+        tap("Have the script button", starts = true); waitFor("the button to be back") { state.scriptButton }
+        tap("Close")
+        // The switch on the screen where an account is made: on, and it takes the button away when off.
+        main { hub.account.required = true; hub.publish() }
+        try {
+            tap("Make an account"); waitFor("the switch") { shows("Have the script button") }
+            shot("65-signup")
+            tap("Have the script button", starts = true); waitFor("it to be off") { !state.scriptButton }
+            tap("Have the script button", starts = true); waitFor("it to be on") { state.scriptButton }
+        } finally { main { hub.account.required = false; hub.publish() } }
     }
 
     @Test fun g_pullingDownReloadsOnlyAtTheTop() {

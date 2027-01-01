@@ -903,6 +903,33 @@ fn socks5_tunnel(stream: &mut TcpStream, proxy: &Proxy, to: (&str, u16), clock: 
     }
 }
 
+/// The bytes of standard base64, or None for anything else.
+#[cfg(any(windows, test))]
+pub fn unbase64(text: &str) -> Option<Vec<u8>> {
+    let body = text.trim_end_matches('=');
+    if text.len() % 4 != 0 || text.len() - body.len() > 2 {
+        return None;
+    }
+    let (mut out, mut bits, mut held) = (Vec::with_capacity(body.len() / 4 * 3 + 2), 0u32, 0);
+    for c in body.bytes() {
+        let six = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        };
+        bits = bits << 6 | u32::from(six);
+        held += 6;
+        if held >= 8 {
+            held -= 8;
+            out.push((bits >> held) as u8);
+        }
+    }
+    Some(out)
+}
+
 /// Standard base64 with padding, for the HTTP Basic login.
 pub fn base64(bytes: &[u8]) -> String {
     const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -1407,6 +1434,17 @@ mod tests {
     /// A port nobody listens on: a reserved one (tcpmux), which a `bind` to port 0 is never given. A
     /// port picked and released here could be given to another test's server before it is tried.
     const CLOSED_PORT: u16 = 1;
+
+    #[test]
+    fn base64_reads_back_and_refuses_what_is_not_base64() {
+        for len in 0..70 {
+            let bytes: Vec<u8> = (0..len).map(|i| (i * 37 + 250) as u8).collect();
+            assert_eq!(unbase64(&base64(&bytes)).as_deref(), Some(&bytes[..]), "{len}");
+        }
+        for bad in ["Zg", "Zg=", "Z===", "Zm9v!A==", "Zm 9", "=Zm9"] {
+            assert_eq!(unbase64(bad), None, "{bad}");
+        }
+    }
 
     #[test]
     fn base64_matches_the_known_answers() {

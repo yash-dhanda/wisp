@@ -18,6 +18,7 @@ struct SwitcherView: View {
     @State private var renaming: String?
     @State private var newName = ""
     @State private var deleting: String?
+    @State private var clearing: String?
 
     var body: some View {
         let s = hub.state
@@ -131,6 +132,14 @@ struct SwitcherView: View {
             }
             Button("Cancel", role: .cancel) { renaming = nil }
         }
+        .confirmationDialog("Clear \(clearing ?? "")'s data?", isPresented: Binding(get: { clearing != nil }, set: { if !$0 { clearing = nil } }), titleVisibility: .visible) {
+            Button("Clear Data", role: .destructive) {
+                if let c = clearing { hub.clearData(c) }
+                clearing = nil
+            }
+        } message: {
+            Text("It is signed out of every site. Its name and settings stay. This cannot be undone.")
+        }
         .confirmationDialog("Delete \(deleting ?? "")?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), titleVisibility: .visible) {
             Button("Delete", role: .destructive) {
                 if let d = deleting { hub.delete(d) }
@@ -173,7 +182,7 @@ struct SwitcherView: View {
                 ProfileCard(name: n, chosen: picked.map { $0.contains(n) }, onShare: { onShare([n]) },
                             onOpen: { name in
                                 if picked == nil { onOpen(name) } else if picked?.remove(name) == nil { picked?.insert(name) }
-                            }, onRename: { newName = n; renaming = n }, onDelete: { deleting = n },
+                            }, onRename: { newName = n; renaming = n }, onDelete: { deleting = n }, onClear: { clearing = n },
                             onProxy: { onProxy(ProxyTarget(name: n)) }, onCookies: { onCookies(n) }, onData: { onData(n) })
             }
         }
@@ -189,6 +198,7 @@ struct ProfileCard: View {
     let onOpen: (String) -> Void
     let onRename: () -> Void
     let onDelete: () -> Void
+    let onClear: () -> Void
     let onProxy: () -> Void
     let onCookies: () -> Void
     let onData: () -> Void
@@ -255,6 +265,7 @@ struct ProfileCard: View {
             Button { exporting = true } label: { Label("Export to a File…", systemImage: "arrow.down.doc") }
             if awake { Button { hub.sleep(name) } label: { Label("Put to sleep", systemImage: "moon") } }
             Button(action: onRename) { Label("Rename", systemImage: "pencil") }
+            Button(role: .destructive, action: onClear) { Label("Clear Data", systemImage: "eraser") }
             Button(role: .destructive, action: onDelete) { Label("Delete", systemImage: "trash") }
         }
         .modifier(ExportProfile(name: name, asking: $exporting))

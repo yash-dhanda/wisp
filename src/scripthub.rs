@@ -3,10 +3,10 @@
 //!
 //! Reading a script never uses wisp's own network: the profile that met the `.user.js` link
 //! loads it in its own page (so through its own proxy), wisp reads the text off that page, and
-//! the profile goes back. `@require` and `@resource` files are fetched by that page too. On macOS
-//! all of these are downloads of the profile instead (`mac::downloads::read`), over the same
-//! connection: the page stays, and a site that allows its pages nothing, as GitHub's raw files, is
-//! read all the same. The update check is the one thing here that is wisp's own traffic (see `update`).
+//! the profile goes back. `@require` and `@resource` files are fetched by that page too. That is
+//! Linux. macOS reads all of these as downloads of the profile (`mac::downloads::read`), and Windows
+//! with the browser's own loader (`win::read`), over the same connection: the page stays, and a site
+//! that allows its pages nothing, as GitHub's raw files, is read all the same. The update check is the one thing here that is wisp's own traffic (see `update`).
 
 use super::{App, Msg, Res};
 use crate::{json, update, userscripts as us};
@@ -29,12 +29,13 @@ const VIEW_LIMIT: usize = 200_000;
 /// What the page answered to a question of ours.
 #[derive(Clone, Copy, Debug)]
 pub enum Read {
-    /// The text of the page we navigated to.
+    /// The text of the page we navigated to. Only where the page does the reading.
+    #[cfg_attr(any(windows, target_os = "macos"), allow(dead_code))]
     Text,
     /// The menu commands of the scripts on the page.
     Menu,
-    /// How far the @require fetches are. Not on macOS, where the page fetches nothing.
-    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    /// How far the @require fetches are. Only where the page does the fetching.
+    #[cfg_attr(any(windows, target_os = "macos"), allow(dead_code))]
     Poll,
 }
 
@@ -53,15 +54,19 @@ struct Fetch {
     /// The profile's page was moved to the script's address, so it must go back.
     navigated: bool,
     stage: Stage,
+    /// Windows: the script's address, until it is asked for. That waits for the next tick: the click that
+    /// was cancelled still ends as a page load, which would take an answer's error off the sidebar.
+    #[cfg(windows)]
+    first: Option<String>,
     deadline: Instant,
     next_poll: Instant,
     update_of: Option<String>,
     source: String,
     meta: Option<us::Meta>,
-    /// macOS: the number of the file asked for now, and the files that came: (type, bytes).
-    #[cfg(target_os = "macos")]
+    /// macOS and Windows: the number of the file asked for now, and the files that came: (type, bytes).
+    #[cfg(any(windows, target_os = "macos"))]
     asked: usize,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     files: Vec<(String, Vec<u8>)>,
 }
 
@@ -72,14 +77,16 @@ impl Fetch {
             back,
             navigated,
             stage: if navigated { Stage::Navigate } else { Stage::Text },
+            #[cfg(windows)]
+            first: None,
             deadline: Instant::now() + READ_LIMIT,
             next_poll: Instant::now(),
             update_of,
             source: String::new(),
             meta: None,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(windows, target_os = "macos"))]
             asked: 0,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(windows, target_os = "macos"))]
             files: Vec::new(),
         }
     }
@@ -102,10 +109,63 @@ pub struct Hub {
     /// What the sidebar shows while a read is going on.
     busy: String,
     pub pull: bool,
+    /// Searches from the address box go to Google, not DuckDuckGo.
+    pub google: bool,
     pub check_updates: Arc<AtomicBool>,
     /// A newer version the check found, and the one the user dismissed.
     pub update: Option<String>,
     dismissed: Option<String>,
+}
+
+/// The page new profiles start on (`.home`, as on Android).
+pub fn start_page(root: &Path) -> Option<String> {
+    fs::read_to_string(root.join(".home")).ok().map(|url| url.trim().to_string()).filter(|url| url.starts_with("http"))
+}
+
+const TRACKING: [&str; 19] = [
+    "fbclid", "gclid", "gbraid", "wbraid", "dclid", "msclkid", "yclid", "twclid", "ttclid", "igshid", "mc_eid", "mc_cid",
+    "_hsenc", "_hsmi", "ref_src", "ref_url", "li_fat_id", "vero_id", "utm",
+];
+
+/// `url` without the query parts that only say where the click came from. Everything else, and the order, stays.
+fn strip_tracking(url: &str) -> String {
+    let (front, hash) = url.split_at(url.find('#').unwrap_or(url.len()));
+    let Some((page, query)) = front.split_once('?') else { return url.to_string() };
+    let kept: Vec<&str> = query
+        .split('&')
+        .filter(|part| {
+            let name = part.split('=').next().unwrap_or_default().to_ascii_lowercase();
+            !part.is_empty() && !name.starts_with("utm_") && (name == "utm" || !TRACKING.contains(&name.as_str()))
+        })
+        .collect();
+    let query = if kept.is_empty() { String::new() } else { format!("?{}", kept.join("&")) };
+    format!("{page}{query}{hash}")
+}
+
+#[cfg(target_os = "macos")]
+fn copy(text: &str) -> Res {
+    let mut pb = std::process::Command::new("/usr/bin/pbcopy").stdin(std::process::Stdio::piped()).spawn()?;
+    std::io::Write::write_all(&mut pb.stdin.take().ok_or("could not copy")?, text.as_bytes())?;
+    pb.wait()?;
+    Ok(())
+}
+
+/// Elsewhere the page's own menu copies its address.
+#[cfg(not(target_os = "macos"))]
+fn copy(_: &str) -> Res {
+    Ok(())
+}
+
+#[cfg(test)]
+mod tracking {
+    #[test]
+    fn only_the_tracking_parts_go() {
+        let cut = super::strip_tracking;
+        assert_eq!(cut("https://a.example/p?UTM_source=x&id=5&fbclid=y&b#utm_x"), "https://a.example/p?id=5&b#utm_x");
+        assert_eq!(cut("https://a.example/?gclid=1"), "https://a.example/");
+        assert_eq!(cut("https://a.example/#x?utm_source=1"), "https://a.example/#x?utm_source=1");
+        assert_eq!(cut("https://a.example/p?utm=1"), "https://a.example/p?utm=1");
+    }
 }
 
 impl Hub {
@@ -118,6 +178,7 @@ impl Hub {
             reading: Arc::new(Mutex::new(false)),
             busy: String::new(),
             pull: flag(".pull"),
+            google: root.join(".google").is_file(),
             check_updates: Arc::new(AtomicBool::new(flag(".check_updates"))),
             update: None,
             dismissed: None,
@@ -133,7 +194,7 @@ impl Hub {
     }
 
     pub fn fetch_due(&self) -> Option<Instant> {
-        self.fetch.as_ref().map(|f| if cfg!(target_os = "macos") || matches!(f.stage, Stage::Requires) { f.deadline.min(f.next_poll) } else { f.deadline })
+        self.fetch.as_ref().map(|f| if cfg!(any(windows, target_os = "macos")) || matches!(f.stage, Stage::Requires) { f.deadline.min(f.next_poll) } else { f.deadline })
     }
 }
 
@@ -207,8 +268,10 @@ impl App {
         #[cfg(not(windows))]
         let dns = "";
         format!(
-            "pull:{},{}update:{},busy:{}{dns}",
+            "pull:{},google:{},home:{},{}update:{},busy:{}{dns}",
             self.hub.pull,
+            self.hub.google,
+            us::js_string(&start_page(&self.root).unwrap_or_default()),
             updates_extra(self.hub.check_updates.load(Ordering::Relaxed)),
             us::js_string(self.hub.update_shown()),
             us::js_string(&self.hub.busy)
@@ -255,6 +318,10 @@ impl App {
     /// A profile met a link to a `.user.js`: read it through that profile. Only the visible
     /// profile may start one, and only one at a time.
     pub fn hub_install_link(&mut self, profile: &str, url: &str) -> Res {
+        // One whose profile is gone will never be answered, and must not keep this one out.
+        if self.hub.fetch.as_ref().is_some_and(|f| !self.live.contains_key(&f.profile)) {
+            self.end_read();
+        }
         if self.active.as_deref() != Some(profile) || self.hub.fetch.is_some() {
             return Ok(());
         }
@@ -266,32 +333,50 @@ impl App {
             return Err("Another script is still being read.".into());
         }
         let view = self.live.get(profile).map(|p| &p.view).ok_or("Open a profile first: scripts are read through a profile.")?;
-        #[cfg(target_os = "macos")]
+        #[cfg(any(windows, target_os = "macos"))]
         {
             let _ = view;
             self.hub.fetch = Some(Fetch::new(profile, None, false, update_of));
             self.busy("Reading the script through this profile…");
+            #[cfg(target_os = "macos")]
             return self.ask_file(url);
+            #[cfg(windows)]
+            {
+                if let Some(f) = self.hub.fetch.as_mut() {
+                    (f.first, f.next_poll) = (Some(url.to_string()), Instant::now() + POLL);
+                }
+                return Ok(());
+            }
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         self.read_page(profile, url, update_of, view.url().ok().filter(|u| u.starts_with("http")))
     }
 
     /// Ask the profile of the fetch for the file at `url`.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     fn ask_file(&mut self, url: &str) -> Res {
         static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
         let Some(f) = self.hub.fetch.as_mut() else { return Ok(()) };
         f.asked = NEXT.fetch_add(1, Ordering::Relaxed);
         let asked = f.asked;
-        match self.live.get(&f.profile).ok_or("the profile is asleep".to_string()).and_then(|p| crate::mac::downloads::read(&p.view, url, asked)) {
-            Ok(()) => Ok(()),
-            Err(why) => self.fail_read(&format!("Could not read {url}: {why}.")),
+        let Some(p) = self.live.get(&f.profile) else { return self.fail_read(&format!("Could not read {url}: the profile is asleep.")) };
+        #[cfg(target_os = "macos")]
+        if let Err(why) = crate::mac::downloads::read(&p.view, url, asked) {
+            return self.fail_read(&format!("Could not read {url}: {why}."));
         }
+        #[cfg(windows)]
+        {
+            // The script itself is read as the page would be, with the profile's cookies; what it needs is not.
+            let (tx, who, cookies) = (self.proxy.clone(), f.profile.clone(), matches!(f.stage, Stage::Text));
+            crate::win::read::file(&p.view, url, cookies, us::MAX_REQUIRE_TOTAL, move |answer| {
+                let _ = tx.send_event(Msg::File(who, asked, answer));
+            });
+        }
+        Ok(())
     }
 
     /// A file the profile was asked for, or why there is none.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     pub fn hub_file(&mut self, profile: &str, number: usize, answer: Result<(String, Vec<u8>), String>) -> Res {
         let Some(f) = self.hub.fetch.as_mut().filter(|f| f.profile == profile && f.asked == number) else { return Ok(()) };
         if matches!(f.stage, Stage::Text) {
@@ -322,7 +407,7 @@ impl App {
         self.got_files(require, resources.into_iter().map(|(kind, b)| (kind, crate::network::base64(&b))).collect())
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     fn read_page(&mut self, profile: &str, url: &str, update_of: Option<String>, back: Option<String>) -> Res {
         let Some(view) = self.live.get(profile).map(|p| &p.view) else { return Ok(()) };
         *self.hub.reading.lock().unwrap() = true;
@@ -433,7 +518,7 @@ impl App {
             self.show_pending();
             return Ok(());
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(any(windows, target_os = "macos"))]
         if let (Some(f), Some(first)) = (self.hub.fetch.as_mut(), meta.files().first()) {
             f.stage = Stage::Requires;
             f.source = text.to_string();
@@ -470,15 +555,23 @@ impl App {
         if Instant::now() >= f.deadline {
             return self.fail_read("Reading the script took too long, so it was not installed.");
         }
+        // Its web view takes the answer with it: without this, no other script could be read until the time is up.
+        if !self.live.contains_key(&f.profile) {
+            return self.fail_read("The profile was closed while the script was read, so it was not installed.");
+        }
         if Instant::now() < f.next_poll {
             return Ok(());
         }
         f.next_poll = Instant::now() + POLL;
+        #[cfg(windows)]
+        if let Some(url) = f.first.take() {
+            return self.ask_file(&url);
+        }
         #[cfg(target_os = "macos")]
         if crate::mac::downloads::read_size(&f.profile) > us::MAX_REQUIRE_TOTAL as u64 {
             return self.fail_read("That script or a file it needs is too big.");
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         if matches!(f.stage, Stage::Requires)
             && let Some(p) = self.live.get(&f.profile)
         {
@@ -522,7 +615,7 @@ impl App {
 
     /// The list in the Scripts panel.
     fn send_scripts(&self) {
-        let here = self.active_view().and_then(|v| v.url().ok()).unwrap_or_default();
+        let here = self.active.as_ref().and_then(|name| self.live.get(name)?.page()).unwrap_or_default();
         let profile = self.active.clone().unwrap_or_default();
         let items: Vec<String> = self
             .hub
@@ -574,6 +667,31 @@ impl App {
                 fs::write(self.root.join(".pull"), if self.hub.pull { "1" } else { "0" })?;
                 self.push_pull(None);
             }
+            "google" => {
+                self.hub.google = arg == "1";
+                let file = self.root.join(".google");
+                if self.hub.google { fs::write(file, "1")? } else if file.exists() { fs::remove_file(file)? }
+            }
+            "homeset" => {
+                let file = self.root.join(".home");
+                if arg.starts_with("http") { fs::write(file, arg)? } else if file.exists() { fs::remove_file(file)? }
+            }
+            // The page on screen, in another profile.
+            "elsewhere" => {
+                let url = self.active.as_ref().and_then(|name| self.live.get(name)).and_then(|p| p.view.url().ok());
+                if let Some(url) = url.filter(|url| url.starts_with("http") && self.active.as_deref() != Some(arg)) {
+                    self.open(arg, None)?;
+                    if self.active.as_deref() == Some(arg) {
+                        self.go(&url)?;
+                    }
+                }
+            }
+            "copylink" => {
+                if let Some(url) = self.active_view().and_then(|view| view.url().ok()) {
+                    copy(&strip_tracking(&url))?;
+                }
+            }
+            "print" => drop(self.active_view().map(|view| view.print()).transpose()?),
             "checkupd" => {
                 let on = arg == "1";
                 self.hub.check_updates.store(on, Ordering::Relaxed);

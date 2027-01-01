@@ -106,7 +106,7 @@ final class ScreensTests: XCTestCase {
     func testIdentityAndUserscriptsFit() {
         create("tools")
         menu.tap()
-        app.buttons["Page Settings"].tap()
+        app.buttons["Page"].tap()
         check(button(containing: "Text Size"), "page settings: Text Size")
         app.buttons["Identity…"].tap()
         check(button(containing: "Browser"), "identity: browser picker")

@@ -8,7 +8,12 @@ use std::path::{Path, PathBuf};
 
 const LONG: Duration = Duration::from_secs(60);
 /// All that 0.3.2 wrote in a profile's folder. Its proxy password is in the Keychain, under `store_id`.
+#[cfg(target_os = "macos")]
 const OLD: [&str; 7] = ["store_id", "network", "last_url", "zoom", "fp_seed", "pinned", "lite"];
+/// Windows had no release without accounts after 0.4.0: that one keeps the proxy password in the folder,
+/// and says there where the logins are.
+#[cfg(windows)]
+const OLD: [&str; 11] = ["store_id", "network", "network.secret", "proxy_lock", "webview2_data", "last_url", "zoom", "fp_seed", "pinned", "lite", "ads_on"];
 
 /// What becomes of one request.
 #[derive(Clone, Copy)]
@@ -375,7 +380,8 @@ impl Lab {
             lab.click(&format!("$('a-which-login').click(); $('a-user').value='{user}'; $('a-pass').value='{password}'; $('a-login-go').click()"))?;
             lab.within(LONG, "the profiles", |app, _| (app.names().len() == before.len() && app.account.idle()).then_some(()))?;
             lab.shows("A.gate", "")?;
-            ensure(before.iter().all(|p| lab.app.history(&p.name).is_empty()), "history came along")?;
+            // The one that was open is opened here too, and what it loads is this device's own visit: one line.
+            ensure(before.iter().all(|p| lab.app.history(&p.name).len() <= usize::from(lab.app.live.contains_key(&p.name))), "history came along")?;
             ensure(lab.app.bookmarks() == kept, &format!("bookmarks: {:?}", lab.app.bookmarks()))?;
             for was in &before {
                 let now = old(&lab.app.root, &was.name);

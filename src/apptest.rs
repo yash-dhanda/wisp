@@ -36,6 +36,16 @@ mod outside;
 mod asks;
 #[path = "apptest/scripts.rs"]
 mod scripts;
+#[cfg(windows)]
+#[path = "apptest/pages.rs"]
+mod pages;
+#[path = "apptest/parity.rs"]
+mod parity;
+#[path = "apptest/press.rs"]
+mod press;
+#[cfg(target_os = "macos")]
+#[path = "apptest/console.rs"]
+mod console;
 #[cfg(target_os = "macos")]
 #[path = "apptest/downloads.rs"]
 mod downloads;
@@ -84,6 +94,12 @@ pub fn run(only: &str) -> Check {
         "screens" => lab.screens(),
         "library" => lab.bookmarks(),
         "scripts" => lab.scripts(),
+        "press" => lab.press(),
+        "parity" => lab.parity(),
+        #[cfg(target_os = "macos")]
+        "console" => lab.console(),
+        #[cfg(windows)]
+        "pages" => lab.pages(),
         "share-route" => lab.share_route(),
         #[cfg(target_os = "macos")]
         "downloads" => lab.downloads(),
@@ -91,7 +107,7 @@ pub fn run(only: &str) -> Check {
         "asks" => lab.asks(),
         #[cfg(target_os = "macos")]
         "outside" => lab.outside(),
-        _ => lab.checks().and_then(|()| lab.bookmarks()).and_then(|()| lab.files()).and_then(|()| lab.scripts()).and_then(|()| lab.accounts(false)).and_then(|()| lab.upgrade()).and_then(|()| lab.screens()),
+        _ => lab.checks().and_then(|()| lab.bookmarks()).and_then(|()| lab.files()).and_then(|()| lab.scripts()).and_then(|()| lab.press()).and_then(|()| lab.parity()).and_then(|()| lab.accounts(false)).and_then(|()| lab.upgrade()).and_then(|()| lab.screens()),
     };
     if result.is_err() {
         eprintln!("site: {:#?}", lab.site.seen());
@@ -126,6 +142,8 @@ impl Lab {
     fn files(&mut self) -> Check {
         #[cfg(target_os = "macos")]
         self.downloads().and_then(|()| self.outside()).and_then(|()| self.asks())?;
+        #[cfg(windows)]
+        self.pages()?;
         Ok(())
     }
 
@@ -342,6 +360,15 @@ impl Lab {
             lab.say("ren:work:away")?;
             lab.say("ren:tmp2:work")?;
             ensure(lab.app.names() == ["away", "work"] && kept("work") == "second", "after a rename, the renamed profile is gone")?;
+            // Only its letters' case: on this disk the new name is "there" already, and is the same folder.
+            lab.say("ren:work:Work")?;
+            ensure(lab.app.names() == ["Work", "away"] && kept("Work") == "second", &format!("another case gave {:?}", lab.app.names()))?;
+            ensure(lab.say("ren:Work:AWAY").is_err() && lab.app.names() == ["Work", "away"], "a name another profile has in other letters was taken")?;
+            lab.say("ren:Work:work")?;
+            lab.say("del:work")?;
+            // Made again at once with a proxy: the folder is the new profile's, and keeps it.
+            lab.say("newprofile:work\thttp\t127.0.0.1\t9\t\t")?;
+            ensure(lab.app.names() == ["away", "work"] && root.join("work").join("network").exists(), "a profile made under a name just deleted lost its proxy")?;
             lab.say("del:work")?;
             lab.say("del:away")?;
             ensure(lab.app.names().is_empty(), "the deleted profiles are back")
@@ -808,6 +835,34 @@ impl Lab {
                 }
             }
             ensure(wrong.is_empty(), &wrong.join("; "))
+        })?;
+        // On Windows it goes back to a folder it was in before.
+        self.check("what a site deleted while the proxy was on does not come back when it is taken off", |lab| {
+            let (port, _got) = kept_open().map_err(|e| e.to_string())?;
+            let proxy = relay::upstream(Kind::Http, port, "alice", "s3cret");
+            let at = lab.site.base();
+            lab.say("newprofile:left\tnone\t\t\t\t")?;
+            lab.say(&format!("go:{at}/saved"))?;
+            lab.idle(1000);
+            lab.settled("left")?;
+            for (js, to) in [
+                ("localStorage.setItem('login','old');localStorage.setItem('k','one');document.cookie='sid=1; path=/; max-age=3600'", format!("http\t127.0.0.1\t{}\talice\ts3cret", proxy.port)),
+                ("localStorage.removeItem('login');localStorage.setItem('k','two')", "none\t\t\t\t".to_string()),
+            ] {
+                lab.act(|app| app.live.get("left").map(|p| p.view.evaluate_script(js)))?;
+                lab.idle(1500);
+                lab.say(&format!("netset:left\t{to}"))?;
+                lab.until("the profile to be back", |app, _| (app.live.contains_key("left") && !app.sharing.busy()).then_some(()))?;
+                lab.settled("left")?;
+            }
+            let (tx, rx) = std::sync::mpsc::channel();
+            lab.act(|app| app.read_logins("left", tx).map_err(|e| e.to_string()))??;
+            let now = lab.until("what it has saved", |_, _| rx.try_recv().ok())?;
+            let crate::syncing::Read::Now(now) = now else { return Err("what it has saved could not be read".into()) };
+            let saved = now.logins.ok_or("no logins were read")?.storage;
+            let items = saved.iter().find(|(o, _)| *o == at).map(|(_, items)| items.clone()).unwrap_or_default();
+            ensure(items == [("k".to_string(), "two".to_string())], &format!("it has {items:?}"))?;
+            lab.say("del:left")
         })
     }
 }
@@ -1569,6 +1624,30 @@ fn answer(mut s: TcpStream, seen: &Mutex<Vec<(String, String)>>, shares: &Mutex<
             more = "Content-Type: text/html\r\n".to_string();
             let title = title.replace("%3C", "<").replace("%3E", ">").replace("%2F", "/").replace("%20", " ").replace('<', "&lt;");
             body = format!("<link rel=icon href='data:,'><title>{title}</title><p>page</p>").into_bytes();
+        }
+        // One that says "stay where you are", and one that never says anything.
+        if path == "/none" {
+            status = "204 No Content";
+        }
+        if path == "/never" {
+            thread::sleep(Duration::from_secs(20));
+            return None;
+        }
+        // A router's page: in only with its name and password.
+        if path == "/router" {
+            more = "Content-Type: text/html\r\nCache-Control: no-store\r\n".to_string();
+            if header("authorization") == "Basic YWRtaW46c2VjcmV0" {
+                body = b"<link rel=icon href='data:,'><title>In</title>welcome".to_vec();
+            } else {
+                status = "401 Unauthorized";
+                more += "WWW-Authenticate: Basic realm=\"router\"\r\n";
+                body = b"<link rel=icon href='data:,'><title>Out</title>no".to_vec();
+            }
+        }
+        // Its button starts disabled, and tells the site each time it is pressed.
+        if let Some(word) = path.strip_prefix("/button?") {
+            more = "Content-Type: text/html\r\nCache-Control: no-store\r\n".to_string();
+            body = format!("<link rel=icon href='data:,'><title>B{word}</title><button disabled onclick=\"fetch('/pressed?{word}')\">Buy</button><iframe srcdoc=\"<button onclick=&quot;parent.fetch('/pressed-in-frame')&quot;>x</button>\"></iframe>").into_bytes();
         }
         if path.starts_with("/udp?") {
             more = "Content-Type: text/html\r\n".to_string();

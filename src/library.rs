@@ -47,7 +47,7 @@ impl App {
 
     /// The page on screen, if it is one to keep.
     fn page_url(&self) -> Option<String> {
-        self.active_view().and_then(|v| v.url().ok()).filter(|u| record::is_page(u))
+        self.active.as_ref().and_then(|name| self.live.get(name)?.address()).filter(|u| record::is_page(u))
     }
 
     /// What the sidebar's star shows: "on", "off", or "" for no page.
@@ -107,7 +107,7 @@ impl App {
 
     /// A page of `name` finished loading.
     pub fn visited(&mut self, name: &str) {
-        if let Some(url) = self.live.get(name).and_then(|p| p.view.url().ok()).filter(|u| record::is_page(u)) {
+        if let Some(url) = self.live.get(name).and_then(crate::Profile::page).filter(|u| record::is_page(u)) {
             let title = self.live.get(name).filter(|p| p.title.0 == url).map(|p| p.title.1.clone()).unwrap_or_default();
             let past = visit(self.history(name), &url, &title); // before the title of the page before goes
             if let Some(p) = self.live.get_mut(name) {
@@ -153,7 +153,7 @@ impl App {
     /// address by itself loads no new page); else it only names a page that is listed (`history`).
     /// Returns whether the sidebar needs redrawing.
     pub fn titled(&mut self, name: &str, title: &str) -> bool {
-        let Some(url) = self.live.get(name).and_then(|p| p.view.url().ok()).filter(|u| record::is_page(u)) else { return false };
+        let Some(url) = self.live.get(name).and_then(crate::Profile::page).filter(|u| record::is_page(u)) else { return false };
         let title = one_line(title);
         if title.is_empty() {
             return false; // a page on its way; `visited` lists one that never gets a title

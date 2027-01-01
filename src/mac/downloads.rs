@@ -114,6 +114,11 @@ pub fn busy(name: &str) -> bool {
     JOBS.with_borrow(|jobs| jobs.iter().any(|j| j.name == name))
 }
 
+/// The files on their way to the user's folder, of any profile.
+pub fn running() -> Vec<String> {
+    JOBS.with_borrow(|jobs| jobs.iter().filter(|j| j.read.is_none() && !j.file.is_empty()).map(|j| j.file.clone()).collect())
+}
+
 /// Read `url` for wisp, as profile `name` and over its connection, without touching its page: a site
 /// can forbid its page everything, also to be read. The answer is a `Msg::File` with `number`.
 pub fn read(view: &wry::WebView, url: &str, number: usize) -> Result<(), String> {
