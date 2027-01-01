@@ -209,6 +209,28 @@ pub fn with_bookmarks(base: Option<&str>, pages: &[Page]) -> Option<String> {
     Some(format!("{{{}}}", out.join(",")))
 }
 
+/// A setting of the shared record (`home`, `search`).
+pub fn setting(text: &str, key: &str) -> Option<String> {
+    json::parse(text)?.get(key)?.str().map(str::to_string)
+}
+
+/// The shared record `base` with the settings of `chosen` in it; an empty one is taken out. None when
+/// `base` cannot be read.
+pub fn with_settings(base: &str, chosen: &[(String, String)]) -> Option<String> {
+    if chosen.iter().all(|(k, v)| setting(base, k).unwrap_or_default() == *v) {
+        return Some(base.to_string());
+    }
+    let mut out: Vec<(String, String)> = json::members(base)?.into_iter().map(|(k, v)| (k, v.to_string())).collect();
+    for (key, value) in chosen {
+        out.retain(|(k, _)| k != key);
+        if !value.is_empty() {
+            out.push((key.clone(), js_string(value)));
+        }
+    }
+    let out: Vec<String> = out.iter().map(|(k, v)| format!("{}:{v}", js_string(k))).collect();
+    Some(format!("{{{}}}", out.join(",")))
+}
+
 /// The account's bookmarks `theirs`, with what was added to or removed from `mine` since `base`.
 pub fn three_way(base: &[Page], mine: &[Page], theirs: &[Page]) -> Vec<Page> {
     let has = |all: &[Page], url: &str| all.iter().any(|p| p.0 == url);

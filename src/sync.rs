@@ -46,6 +46,11 @@ const SENDING: &str = "account_sending";
 const MISSED: &str = "account_missed";
 const SEEN: &str = "account_seen";
 const MARKS: &str = "bookmarks";
+/// The start page and search engine as they were last chosen here, until the account's copy takes over.
+const CHOSEN: &str = "settings";
+/// The same two as wisp reads them, beside the profiles: they work without an account too.
+const HOME_PAGE: &str = ".home";
+const GOOGLE: &str = ".google";
 /// Sites remembered for a profile; as many as are asked for their saved data.
 const SEEN_MAX: usize = 200;
 /// Records fetched at the same time.
@@ -304,7 +309,49 @@ impl Files {
     /// Whether there are bookmarks or settings of the account here.
     pub fn has_common(&self) -> bool {
         let dir = self.dir(None);
-        dir.join(RECORD).exists() || dir.join(MARKS).exists()
+        dir.join(RECORD).exists() || dir.join(MARKS).exists() || dir.join(CHOSEN).exists() || self.root.join(HOME_PAGE).exists() || self.root.join(GOOGLE).exists()
+    }
+
+    /// The page new profiles start on, when the user chose one.
+    pub fn start_page(&self) -> Option<String> {
+        fs::read_to_string(self.root.join(HOME_PAGE)).ok().map(|url| url.trim().to_string()).filter(|url| url.starts_with("http"))
+    }
+
+    /// Searches from the address box go to Google, not DuckDuckGo.
+    pub fn google(&self) -> bool {
+        self.root.join(GOOGLE).is_file()
+    }
+
+    /// The user chose a start page (`home`, empty for none) or a search engine (`search`).
+    pub fn choose(&self, key: &str, value: &str) -> io::Result<()> {
+        fs::create_dir_all(self.dir(None))?;
+        let mut all = self.chosen()?;
+        all.retain(|(k, _)| k != key);
+        all.push((key.to_string(), value.to_string()));
+        let text: Vec<String> = all.iter().map(|(k, v)| format!("{}:{}", js_string(k), js_string(v))).collect();
+        self.note(None, "se")?; // first: written and not noted, it would never be sent
+        self.write(&self.dir(None).join(CHOSEN), format!("{{{}}}", text.join(",")).as_bytes())?;
+        self.apply(key, Some(value))
+    }
+
+    fn chosen(&self) -> io::Result<Vec<(String, String)>> {
+        let text = network::text_kept(&self.dir(None).join(CHOSEN))?.unwrap_or_default();
+        let all = json::parse(&text);
+        Ok(["home", "search"].iter().filter_map(|k| Some((k.to_string(), all.as_ref()?.get(k)?.str()?.to_string()))).collect())
+    }
+
+    /// Put a setting where wisp reads it. None: it was taken away.
+    fn apply(&self, key: &str, value: Option<&str>) -> io::Result<()> {
+        let (file, text) = match key {
+            "home" => (HOME_PAGE, value.filter(|url| url.starts_with("http"))),
+            _ => (GOOGLE, value.filter(|engine| *engine == "google").map(|_| "1")),
+        };
+        let file = self.root.join(file);
+        match text {
+            Some(text) => self.write(&file, text.as_bytes()),
+            None if file.exists() => self.unlink(&file),
+            None => Ok(()),
+        }
     }
 
     /// The text of the shared record as it was last agreed on, if it opens with `data`.
@@ -350,10 +397,22 @@ impl Files {
             return Ok(None);
         }
         let marks = network::text_kept(&self.dir(None).join(MARKS))?;
-        Ok(match marks {
+        let mut chosen = self.chosen()?;
+        // One this account never had says what is set here, also when that was before wisp sent it.
+        if self.held(None).is_none_or(|h| h.version == 0) {
+            let here = [("home", self.start_page()), ("search", self.google().then(|| "google".to_string()))];
+            for (key, value) in here {
+                if let Some(value) = value.filter(|_| !chosen.iter().any(|(k, _)| k == key)) {
+                    chosen.push((key.to_string(), value));
+                }
+            }
+        }
+        let now = match marks {
             Some(marks) => record::with_bookmarks(base.as_deref(), &record::bookmarks(&marks)),
+            None if base.is_none() && !chosen.is_empty() => record::with_bookmarks(None, &[]),
             None => base,
-        })
+        };
+        Ok(now.and_then(|now| record::with_settings(&now, &chosen)))
     }
 
     /// The server's shared record `theirs`, as `held`: what was added or removed here since the one
@@ -362,12 +421,17 @@ impl Files {
         let item = self.item(None);
         // This device's own, whose answer got lost: what was done here since is still to be sent.
         let own = item.sending.as_ref().is_some_and(|(version, tried)| *version == held.version && tried.contains(&held.mark));
+        let base_text = self.common_base(data);
+        // The start page and search engine as they are to be from now on. None: as they are.
+        let mut settings = None;
         let marks = if own {
             None
         } else if self.has_common() && item.version == 0 {
             // Bookmarks that this account never had (`renew`: they came from another) join its own.
             let ours = self.common_now(data)?;
-            match ours.and_then(|ours| record::join(theirs, &ours)) {
+            let both = ours.and_then(|ours| record::join(theirs, &ours));
+            settings = Some(both.clone().unwrap_or_else(|| theirs.to_string()));
+            match both {
                 Some(both) => {
                     self.note(None, "s")?; // to be sent: the mark stays the server's
                     held.sealed = account::seal_record(data, COMMON, held.version, &both);
@@ -376,11 +440,24 @@ impl Files {
                 None => Some(record::bookmarks(theirs)),
             }
         } else if item.settings {
-            let base = self.common_base(data).map(|t| record::bookmarks(&t)).unwrap_or_default();
+            // One chosen here since the record before stays on top, like a bookmark.
+            let pending: Vec<_> = self.chosen()?.into_iter().filter(|(k, v)| base_text.as_deref().and_then(|t| record::setting(t, k)).unwrap_or_default() != *v).collect();
+            settings = record::with_settings(theirs, &pending);
+            let base = base_text.as_deref().map(record::bookmarks).unwrap_or_default();
             Some(record::three_way(&base, &self.bookmarks(Some(data)), &record::bookmarks(theirs)))
         } else {
+            settings = Some(theirs.to_string());
             Some(record::bookmarks(theirs))
         };
+        if let Some(now) = settings {
+            for key in ["home", "search"] {
+                let value = record::setting(&now, key);
+                // Lacking and never there: an older wisp wrote it, and what is set here stays.
+                if value.is_some() || base_text.as_deref().is_some_and(|t| record::setting(t, key).is_some()) {
+                    self.apply(key, value.as_deref())?;
+                }
+            }
+        }
         // The list first: cut short here, the next sync finds the record before and does it again.
         if let Some(marks) = marks {
             self.write_marks(&marks)?;
@@ -632,6 +709,10 @@ impl Files {
         match name {
             Some(name) => self.rename(name, &format!(".gone-{}", account::random::<8>().iter().map(|b| format!("{b:02x}")).collect::<String>())),
             None => {
+                for key in ["home", "search"] {
+                    self.apply(key, None)?;
+                }
+                self.unlink(&self.dir(None).join(CHOSEN))?;
                 self.unlink(&self.dir(None).join(MARKS))?;
                 self.unlink(&self.dir(None).join(RECORD))
             }
@@ -1714,6 +1795,32 @@ mod tests {
     fn mark(d: &Device, titles: &[&str]) {
         let pages: Vec<Page> = titles.iter().map(|t| (format!("https://{t}.example/"), t.to_string())).collect();
         d.files.set_bookmarks(&pages).unwrap();
+    }
+
+    #[test]
+    fn the_start_page_and_search_engine_go_with_the_account() {
+        let (wire, data) = (Fake::default(), account::random());
+        let mut a = Device::new("a", data).with(&wire, "active");
+        a.files.choose("home", "https://h.example").unwrap();
+        a.files.choose("search", "google").unwrap();
+        synced(a.sync(&wire, Goal::Full));
+        wire.set(&a.token, "replaced");
+        let mut b = Device::new("b", data).with(&wire, "active");
+        synced(b.sync(&wire, Goal::Full));
+        assert_eq!((b.files.start_page().as_deref(), b.files.google()), (Some("https://h.example"), true));
+        // Taken away and changed there, both arrive here.
+        b.files.choose("home", "").unwrap();
+        b.files.choose("search", "duckduckgo").unwrap();
+        synced(b.sync(&wire, Goal::Full));
+        wire.set(&b.token, "replaced");
+        wire.set(&a.token, "active");
+        synced(a.sync(&wire, Goal::Full));
+        assert_eq!((a.files.start_page(), a.files.google()), (None, false));
+        // Logged out, they go with the bookmarks.
+        a.files.choose("search", "google").unwrap();
+        synced(a.sync(&wire, Goal::Full));
+        a.files.let_go().unwrap();
+        assert!(!a.files.google() && !a.files.has_common());
     }
 
     #[test]

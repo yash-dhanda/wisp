@@ -974,7 +974,7 @@ impl App {
         }
         fs::create_dir_all(&dir)?;
         let last = fs::read_to_string(dir.join("last_url")).unwrap_or_default();
-        let start = scripthub::start_page(&self.root).unwrap_or_else(|| (if self.hub.google { "https://www.google.com" } else { HOME }).to_string());
+        let start = self.account.files.start_page().unwrap_or_else(|| (if self.account.files.google() { "https://www.google.com" } else { HOME }).to_string());
         let url = url.unwrap_or(if last.starts_with("http") { last.trim() } else { &start });
         // The profile's proxy, set before its page loads: a proxy changed on a live store only reaches
         // connections opened afterwards, so editing one puts the profile to sleep first.
