@@ -626,7 +626,7 @@ impl App {
     #[cfg(windows)]
     const DNS: &str = ".dns";
     /// In a profile's folder: the sites it shows with their ads, one per line. Android's name for it too.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     const ADS_ON: &str = "ads_on";
 
     fn new(host: Host, proxy: EventLoopProxy<Msg>, root: PathBuf) -> Res<Self> {
@@ -1141,6 +1141,9 @@ impl App {
                 format!("Proxy: wisp cannot keep this page from opening other apps ({e}). Update Microsoft Edge WebView2 Runtime.")
             })?;
         }
+        #[cfg(target_os = "macos")]
+        adblock::apply(&view, Self::blocks_ads(&dir, url));
+        #[cfg(not(target_os = "macos"))]
         adblock::apply(&view);
         #[cfg(windows)]
         adblock::set_ads_on(&view, Self::ads_on(&dir));
@@ -1624,24 +1627,33 @@ impl App {
         Ok(())
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     fn ads_on(dir: &Path) -> BTreeSet<String> {
         fs::read_to_string(dir.join(Self::ADS_ON)).unwrap_or_default().lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect()
     }
 
+    /// (macOS) Whether the page at `url` in the profile folder `dir` is to have the ad lists.
+    #[cfg(target_os = "macos")]
+    fn blocks_ads(dir: &Path, url: &str) -> bool {
+        crate::rules::site_of(url).is_none_or(|site| !Self::ads_on(dir).contains(&site))
+    }
+
     /// Let the site that `name` is on show its ads there from now on, or stop them again: some sites
     /// do not work without.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     fn set_ads(&mut self, name: &str, show: bool) -> Res {
         let Some(p) = self.live.get(name) else { return Ok(()) };
-        let Some(site) = crate::rules::site_of(&p.view.url()?) else { return Err("Open a page first.".into()) };
+        let Some(site) = p.page().and_then(|url| crate::rules::site_of(&url)) else { return Err("Open a page first.".into()) };
         let dir = self.root.join(name);
         let mut sites = Self::ads_on(&dir);
         if show { sites.insert(site) } else { sites.remove(&site) };
         network::write_atomic(&dir.join(Self::ADS_ON), sites.iter().map(String::as_str).collect::<Vec<_>>().join("\n").as_bytes(), false)?;
         self.touch(name, "s");
         let Some(p) = self.live.get(name) else { return Ok(()) };
+        #[cfg(windows)]
         adblock::set_ads_on(&p.view, sites);
+        #[cfg(target_os = "macos")]
+        adblock::apply(&p.view, !show);
         p.view.reload()?;
         Ok(())
     }
@@ -1657,7 +1669,17 @@ impl App {
                 Some(format!("{name:?}:{}", adblock::stopped(&p.view, &site).map_or(-1, i64::from)))
             })
             .collect();
-        #[cfg(not(windows))]
+        // macOS: WebKit says nothing of what its lists stopped, so the number is always 0.
+        #[cfg(target_os = "macos")]
+        let all: Vec<String> = self
+            .live
+            .iter()
+            .filter_map(|(name, p)| {
+                let url = p.page().filter(|url| url.starts_with("http"))?;
+                Some(format!("{name:?}:{}", if Self::blocks_ads(&self.root.join(name), &url) { 0 } else { -1 }))
+            })
+            .collect();
+        #[cfg(target_os = "linux")]
         let all: Vec<String> = Vec::new();
         all.join(",")
     }
@@ -2080,7 +2102,7 @@ impl App {
             }
             #[cfg(windows)]
             "dns" => self.set_dns(arg)?,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             "ads" | "noads" => self.set_ads(arg, cmd == "ads")?,
             "sleepall" => self.sleep_all(),
             "max" => {
@@ -2242,6 +2264,11 @@ impl App {
             Msg::There(name) => {
                 if let Some(p) = self.live.get_mut(&name) {
                     p.asked = None;
+                    // The lists for the site that is there now, before it asks for what is on it.
+                    #[cfg(target_os = "macos")]
+                    if let Some(url) = p.page() {
+                        adblock::apply(&p.view, Self::blocks_ads(&self.root.join(&name), &url));
+                    }
                 }
                 self.press_page(&name, true);
                 Ok(())

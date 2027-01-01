@@ -2472,7 +2472,7 @@
     if ('account' in x) acct(x.account);
   }
 
-  // Windows: ads and trackers on the site the profile on screen is on. How many were stopped, or a grey
+  // Windows and Mac: ads and trackers on the site the profile on screen is on. How many were stopped, or a grey
   // shield where they are shown.
   function showAds() {
     const n = S.active, k = S.ads[n], b = $('ads');
@@ -2481,6 +2481,7 @@
     b.setAttribute('aria-pressed', String(k >= 0));
     b.lastElementChild.textContent = k > 0 ? (k > 999 ? '999+' : k) : '';
     b.title = k < 0 ? 'Ads and trackers are shown on ' + site(n) + ' in this profile. Click to block them again'
+      : MAC() ? 'Ads and trackers are blocked. Click if ' + site(n) + ' does not work without them' // WebKit does not say how many
       : (k === 1 ? '1 request' : (k || 'No') + ' requests') + ' for ads and trackers stopped on this page. Click if ' + site(n) + ' does not work without them';
     b.setAttribute('aria-label', b.title);
     b.onclick = () => post((k < 0 ? 'noads:' : 'ads:') + n);
