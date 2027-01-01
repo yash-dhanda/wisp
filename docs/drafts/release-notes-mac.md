@@ -1,11 +1,17 @@
 # Release notes: Mac 0.5.0
 
-Not released. Built from e76570b and packed as `site/mac/wisp-macos-arm64.zip` (sha256 4273eba03930). The shorter form is `MAC` in `site/build.py`. Tested with unit tests, `--selftest` and `--apptest`, not by hand as the normal app. Not notarized. The Mac blocks ads from its shorter list only, not the 92,000-host one.
+Not released. Packed as `site/mac/wisp-macos-arm64.zip` (sha256 ZIPSHA). The shorter form is `MAC` in `site/build.py`. Tested with unit tests, `--selftest` and `--apptest`, not by hand as the normal app. Not tried by hand or live: "Follow proxy" through a real proxy, the Identity dialog and DNS menu on screen, "Count data for every profile" across a restart, and a Mac-written profile file on an Android phone. Not notarized.
 
 ---
 
 **A developer console, a script button, and more of what the Android app does.**
 
+- **Data counter:** how much each profile has moved, this run and in all, and the sites that used most. A profile with a proxy is counted; "Count data for every profile" counts the others too, from the next start.
+- **Identity, per profile:** Chrome on a Mac, Windows or Linux; the language; a timezone, or "Follow proxy", which asks ipwho.is through the proxy where it comes out; WebRTC off. Request headers keep the Mac's language.
+- **DNS:** Cloudflare, AdGuard, Google or your own DNS over HTTPS service for profiles without a proxy, from the next start. A service that speaks only HTTP/2, such as Quad9, is refused. If the service does not answer, pages do not load.
+- **Ads:** the list of about 92,000 hosts is blocked too, most of it only where a page asks another site, and ads can be shown again for one site.
+- **Profile files:** save a profile without its logins, and import it on a Mac or an Android phone.
+- The start page and search engine go with your account.
 - **Developer console:** F12, Cmd+Option+I or Ctrl+Option+I, or the menu, opens the web engine's own console for the page on screen.
 - **Script button,** in the sidebar and the menu bar. It does nothing until you click it or add a website. Where it runs, every 2 seconds it enables the first disabled button and presses the first button on the page, also **Buy, Send or Delete**. A click runs it in that profile until you leave that site or the profile sleeps; click again to stop. It does not run in frames.
 - **Websites where it always runs:** paste a link and it runs on that host, with or without `www.`, in every profile. The list stays on this Mac.

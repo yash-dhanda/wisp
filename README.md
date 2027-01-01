@@ -6,8 +6,8 @@ WebView2 on Windows).
 - Each profile has its own folder, so cookies, logins and storage never mix.
 - Only `limit` profiles stay in RAM. Past that, the least recently used one is
   unloaded and reopens on the same page when clicked.
-- Ad and tracker hosts in `src/blocked_hosts.txt` are blocked, with their subdomains. Autoplay is off. Android and
-  Windows add a list of about 92,000 hosts, made by `scripts/update-adlist.sh` from [StevenBlack/hosts](https://github.com/StevenBlack/hosts) (MIT).
+- Ad and tracker hosts in `src/blocked_hosts.txt` are blocked, with their subdomains. Autoplay is off. Android,
+  Windows and macOS add a list of about 92,000 hosts (on macOS most of them only where a page asks another site), made by `scripts/update-adlist.sh` from [StevenBlack/hosts](https://github.com/StevenBlack/hosts) (MIT).
 - A pinned profile is never put to sleep automatically. Lite mode, per profile, blocks images,
   video, fonts and other sites' scripts to save RAM.
 
@@ -117,6 +117,16 @@ Put each unpacked extension (the folder with its `manifest.json`) inside `%LOCAL
 gets them the next time it wakes; restart wisp after removing one. A profile with a proxy never gets any: an extension can
 change the browser's proxy. They are not backed up with the account and there is no screen for them. The Mac, iPhone and Android
 apps have no extensions.
+
+## Data counter and profile files (macOS)
+
+A profile with a proxy is counted: its pages go through wisp's relay, which goes on to the proxy. "Count data for every
+profile" in the sidebar counts the others too, from the next start. The Data panel shows this run, every run, all
+profiles together and the sites that used most.
+
+"Save to a file instead" in the share dialog writes `wisp-<profile>.zip` to Downloads: settings, history, device look
+and proxy address, without logins or the proxy's password. "Add a shared profile…" takes such a file too. It is the
+same file Android writes and reads.
 
 ## Bookmarks and history (Windows, macOS, Linux)
 

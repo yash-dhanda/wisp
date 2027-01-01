@@ -15,7 +15,7 @@ Choose the page new profiles start on | a+wm | Search, or the page you are looki
 Open a link in another profile | a | Hold a link to choose the profile it opens in.
 Open this page in another profile | +wm | Moves the page on screen to another profile, which opens it with its own logins.
 Links from other apps ask first | a | wisp waits for you to tap the profile a link should load in.
-Export settings to a file | a | A zip with a profile's settings, history and device look, without its logins. Import makes a profile from one.
+Export settings to a file | a+m | A zip with a profile's settings, history and device look, without its logins. Import makes a profile from one, on Android or the Mac.
 
 # Sharing and cookies
 Share a whole profile by link | wma | Logins, the open page, and the proxy if you want. Whoever opens the link is signed in to the same accounts, without a password.
@@ -38,18 +38,18 @@ Watches your proxies | a | It checks the proxy of every awake profile every few 
 Change proxy, stay signed in | wma | A new proxy, or none, leaves the profile's logins where they are.
 No name lookups around the proxy | wma | A page can ask the engine to look up a site in advance. With a proxy, it gets no answer from your device.
 No address leak through WebRTC | wma | Video-call code can reveal your own address to a page. With a proxy, Windows allows it only through the proxy; Mac and Android block it completely.
-Counts the data | wa | See how much a profile has sent through its proxy. Android adds a list of the sites that used most.
+Counts the data | wa+m | See how much a profile has moved through its proxy. Android and the Mac add a list of the sites that used most, and can count profiles without a proxy too.
 
 # Device look
 Its own device | wma | Each profile reports its own processor count and memory, with its own canvas, graphics and audio signature. On Windows and Mac its own screen size too; on Android that comes with a Windows or Linux look. It stays the same every time and differs from every other profile.
-Choose the browser sites see | a | Android Chrome, Windows Chrome or Linux Chrome, with matching details.
-Choose the language | a | The language a page's scripts read.
-Timezone and place follow the proxy | a | wisp asks ipwho.is, through the proxy, where it comes out and matches the clock and location to it. That service sees the proxy's address, not yours. Or set a timezone yourself.
-Turn WebRTC off | a | For profiles without a proxy too.
+Choose the browser sites see | a+m | Chrome on Android (on the Mac, Chrome on a Mac), Windows or Linux, with matching details.
+Choose the language | a+m | The language a page's scripts read.
+Timezone and place follow the proxy | a+m | wisp asks ipwho.is, through the proxy, where it comes out and matches the clock and location to it. That service sees the proxy's address, not yours. Or set a timezone yourself.
+Turn WebRTC off | a+m | For profiles without a proxy too.
 
 # DNS
-Choose who looks up names | wa | Cloudflare, AdGuard, Google or your own DNS over HTTPS service, encrypted. For profiles without a proxy; with one, the proxy does it.
-Tried before it is saved | wa | A service that does not answer is not accepted, so you cannot cut yourself off by a typing mistake.
+Choose who looks up names | wa+m | Cloudflare, AdGuard, Google or your own DNS over HTTPS service, encrypted. For profiles without a proxy; with one, the proxy does it.
+Tried before it is saved | wa+m | A service that does not answer is not accepted, so you cannot cut yourself off by a typing mistake.
 
 # Memory
 Asleep instead of closed | wma | A sleeping profile is only files on disk. It uses no memory, keeps its logins, and wakes on the page it was on.
@@ -101,8 +101,8 @@ Cmd [ and Cmd ] | m | Back and forward.
 Cmd +, Cmd −, Cmd 0 | m | Zoom in, zoom out, normal size.
 
 # Blocking
-Blocks ads and trackers | wma | A built-in list of ad and tracking hosts is blocked before anything is requested. On Windows and Android it has about 92,000 of them; the Mac has a shorter list.
-Switch it off for one site | wa | For a site that does not work without its ads. wisp also counts what was stopped on the page.
+Blocks ads and trackers | wma | A built-in list of ad and tracking hosts is blocked before anything is requested. It has about 92,000 of them; on the Mac most of those are blocked only when a page asks another site for them.
+Switch it off for one site | wa+m | For a site that does not work without its ads. Windows and Android also count what was stopped on the page.
 No sound until you play it | wma | Pages cannot start video or audio on their own.
 
 # Scripts

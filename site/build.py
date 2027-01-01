@@ -75,7 +75,12 @@ def size_label(n):
 # "notes" is this version's entry under "What changed": change it with the version.
 MAC = {"file": "wisp-macos-arm64.zip", "version": "0.5.0", "date": "2027-01-01",
        "notes": """<p>A developer console, a script button, and more of what the Android app does.</p>
-<ul><li>Developer console: F12, Cmd+Option+I, Ctrl+Option+I, the View menu or the sidebar opens the web engine's own console under the page on screen.</li>
+<ul><li>Data counter: how much each profile has moved, in this run and in all, and the sites that used most. Profiles with a proxy are counted; a switch counts the others too.</li>
+<li>Identity for each profile: Chrome on a Mac, Windows or Linux, the language, a timezone or the one of its proxy's place, and WebRTC off.</li>
+<li>Choose who looks up names (Cloudflare, AdGuard, Google or your own DNS over HTTPS service) for profiles without a proxy, from the next start.</li>
+<li>More ads and trackers are blocked, from a list of about 92,000 hosts, and you can show them again for one site.</li>
+<li>Save a profile to a file, without its logins, and import it on another Mac or on Android. The start page and search engine now go with your account.</li>
+<li>Developer console: F12, Cmd+Option+I, Ctrl+Option+I, the View menu or the sidebar opens the web engine's own console under the page on screen.</li>
 <li>Script button, in the sidebar and the menu bar. It does nothing until you click it or add a website. Where it runs, every 2 seconds it enables the first disabled button and presses the first button on the page, also <strong>Buy, Send or Delete</strong>. A click runs it in that profile until you leave that site or the profile sleeps. A website on your list has it in every profile. The log in and account screens ask whether you want the button, with the switch on; off takes it away.</li>
 <li>Searches such as !yt or !gh go straight to that site, and you can have plain words searched with Google.</li>
 <li>Choose the page new profiles start on, open the page on screen in another profile, or clear a profile's data.</li>
