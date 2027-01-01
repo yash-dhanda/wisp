@@ -383,3 +383,5 @@ No iPhone file is published. Not tried: a real Android phone, moving from 0.3.1.
 Website deployed from `master` with all four apps; `master` and `next` match. Not run for this release: iPhone proxy leak
 tests (`ios/leaktest`), the two-device walk, anything on a real iPhone. Known: on iPhone, "Put to sleep" is scrolled out of
 sight in the page menu.
+The iPhone leak tests were then run on the published code (2027-01-01, iPhone 17 Pro Max simulator): `run.sh` 39 run,
+4 skipped (HTTP/3, covered below; service workers, not offered by this WebKit), 0 failures; `http3.sh` 2 run, 0 failures.
