@@ -173,7 +173,7 @@ final class FeatureScreens: XCTestCase {
         create("home")
         tap(app.buttons["Menu"], "Menu")
         tap(app.buttons["Page"], "Page")
-        for item in ["Forward", "Open in Another Profile", "Print or Save as PDF…"] {
+        for item in ["Forward", "Open in Another Profile", "Print or Save as PDF…", "Downloads…", "Userscripts…"] {
             XCTAssertTrue(app.buttons[item].waitForExistence(timeout: 5), "\(item) is missing")
         }
         picture("page menu")

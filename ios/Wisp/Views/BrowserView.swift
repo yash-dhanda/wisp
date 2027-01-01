@@ -169,20 +169,22 @@ struct BrowserView: View {
                             }
                             TextSizeMenu(profile: active)
                             Button("Identity…") { hub.scripting.identityOf = IdentityTarget(profile: active) }
-                            if s.console == nil {
-                                Button { hub.openConsole() } label: { Label("Console", systemImage: "terminal") }
-                            } else {
-                                Button { hub.closeConsole() } label: { Label("Close Console", systemImage: "terminal") }
+                            // In here, not a level up: one more line there pushes Settings off the screen.
+                            if !s.commands.isEmpty {
+                                Menu("Script Commands") {
+                                    ForEach(s.commands) { c in Button("\(c.text) (\(c.script))") { hub.scripting.runCommand(c.number) } }
+                                }
                             }
-                        }
-                        if !s.commands.isEmpty {
-                            Menu("Script Commands") {
-                                ForEach(s.commands) { c in Button("\(c.text) (\(c.script))") { hub.scripting.runCommand(c.number) } }
+                            // One row for the three, or Forward is scrolled out of sight.
+                            ControlGroup {
+                                if s.console == nil {
+                                    Button { hub.openConsole() } label: { Label("Console", systemImage: "terminal") }
+                                } else {
+                                    Button { hub.closeConsole() } label: { Label("Close Console", systemImage: "terminal") }
+                                }
+                                Button(action: openDownloads) { Label("Downloads…", systemImage: "arrow.down.circle") }
+                                Button(action: openScripts) { Label("Userscripts…", systemImage: "curlybraces") }
                             }
-                        }
-                        ControlGroup {
-                            Button(action: openDownloads) { Label("Downloads…", systemImage: "arrow.down.circle") }
-                            Button(action: openScripts) { Label("Userscripts…", systemImage: "curlybraces") }
                         }
                         Button(action: openSettings) { Label("Settings…", systemImage: "gearshape") }
                         Button(role: .destructive) { hub.sleep(active) } label: { Label("Put to sleep", systemImage: "moon") }
