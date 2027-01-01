@@ -227,6 +227,14 @@
   .label { flex: 1; min-width: 0; display: flex; flex-direction: column; }
   .nm, .site { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .site { font-size: 12px; color: var(--muted); line-height: 1.3; }
+  /* Bytes a profile's pages moved: this run, then every run. */
+  .used { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--muted); line-height: 1.3; }
+  #data-sum { margin-top: 8px; font-size: 12px; color: var(--muted); }
+  /* The Data panel: the sites that took the most this run. */
+  .sites { display: flex; flex-direction: column; gap: 2px; max-height: 40vh; overflow-y: auto; }
+  .srow { display: flex; justify-content: space-between; gap: 12px; padding: 3px 0; }
+  .srow span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .srow span:last-child { flex: none; color: var(--muted); }
   li:not(.awake) .nm { color: var(--muted); }
   .current .nm { font-weight: 600; }
   .num { flex: none; min-width: 16px; text-align: center; font-size: 12px; color: var(--muted); }
@@ -531,9 +539,14 @@
       <input id="floor" type="number" min="0" step="0.5" inputmode="decimal" placeholder="off" aria-label="RAM to keep free, in GB, empty for off"> GB</label>
   </div>
   <p id="full" hidden></p>
+  <p id="data-sum" title="Every profile's pages together, bytes on the wire. The total includes profiles you have deleted." hidden></p>
   <div class="opts">
     <label class="chk" title="Scrolling or dragging down at the top of a page reloads it, like Chrome. Changes apply at once."><input type="checkbox" id="o-pull"> Pull to refresh</label>
     <label class="chk" title="What you type that is no address is searched with DuckDuckGo, unless this is on. !g, !yt, !gh, !w, !r, !maps, !amz and !ddg search that site."><input type="checkbox" id="o-google"> Search with Google</label>
+    <div id="o-count-box" hidden>
+      <label class="chk" title="Without this only profiles with a proxy are counted. With it, every profile's pages go through wisp's local helper."><input type="checkbox" id="o-count"> Count data for every profile</label>
+      <p class="note" id="o-count-note" role="status" hidden>This takes effect when wisp starts again.</p>
+    </div>
     <div id="o-upd-box" hidden>
       <label class="chk" title="wisp itself asks browser.yashnas.xyz, directly and not through any profile's proxy, whether a newer version exists. Nothing else is sent."><input type="checkbox" id="o-upd"> Check for updates</label>
       <p class="note" id="o-upd-note">Update checks are wisp's own traffic: they go direct to browser.yashnas.xyz, never through a profile's proxy.</p>
@@ -557,6 +570,7 @@
     <label class="knob" id="o-else-box" hidden title="Open the page on screen in another profile">Open this page in <select id="o-else"></select></label>
     <button class="btn" id="o-look" hidden title="Which browser, language, timezone and WebRTC this profile’s pages see">Identity…</button>
     <button class="btn" id="o-home" title="The page a new profile opens first"></button>
+    <button class="btn" id="o-data" hidden title="What this profile's pages have moved, and the sites that took the most"></button>
     <button class="btn" id="o-clear" hidden title="Sign this profile out of every site. Its name and settings stay."></button>
     <button class="btn" id="o-marks" title="Your bookmarks, and where this profile has been">Bookmarks and history…</button>
     <button class="btn" id="o-scripts" title="Userscripts: add, switch on and off, update">Scripts…</button>
@@ -904,6 +918,23 @@
   </div>
 </div>
 
+<div id="datadlg" class="scrim" hidden>
+  <div class="dlg-drag" aria-hidden="true" onmousedown="if (event.button === 0) post('drag')"></div>
+  <section class="panel" role="dialog" aria-modal="true" aria-labelledby="dd-title">
+    <h2 id="dd-title" class="dlg-title"></h2>
+    <p><b id="dd-run"></b></p>
+    <p id="dd-all"></p>
+    <p class="note" id="dd-grand"></p>
+    <p class="note" id="dd-off" hidden>Not counting now. Counting needs pages to go through wisp's local helper: give the profile a proxy, or turn on "Count data for every profile".</p>
+    <div class="fld" id="dd-sitebox">
+      <span class="lbl">Sites this run</span>
+      <div class="sites" id="dd-sites" role="list"></div>
+    </div>
+    <p class="note">Bytes on the wire in both directions, secure sites encrypted, as a proxy would bill them.</p>
+    <div class="btns"><button type="button" class="btn primary" id="dd-close">Close</button></div>
+  </section>
+</div>
+
 <div id="xdlg" class="scrim" hidden>
   <div class="dlg-drag" aria-hidden="true" onmousedown="if (event.button === 0) post('drag')"></div>
   <div class="panel" role="dialog" aria-modal="true" aria-labelledby="x-title">
@@ -1146,7 +1177,7 @@
   }
 
   // Last state pushed by Rust, plus what is being edited locally.
-  let S = { all: [], live: [], active: '', address: '', max: 0, pinned: [], lite: [], loading: [], sites: {}, ads: {}, proxied: {}, wispMB: 0, freeMB: 0, floorMB: 0, pressure: false, pull: true, updates: null, update: '', busy: '', press: { have: false, can: false, runs: false, sites: [] } };
+  let S = { all: [], live: [], active: '', address: '', max: 0, pinned: [], lite: [], loading: [], sites: {}, ads: {}, proxied: {}, wispMB: 0, freeMB: 0, floorMB: 0, pressure: false, pull: true, updates: null, update: '', busy: '', press: { have: false, can: false, runs: false, sites: [] }, data: { can: false, counting: false, every: false, restart: false, now: 0, all: 0, rows: {} } };
   let P = new Set(), L = new Set(), LD = new Set();
   let renaming = null, draft = '', confirming = null, drawn = null, want = null, building = false;
   let rows = new Map(), visible = [], hiName = null; // the drawn rows, in order, and the switcher's highlight
@@ -1253,6 +1284,11 @@
   // a Mac: there Control+K and Control+F are text editing keys.
   document.addEventListener('keydown', e => {
     if (e.key === 'F12' && !MAC()) { e.preventDefault(); return post('console'); } // the Mac's is in its menu bar
+    if (DD.open && !A.gate && !A.open) { // one button: Escape closes, Tab stays on it
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeData(); }
+      else if (e.key === 'Tab') { e.preventDefault(); $('dd-close').focus(); }
+      return;
+    }
     if (A.gate || A.open) return acctKey(e);
     if (X.open) return shareKey(e);
     if (SC.open) return scriptKey(e);
@@ -1347,7 +1383,7 @@
     knob($('floor'), () => gb(S.floorMB), n => post('floor:' + Math.round(n * 1024))),
   ];
 
-  const rowLabel = n => n + (S.live.includes(n) ? (site(n) ? ', on ' + site(n) : '') : ', asleep') + (P.has(n) ? ', pinned' : '') + (L.has(n) ? ', lite mode' : '') + (LD.has(n) ? ', loading' : '') + (S.proxied[n] ? ', proxy ' + S.proxied[n] : '');
+  const rowLabel = n => n + (S.live.includes(n) ? (site(n) ? ', on ' + site(n) : '') : ', asleep') + (P.has(n) ? ', pinned' : '') + (L.has(n) ? ', lite mode' : '') + (LD.has(n) ? ', loading' : '') + (S.proxied[n] ? ', proxy ' + S.proxied[n] : '') + (usedText(n) ? ', data ' + usedText(n) : '');
 
   function row(n, awake, place) {
     const li = el('li', { className: (awake ? 'awake ' : '') + (n === S.active ? 'current' : '') });
@@ -1480,8 +1516,12 @@
       r.li.classList.toggle('hi', n === hiName);
       const label = r.open.querySelector('.label'), where = r.li.classList.contains('awake') ? site(n) : '';
       let line = label.querySelector('.site');
-      if (where && !line) line = label.appendChild(el('span', { className: 'site' }));
+      if (where && !line) line = label.insertBefore(el('span', { className: 'site' }), label.querySelector('.used'));
       if (line) { if (where) line.textContent = where; else line.remove(); }
+      const spent = usedText(n);
+      let used = label.querySelector('.used');
+      if (spent && !used) used = label.appendChild(el('span', { className: 'used' }));
+      if (used) { if (spent) used.textContent = spent; else used.remove(); }
       r.open.setAttribute('aria-label', rowLabel(n));
     }
   }
@@ -1505,6 +1545,77 @@
     if (sig !== drawn) { drawn = sig; build(raw); }
     decorate();
   }
+
+  // ---- Data used ------------------------------------------------------------------------------
+  // Rust sends the counts with every render and, while bytes are moving, every few seconds through setData.
+  const DD = { open: false, name: '', sites: [], from: null };
+  // As a proxy provider's bill has it: "840 KB", "12.3 MB", "1.40 GB".
+  const bytes = n => n < 1e3 ? n + ' B' : n < 1e6 ? Math.floor(n / 1e3) + ' KB' : n < 1e9 ? (n / 1e6).toFixed(1) + ' MB' : (n / 1e9).toFixed(2) + ' GB';
+  const usedText = n => { const r = S.data.rows[n]; return r ? bytes(r[0]) + ' now · ' + bytes(r[1]) + ' total' : ''; };
+
+  function cleanData(d) {
+    const num = v => typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0;
+    const out = { can: false, counting: false, every: false, restart: false, now: 0, all: 0, rows: {} };
+    if (!d || typeof d !== 'object') return out;
+    for (const k of ['can', 'counting', 'every', 'restart']) out[k] = d[k] === true;
+    out.now = num(d.now); out.all = num(d.all);
+    if (d.rows && typeof d.rows === 'object') for (const [k, v] of Object.entries(d.rows)) if (Array.isArray(v)) out.rows[k] = [num(v[0]), num(v[1])];
+    return out;
+  }
+
+  function dataShown() {
+    const d = S.data, mine = (d.rows[S.active] || [0])[0];
+    $('data-sum').hidden = !(d.counting || d.all > 0);
+    $('data-sum').textContent = 'Data ' + bytes(d.now) + ' now, ' + bytes(d.all) + ' total';
+    $('o-data').hidden = !d.can || !S.active;
+    $('o-data').textContent = 'Data: ' + (d.counting || mine ? bytes(mine) + ' since wisp started' : 'not counting now') + '…';
+    $('o-count-box').hidden = !d.can;
+    $('o-count').checked = d.every;
+    $('o-count-note').hidden = !d.restart;
+    paintData();
+  }
+
+  function openData(name, from) {
+    if (!name || D.open) return;
+    DD.open = true; DD.name = name; DD.sites = []; DD.from = from || document.activeElement;
+    $('datadlg').hidden = false;
+    paintData();
+    post('data:' + name);
+    $('dd-close').focus();
+  }
+  function closeData() {
+    if (!DD.open) return;
+    DD.open = false;
+    $('datadlg').hidden = true;
+    post('dataclose');
+    if (DD.from && DD.from.isConnected) DD.from.focus();
+  }
+  // Rust: the open panel's sites, biggest first, as [[site, bytes], ...].
+  function datasites(name, list) {
+    if (!DD.open || DD.name !== name || !Array.isArray(list)) return;
+    DD.sites = list.filter(r => Array.isArray(r) && typeof r[0] === 'string' && Number.isFinite(r[1]));
+    paintData();
+  }
+  function paintData() {
+    if (!DD.open) return;
+    const r = S.data.rows[DD.name] || [0, 0];
+    $('dd-title').textContent = 'Data used by ' + DD.name;
+    $('dd-run').textContent = 'This run: ' + bytes(r[0]);
+    $('dd-all').textContent = 'Every run: ' + bytes(r[1]);
+    $('dd-grand').textContent = 'All profiles, every run: ' + bytes(S.data.all);
+    $('dd-off').hidden = S.data.counting;
+    $('dd-sitebox').hidden = !DD.sites.length;
+    $('dd-sites').replaceChildren(...DD.sites.map(([s, n]) => el('div', { className: 'srow' }, el('span', { textContent: s, title: s }), el('span', { textContent: bytes(n) }))));
+  }
+  // Rust: new counts without a redraw of the list.
+  function setData(d) {
+    S.data = cleanData(d);
+    decorate();
+    dataShown();
+  }
+  $('dd-close').onclick = closeData;
+  $('o-data').onclick = e => openData(S.active, e.currentTarget);
+  $('o-count').onchange = e => post('countall:' + (e.target.checked ? 1 : 0));
 
   // ---- New-profile and network dialog --------------------------------------------------------
   // Opened by "Create a profile", by "Options" on the Create row (name prefilled) and by a row's
@@ -2564,16 +2675,18 @@
           wispMB: num(x.wispMB), freeMB: num(x.freeMB), floorMB: num(x.floorMB), pressure: x.pressure === true,
           google: x.google === true, home: typeof x.home === 'string' ? x.home : '',
           pull: x.pull !== false, updates: typeof x.updates === 'boolean' ? x.updates : null, update: typeof x.update === 'string' ? x.update : '',
-          press: { have: false, can: false, runs: false, sites: [], ...x.press },
+          press: { have: false, can: false, runs: false, sites: [], ...x.press }, data: cleanData(x.data),
           dns: Array.isArray(x.dns) && x.dns.length === 3 && typeof x.dns[0] === 'string' ? x.dns : null, busy: typeof x.busy === 'string' ? x.busy : '' };
     P = new Set(S.pinned); L = new Set(S.lite); LD = new Set(S.loading);
     if (asked.number && asked.name !== S.active) asks(0);
     hub();
     showAds();
+    if (DD.open && !S.all.includes(DD.name)) closeData(); // deleted or renamed while open
     $('star').disabled = !S.star;
     $('star').setAttribute('aria-pressed', String(S.star === 'on'));
     $('star').title = (S.star === 'on' ? 'Remove this page from your bookmarks' : 'Bookmark this page') + (MAC() ? ' (Cmd+D)' : '');
     draw();
+    dataShown();
     followState();
     if ('account' in x) acct(x.account);
   }
