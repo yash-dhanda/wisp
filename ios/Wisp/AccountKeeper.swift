@@ -496,16 +496,22 @@ final class AccountKeeper: ObservableObject {
         if profiles.record(nil, sending: true) == file { return try profiles.sent(nil) }
         let mine = profiles.bookmarks() // not `hub.state`, which stands still while the account's screens are up
         let first = profiles.version(nil) == 0
-        let base = first ? [] : profiles.record(nil).flatMap { f in (try? Self.plain(f, secrets?.keys ?? [])).flatMap { try? CommonRecord(json: $0) } }?.bookmarks ?? []
+        let last = first ? nil : profiles.record(nil).flatMap { f in (try? Self.plain(f, secrets?.keys ?? [])).flatMap { try? CommonRecord(json: $0) } }
+        let base = last?.bookmarks ?? []
         var merged = got.bookmarks
         if first || note.marks {
             let removed = Set(base.map(\.url)).subtracting(mine.map(\.url))
             merged.removeAll { removed.contains($0.url) }
             merged += mine.filter { m in !base.contains { $0.url == m.url } && !got.bookmarks.contains { $0.url == m.url } }
         }
-        let ahead = merged != got.bookmarks
+        // Start page and search engine: the account's, unless one was changed here since the last backup. A phone that is
+        // joining keeps what it has where the account says nothing.
+        let myHome = profiles.startPage(), myGoogle = profiles.setting("google") != nil
+        let home = first ? got.home ?? myHome : note.marks && myHome != last?.home ? myHome : got.home
+        let google = first || !(note.marks && myGoogle != (last?.search == "google")) ? got.search.map { $0 == "google" } ?? myGoogle : myGoogle
+        let ahead = merged != got.bookmarks || home != got.home || google != (got.search == "google")
         if ahead { try save { $0.marks = true } }
-        hub.setBookmarks(merged)
+        hub.setShared(merged, home: home, google: google)
         try profiles.saveRecord(nil, file)
         if !ahead { try save { $0.marks = false } }
     }
@@ -673,15 +679,15 @@ final class AccountKeeper: ObservableObject {
             try save { $0.marks = true } // so logging out asks first
             return Unsynced(name: "Bookmarks", why: "The account no longer has the copy this iPhone last saw, so nothing was changed.")
         }
-        let pages = profiles.bookmarks()
-        guard note.marks || (remote == nil && !(pages.isEmpty && here == 0)), var version = versionToSend(here: here, remote) else { return nil }
+        let pages = profiles.bookmarks(), home = profiles.startPage(), google = profiles.setting("google") != nil
+        guard note.marks || (remote == nil && !(pages.isEmpty && home == nil && !google && here == 0)), var version = versionToSend(here: here, remote) else { return nil }
         do {
             if try await sendAgain(nil, RecordFile.common, version, me) {
                 listed = RemoteRecord(id: RecordFile.common, version: version)
                 (here, version) = (version, version + 1)
             }
             let base = profiles.record(nil).flatMap { f in (try? Self.plain(f, secrets?.keys ?? [])).flatMap { try? CommonRecord(json: $0) } }
-            let record = (base ?? CommonRecord()).with(pages)
+            let record = (base ?? CommonRecord()).with(pages, home: home, google: google)
             if listed == nil || base == nil || record.mark != base?.mark {
                 let file = try RecordFile(id: RecordFile.common, version: version, plain: record.json(), data: data)
                 try profiles.saveRecord(nil, file, sending: true)
@@ -696,7 +702,7 @@ final class AccountKeeper: ObservableObject {
             try? profiles.dropRecord(nil, sending: true)
             return Unsynced(name: "Bookmarks", why: words)
         }
-        if profiles.bookmarks() == pages { try save { $0.marks = false } }
+        if profiles.bookmarks() == pages, profiles.startPage() == home, (profiles.setting("google") != nil) == google { try save { $0.marks = false } }
         return nil
     }
 
@@ -730,7 +736,7 @@ final class AccountKeeper: ObservableObject {
         hub.closeAll()
         // The bookmarks: sent when the account has none. Changes it does not have stay here and join the next login.
         do { if profiles.version(nil) == 0 { _ = try await sendCommon(me, data, nil) } } catch AccountFault.notActive(.replaced) {}
-        let unsentMarks = note.marks || (profiles.version(nil) == 0 && !profiles.bookmarks().isEmpty)
+        let unsentMarks = note.marks || (profiles.version(nil) == 0 && hasShared)
         for name in profiles.names() where profiles.flag(name, Profiles.big) && !kept.contains(where: { $0.name == name }) { kept.append(tooBig(name)) }
         try fuse("before removing")
         let staying = Set(kept.map(\.name))
@@ -747,12 +753,15 @@ final class AccountKeeper: ObservableObject {
         phase = .moved
     }
 
+    /// There is something here that belongs to no profile.
+    private var hasShared: Bool { !profiles.bookmarks().isEmpty || profiles.startPage() != nil || profiles.setting("google") != nil }
+
     /// End the session. Kept records retain their versions until the next login can compare account keys.
     private func forgetSession(bookmarksToo: Bool = true, keepIDs: Set<String> = [], _ change: (inout AccountNote) -> Void) throws {
         let stay = profiles.names()
         for name in stay where !keepIDs.contains(name) { try profiles.forgetAccount(name) }
         if bookmarksToo {
-            hub.setBookmarks([])
+            hub.setShared([], home: nil, google: false)
             try profiles.dropRecord(nil)
         }
         try profiles.dropRecord(nil, sending: true)
@@ -988,7 +997,7 @@ final class AccountKeeper: ObservableObject {
     private func unsaved(known: Bool) -> [String] {
         // The server does not know this phone any more, or did not say: the account may be deleted, so nothing may be
         // anywhere but here.
-        if needsLogin || !heard { return profiles.names() + (note.marks || !profiles.bookmarks().isEmpty ? ["bookmarks"] : []) }
+        if needsLogin || !heard { return profiles.names() + (note.marks || hasShared ? ["bookmarks"] : []) }
         let flags = known ? [Profiles.used, Profiles.big] : [Profiles.used, Profiles.awake, Profiles.big]
         let names = profiles.names().filter { name in profiles.version(name) == 0 || flags.contains { profiles.flag(name, $0) } || (!known && hub.live[name] != nil) }
         let deleted = note.deleted.count

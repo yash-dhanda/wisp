@@ -493,6 +493,31 @@ final class HubAccountTests: XCTestCase {
         XCTAssertEqual(q.hub.profiles.bookmarks().count, 1)
     }
 
+    func testTheStartPageAndTheSearchEngineGoWithTheAccount() async throws {
+        let p = phone()
+        p.hub.setStartPage("https://start.example/"); p.hub.setGoogle(true)
+        await p.signUp("yash-1")
+        await p.keeper.sync(.full)
+        let q = phone("Two")
+        await q.logIn("yash-1")
+        await q.keeper.sync(.full)
+        XCTAssertEqual(q.hub.profiles.startPage(), "https://start.example/")
+        XCTAssertTrue(q.hub.state.google)
+        XCTAssertFalse(q.keeper.note.marks, "nothing of its own to send")
+        q.hub.setStartPage(nil); q.hub.setGoogle(false)
+        await q.keeper.sync(.full)
+        XCTAssertEqual(p.hub.profiles.startPage(), "https://start.example/")
+        await p.keeper.sync(.look)
+        await p.logIn("yash-1")
+        await p.keeper.sync(.full)
+        XCTAssertNil(p.hub.profiles.startPage())
+        XCTAssertFalse(p.hub.state.google)
+        p.hub.setGoogle(true)
+        let out = await p.keeper.logOut()
+        XCTAssertEqual(out, .done)
+        XCTAssertNil(p.hub.profiles.setting("google"), "it went with the account")
+    }
+
     func testWhatAnotherWispKnowsComesBack() async throws {
         let p = phone(), q = phone("Two")
         try p.make("work")
