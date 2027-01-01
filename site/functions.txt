@@ -101,7 +101,7 @@ Cmd [ and Cmd ] | m | Back and forward.
 Cmd +, Cmd −, Cmd 0 | m | Zoom in, zoom out, normal size.
 
 # Blocking
-Blocks ads and trackers | wma | A built-in list of ad and tracking hosts is blocked before anything is requested. It has about 92,000 of them; on the Mac most of those are blocked only when a page asks another site for them.
+Blocks ads and trackers | wma | A built-in list of ad and tracking hosts is blocked before anything is requested. On Windows and Android it has about 92,000 of them. The Mac has a shorter list, and from version 0.5.0 the long one too, most of it only where a page asks another site.
 Switch it off for one site | wa+m | For a site that does not work without its ads. Windows and Android also count what was stopped on the page.
 No sound until you play it | wma | Pages cannot start video or audio on their own.
 
