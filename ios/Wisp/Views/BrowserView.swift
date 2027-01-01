@@ -17,6 +17,8 @@ struct BrowserView: View {
     let shareProfile: (String) -> Void
     let openSettings: () -> Void
     let openData: (String) -> Void
+    let openDownloads: () -> Void
+    let openScripts: () -> Void
     @State private var editing = false
     @State private var text = ""
     @State private var prefill = ""   // what the box held when it opened; only typing filters the suggestions
@@ -177,6 +179,10 @@ struct BrowserView: View {
                             Menu("Script Commands") {
                                 ForEach(s.commands) { c in Button("\(c.text) (\(c.script))") { hub.scripting.runCommand(c.number) } }
                             }
+                        }
+                        ControlGroup {
+                            Button(action: openDownloads) { Label("Downloads…", systemImage: "arrow.down.circle") }
+                            Button(action: openScripts) { Label("Userscripts…", systemImage: "curlybraces") }
                         }
                         Button(action: openSettings) { Label("Settings…", systemImage: "gearshape") }
                         Button(role: .destructive) { hub.sleep(active) } label: { Label("Put to sleep", systemImage: "moon") }
