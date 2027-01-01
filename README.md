@@ -393,6 +393,14 @@ browser and GPU process instead of starting their own; each profile is a separat
 in it, which keeps cookies and site data apart. Deleting a profile removes its site data, or does
 so at the next start if WebView2 still holds it.
 
+DNS and identity on macOS: both are in the sidebar, as on Android. A DNS over HTTPS service is used by profiles
+without a proxy, from the next start of wisp: their pages and downloads pass through a relay inside wisp, which only
+they can use, and it asks the service. It must speak HTTP/1.1. If it does not answer, pages do not load. Video calls,
+hints in a page, and wisp's own requests for a profile (userscripts, sharing) still use the Mac's DNS. Identity
+(browser, language, timezone, Follow proxy, WebRTC) is per profile. Follow proxy asks ipwho.is, through the proxy,
+where it comes out. The headers sent with each request keep the Mac's language, and a worker loaded from a site sees
+the Mac's own timezone.
+
 DNS on Windows: WebView2 reads who looks names up from `EBWebView\Local State` in its folder, once, when it
 starts. wisp writes the service chosen in the sidebar there (`.dns` in the profiles folder) before the first
 page opens, so a change needs a new start of wisp. The folder of the profiles with a proxy always gets an

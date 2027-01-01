@@ -214,7 +214,7 @@ impl App {
         } else if !shared.proxy.user.is_empty() {
             note.push_str(" Its proxy needs the password again (Network).");
         }
-        if TEXTS.iter().any(|f| !text(f).is_empty()) {
+        if !cfg!(target_os = "macos") && TEXTS.iter().any(|f| !text(f).is_empty()) {
             note.push_str(" The browser identity, language, timezone, location and WebRTC settings it had are not used on a computer.");
         }
         Ok(note)
