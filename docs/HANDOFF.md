@@ -378,3 +378,8 @@ PATH and makes no `~/.cargo/bin`: `dirname "$(rustup which cargo)"` is the folde
 Released (`v0.5.0`, `android-0.4.0`) and the website deployed (`master`). The Mac download stays 0.4.1 until the five Android
 features are on the Mac; `next` has a 0.5.0 zip in `site/mac`, so do not build the website from `next` without a yes for it.
 No iPhone file is published. Not tried: a real Android phone, moving from 0.3.1.
+
+## Published 2027-01-01 (later): Mac 0.5.0 and iPhone 0.1.0
+Website deployed from `master` with all four apps; `master` and `next` match. Not run for this release: iPhone proxy leak
+tests (`ios/leaktest`), the two-device walk, anything on a real iPhone. Known: on iPhone, "Put to sleep" is scrolled out of
+sight in the page menu.
