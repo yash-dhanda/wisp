@@ -2044,6 +2044,7 @@
     $('x-busy').hidden = !text; $('x-busy').textContent = text || '';
     for (const id of ['x-revoke', 'x-revoke-all', 'x-take', 'x-accept', 'x-throw', 'x-import', 'x-paste-go', 'x-next', 'x-to-file', 'x-bundle']) $(id).disabled = !!text;
     $('x-make').disabled = !!text || !$('x-trust').checked || !X.names.length;
+    $('x-ask-view').querySelector('[data-x="close"]').disabled = !!text;
   }
   function shareView(v) {
     X.view = v;
@@ -2112,16 +2113,19 @@
   function shareKey(e) {
     if (e.isComposing) return;
     // While links are being made Escape stops; what is made stays on screen.
-    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); return X.view === 'many' && !$('x-stop').hidden ? post('share_stop') : shareClose(); }
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); return X.view === 'many' && !$('x-stop').hidden ? post('share_stop') : opening() || shareClose(); }
     if (e.key !== 'Tab') return;
     const t = [...$('xdlg').querySelectorAll('input, button, textarea')].filter(n => !n.disabled && n.offsetParent !== null);
     const i = t.indexOf(document.activeElement);
     if (!t.length) return e.preventDefault();
     if (e.shiftKey ? i <= 0 : (i === -1 || i === t.length - 1)) { e.preventDefault(); t[e.shiftKey ? t.length - 1 : 0].focus(); }
   }
+  // While a link is being opened the dialog stays: the server keeps the link for this run of wisp from then on,
+  // so closing now and quitting would lose it.
+  const opening = () => X.view === 'ask' && !$('x-busy').hidden;
   // "Not now" and "Throw away" leave this link; with more waiting, the next one is offered.
   const shareSkip = () => { if (X.total > 1 && (X.view === 'ask' || X.view === 'got')) { shareErr(''); shareBusy(''); post('share_skip'); } else shareClose(); };
-  for (const b of document.querySelectorAll('[data-x="close"]')) b.onclick = b.closest('#x-ask-view') ? shareSkip : shareClose;
+  for (const b of document.querySelectorAll('[data-x="close"]')) b.onclick = b.closest('#x-ask-view') ? shareSkip : () => opening() || shareClose();
   $('o-add').onclick = e => shareShow('paste', '', e.currentTarget);
   $('x-trust').onchange = () => { $('x-make').disabled = !$('x-trust').checked || !$('x-busy').hidden || !X.names.length; };
   $('x-proxy').onchange = () => { $('x-proxy-note').hidden = $('x-proxy').checked; };

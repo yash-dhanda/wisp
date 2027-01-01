@@ -335,7 +335,10 @@ impl Lab {
             lab.shows("X.view", "got")?;
             lab.holds("$('x-got-view').innerText.includes('link cannot be used again')")?;
             lab.click("shareClose()")?;
-            lab.paste_link(&link)?;
+            // "Not now" and Escape while it is being opened leave it there.
+            lab.click(&format!("$('o-add').click(); $('x-paste').value='{link}'; $('x-paste-go').click()"))?;
+            lab.shows("X.view", "ask")?;
+            lab.click("$('x-take').click(); $('x-ask-view').querySelector('[data-x=\"close\"]').click(); $('x-take').dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}))")?;
             lab.shows("X.view", "got")?;
             lab.click("shareClose()")
         })
