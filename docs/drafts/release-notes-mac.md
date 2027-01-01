@@ -1,6 +1,6 @@
 # Release notes: Mac 0.5.0
 
-Not released. Packed as `site/mac/wisp-macos-arm64.zip` (sha256 ZIPSHA). The shorter form is `MAC` in `site/build.py`. Tested with unit tests, `--selftest` and `--apptest`, not by hand as the normal app. Not tried by hand or live: "Follow proxy" through a real proxy, the Identity dialog and DNS menu on screen, "Count data for every profile" across a restart, and a Mac-written profile file on an Android phone. Not notarized.
+Not released. Packed as `site/mac/wisp-macos-arm64.zip` (sha256 d981d6addd7c). The shorter form is `MAC` in `site/build.py`. Tested with unit tests, `--selftest` and `--apptest`, not by hand as the normal app. Not tried by hand or live: "Follow proxy" through a real proxy, the Identity dialog and DNS menu on screen, "Count data for every profile" across a restart, and a Mac-written profile file on an Android phone. Not notarized.
 
 ---
 
