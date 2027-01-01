@@ -27,6 +27,8 @@ pub struct Local {
     pub zoom: Option<String>,
     /// The sites it shows with their ads, one a line.
     pub ads_on: Option<String>,
+    /// The identity files it has (`identity::FILES`), by name. An empty one is a choice of the default.
+    pub look: Vec<(String, String)>,
 }
 
 /// What a profile's web view holds.
@@ -78,6 +80,7 @@ pub fn merge(base: Option<&str>, local: &Local, logins: Option<&Logins>) -> Opti
     let mut texts = std::collections::BTreeMap::new();
     texts.extend(local.last_url.clone().map(|v| ("last_url".to_string(), v)));
     texts.extend(local.zoom.clone().map(|v| ("zoom".to_string(), v)));
+    texts.extend(local.look.iter().filter(|(_, v)| !v.is_empty()).cloned());
     let now = Shared {
         name: local.name.clone(),
         texts,
@@ -120,6 +123,8 @@ pub fn merge(base: Option<&str>, local: &Local, logins: Option<&Logins>) -> Opti
             out.push(("ads_on".to_string(), js_string(sites)));
         }
     }
+    // A choice of the default leaves its key out of the record; no choice made here (no entry) keeps theirs.
+    out.retain(|(k, _)| local.look.iter().all(|(file, value)| file != k || !value.is_empty()));
     let out: Vec<String> = out.iter().map(|(k, v)| format!("{}:{v}", js_string(k))).collect();
     Some(format!("{{{}}}", out.join(",")))
 }

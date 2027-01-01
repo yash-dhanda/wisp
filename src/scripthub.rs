@@ -255,9 +255,9 @@ impl App {
 
     /// The `render` extra for the settings the hub owns.
     pub fn hub_extra(&self) -> String {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         let dns = format!(",dns:[{},{},{}]", us::js_string(&self.dns.0), us::js_string(&self.dns.1), self.dns.2);
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         let dns = "";
         format!(
             "pull:{},google:{},home:{},{}update:{},busy:{}{dns}",

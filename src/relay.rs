@@ -1,3 +1,6 @@
+//! macOS: also what a profile without a proxy goes through when the user chose a DNS service: its names are
+//! looked up there (`Relay::admit_direct`), and it then connects straight to the site.
+//!
 //! Windows: the one proxy every proxied profile's browser is given. It listens on this PC only
 //! (127.0.0.1) and passes each connection on to the proxy of the profile that opened it.
 //!
@@ -9,11 +12,14 @@
 //! wisp starts. No token, or one that belongs to no profile, gets 407 and nothing else, so other
 //! programs on this PC cannot use the user's proxies. **Nothing here ever connects to a site
 //! directly**: a proxy that fails is an error page, and so is a relay that is gone, since the
-//! browser knows no other way out.
+//! browser knows no other way out. (A member with a DNS service has no proxy, and goes direct by design.)
 //!
 //! No Windows calls, so it builds and is tested on every OS.
 
-use crate::network::{self, Kind, Proxy};
+use crate::{
+    dns::Doh,
+    network::{self, Kind, Proxy},
+};
 use std::{
     collections::HashMap,
     fs,
@@ -42,6 +48,8 @@ const STACK: usize = 192 * 1024;
 
 struct Member {
     proxy: Proxy,
+    /// For one with no proxy: who finds the sites.
+    doh: Option<Arc<Doh>>,
     /// Bytes both ways since wisp started.
     bytes: Arc<AtomicU64>,
     /// Why the last connection failed; None once one works.
@@ -126,7 +134,17 @@ impl Relay {
 
     /// This relay as the proxy to give `name`'s browser, with the login that means `name`.
     /// From now on its connections go through `proxy`, which must be on; those through another end.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub fn admit(&mut self, name: &str, proxy: &Proxy) -> Proxy {
+        self.let_in(name, proxy, None)
+    }
+
+    /// The same for a profile with no proxy whose names `doh` looks up.
+    pub fn admit_direct(&mut self, name: &str, doh: &Arc<Doh>) -> Proxy {
+        self.let_in(name, &Proxy::default(), Some(doh.clone()))
+    }
+
+    fn let_in(&mut self, name: &str, proxy: &Proxy, doh: Option<Arc<Doh>>) -> Proxy {
         let mut all = self.members.lock().unwrap();
         let token = self.tokens.entry(name.to_string()).or_insert_with(|| crate::share::new_key().iter().map(|b| format!("{b:02x}")).collect());
         match all.get_mut(token) {
@@ -134,9 +152,9 @@ impl Relay {
                 if member.proxy != *proxy {
                     member.cut();
                 }
-                (member.proxy, member.trouble) = (proxy.clone(), None);
+                (member.proxy, member.trouble, member.doh) = (proxy.clone(), None, doh);
             }
-            None => drop(all.insert(token.clone(), Member { proxy: proxy.clone(), bytes: Arc::default(), trouble: None, open: HashMap::new() })),
+            None => drop(all.insert(token.clone(), Member { proxy: proxy.clone(), doh, bytes: Arc::default(), trouble: None, open: HashMap::new() })),
         }
         Proxy { kind: Kind::Http, host: "127.0.0.1".into(), port: self.port, user: USER.into(), pass: token.clone() }
     }
@@ -186,6 +204,22 @@ fn refuse(mut browser: TcpStream, status: &str, more: &str) -> io::Result<()> {
     Ok(())
 }
 
+/// A connection to `host`, through `proxy` if there is one. Without one the DNS service finds it, and a
+/// service that fails is an error: never the system's DNS instead.
+fn dial(proxy: &Proxy, doh: Option<&Doh>, host: &str, port: u16) -> Result<TcpStream, String> {
+    let Some(doh) = doh.filter(|_| proxy.kind == Kind::None) else {
+        return if proxy.kind == Kind::None { Err("no way out".to_string()) } else { network::open(proxy, host, port, OPEN) };
+    };
+    let mut why = "Could not find the site.".to_string();
+    for ip in doh.lookup(host)? {
+        match network::open(proxy, &ip.to_string(), port, OPEN) {
+            Ok(stream) => return Ok(stream),
+            Err(e) => why = e,
+        }
+    }
+    Err(why)
+}
+
 /// `host:port` or `[v6]:port`.
 fn target(at: &str, default: Option<u16>) -> Option<(String, u16)> {
     let (host, port) = match at.strip_prefix('[') {
@@ -222,9 +256,9 @@ fn serve(mut browser: TcpStream, members: &Members) -> io::Result<()> {
         let (token, m) = all.iter_mut().find(|(token, _)| network::basic(USER, token) == login)?;
         // In the same moment as its proxy is read: a change of proxy from here on ends this connection.
         m.open.insert(place, socket);
-        Some((token.clone(), m.proxy.clone(), m.bytes.clone()))
+        Some((token.clone(), m.proxy.clone(), m.doh.clone(), m.bytes.clone()))
     });
-    let Some((token, proxy, bytes)) = member else {
+    let Some((token, proxy, doh, bytes)) = member else {
         return refuse(browser, "407 Proxy Authentication Required", "Proxy-Authenticate: Basic realm=\"wisp\"\r\n");
     };
     let held = Held { members, token: &token, browser: place, upstream: place + 1 };
@@ -237,7 +271,7 @@ fn serve(mut browser: TcpStream, members: &Members) -> io::Result<()> {
 
     if method == "CONNECT" {
         let Some((host, port)) = target(what, None) else { return refuse(browser, "400 Bad Request", "") };
-        return match network::open(&proxy, &host, port, OPEN) {
+        return match dial(&proxy, doh.as_deref(), &host, port) {
             Ok(upstream) => {
                 if !held.add(&upstream)? {
                     return Ok(());
@@ -272,7 +306,7 @@ fn serve(mut browser: TcpStream, members: &Members) -> io::Result<()> {
     ask.push_str("Connection: close\r\n\r\n");
     let opened = match proxy.kind {
         Kind::Http => network::reach(&proxy, OPEN),
-        _ => network::open(&proxy, &host, port, OPEN),
+        _ => dial(&proxy, doh.as_deref(), &host, port),
     };
     let mut upstream = match opened {
         Ok(upstream) => upstream,
@@ -618,6 +652,19 @@ mod tests {
         relay.admit("c", &second);
         let _ = at_old.write_all(b"HTTP/1.1 200 OK\r\n\r\nfrom the old one");
         assert_eq!(asked.join().unwrap(), "");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_profile_with_a_dns_service_goes_direct_and_only_as_the_service_says() {
+        let (site, root) = (site(), root("dns"));
+        let mut relay = Relay::start(&root).unwrap();
+        let mine = relay.admit_direct("a", &Arc::new(Doh::new(crate::dns::NOWHERE)));
+        let ask = |host: &str| talk(&mine, &format!("GET http://{host}:{site}/x HTTP/1.1\r\n{}\r\n", login(&mine)));
+        assert!(ask("127.0.0.1").starts_with("HTTP/1.1 200 "), "a number needs no service");
+        // The service is not there: a name is not found, and the system is not asked instead.
+        assert!(ask("localhost.example.com").starts_with("HTTP/1.1 502 "));
+        assert!(relay.trouble("a").unwrap().starts_with("The DNS service"));
         let _ = fs::remove_dir_all(root);
     }
 

@@ -706,7 +706,7 @@ pub fn open(proxy: &Proxy, host: &str, port: u16, limit: Duration) -> Result<Tcp
 }
 
 /// A connection to the proxy itself, for a plain `http://` request it forwards (see `relay`).
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 pub fn reach(proxy: &Proxy, limit: Duration) -> Result<TcpStream, String> {
     connect(&proxy.host, proxy.port, &Clock { deadline: Instant::now() + limit })
 }

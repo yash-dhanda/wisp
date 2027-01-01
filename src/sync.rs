@@ -600,6 +600,7 @@ impl Files {
             seed: crate::fingerprint::seed(&dir)?,
             last_url: text("last_url").filter(|u| u.starts_with("http")),
             zoom: text("zoom").and_then(|z| z.parse::<f64>().ok()).map(|z| format!("{:.0}", z * 100.0)),
+            look: crate::identity::FILES.iter().filter_map(|&file| Some((file.to_string(), text(file)?))).filter(|(file, v)| v.is_empty() || crate::identity::valid(file, v)).collect(),
             ads_on: text("ads_on").map(|t| t.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n")),
         })
     }
@@ -699,6 +700,9 @@ impl Files {
         put("last_url", got.texts.get("last_url").filter(|u| share::origin_of(u).is_some()).cloned())?;
         put("zoom", got.texts.get("zoom").and_then(|z| zoom(z)))?;
         put("ads_on", ads_on)?;
+        for file in crate::identity::FILES {
+            put(file, got.texts.get(file).filter(|v| crate::identity::valid(file, v)).cloned())?;
+        }
         put(super::App::PINNED, got.pinned.then(String::new))?;
         put(super::App::LITE, got.lite.then(String::new))
     }

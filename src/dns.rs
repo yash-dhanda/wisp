@@ -1,5 +1,10 @@
-//! Who looks up the names of sites on Windows: Windows itself, or a DNS over HTTPS service. WebView2
-//! takes that from its own settings file, `Local State` in its folder, and only when it starts, so
+//! Who looks up the names of sites: the system, or a DNS over HTTPS service.
+//!
+//! On macOS WebKit has no setting for it, so a profile without a proxy goes through wisp's own relay
+//! (see `relay`), which asks the service with `Doh`. When the service does not answer, nothing is found:
+//! it never falls back to the system's DNS.
+//!
+//! WebView2 on Windows takes that from its own settings file, `Local State` in its folder, and only when it starts, so
 //! `win::set_dns` writes the choice there before the first web view opens. No Windows calls in here.
 //!
 //! That file also holds the key all cookies are encrypted with. It is changed in one place only, the new
@@ -7,15 +12,149 @@
 
 use crate::{
     http,
+    network::{self, Proxy},
+};
+#[cfg(any(windows, test))]
+use crate::{
     json::{self, Json},
-    network::Proxy,
     userscripts::js_string,
     winproxy::inside,
 };
+use std::{
+    collections::HashMap,
+    net::{IpAddr, ToSocketAddrs},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+/// What a name was found at, and until when that holds.
+type Found = Arc<Mutex<Option<(Vec<IpAddr>, Instant)>>>;
+
+/// Looks names up at one DNS over HTTPS service (RFC 8484) and keeps what it was told for as long as it holds.
+pub struct Doh {
+    url: String,
+    known: Mutex<HashMap<String, Found>>,
+}
+
+const NONSENSE: &str = "The DNS service gave an answer that made no sense.";
+
+impl Doh {
+    pub fn new(url: &str) -> Doh {
+        Doh { url: url.to_string(), known: Mutex::default() }
+    }
+
+    /// The addresses of `host`, none when it has none. An error means the service failed. Blocks.
+    pub fn lookup(&self, host: &str) -> Result<Vec<IpAddr>, String> {
+        let name = host.trim_end_matches('.').to_ascii_lowercase();
+        if let Ok(ip) = name.parse() {
+            return Ok(vec![ip]);
+        }
+        // A name that only the network this computer is on can know: a router, a printer.
+        if !name.contains('.') || [".local", ".lan", ".home", ".internal", ".home.arpa", ".localhost"].iter().any(|end| name.ends_with(end)) {
+            return Ok((name.as_str(), 0).to_socket_addrs().map(|all| all.map(|a| a.ip()).collect()).unwrap_or_default());
+        }
+        let found = {
+            let mut known = self.known.lock().unwrap();
+            if known.len() >= 2_000 {
+                known.clear();
+            }
+            known.entry(name.clone()).or_default().clone()
+        };
+        // A page asks for the same name many times at once: one question goes out for all of them.
+        let mut found = found.lock().unwrap();
+        if let Some((at, until)) = &*found
+            && *until > Instant::now()
+        {
+            return Ok(at.clone());
+        }
+        // IPv4 first; IPv6 only for a name that has nothing else.
+        let (mut at, mut ttl) = self.question(&name, 1)?;
+        if at.is_empty() {
+            (at, ttl) = self.question(&name, 28)?;
+        }
+        // 0.0.0.0, :: or 127.0.0.1 is how a DNS service says "blocked". Connecting there would reach this computer.
+        at.retain(|ip| !ip.is_unspecified() && !ip.is_loopback());
+        let keep = if at.is_empty() { 30 } else { ttl.clamp(60, 3600) };
+        *found = Some((at.clone(), Instant::now() + Duration::from_secs(keep.into())));
+        Ok(at)
+    }
+
+    /// ponytail: a connection of its own for each question (HTTP/1.1); keep one open if pages feel slow.
+    fn question(&self, name: &str, kind: u8) -> Result<(Vec<IpAddr>, u32), String> {
+        let Some(question) = question(name, kind) else { return Ok((Vec::new(), 0)) };
+        let coded = network::base64(&question).replace('+', "-").replace('/', "_").replace('=', "");
+        let url = format!("{}?dns={coded}", self.url);
+        let service = self.url.trim_start_matches("https://").split('/').next().unwrap_or_default();
+        let r = http::send(&Proxy::default(), &http::Request { method: "GET", url: &url, headers: &[("Accept", "application/dns-message")], body: b"", most: 65_535 })
+            .map_err(|e| format!("The DNS service ({service}) did not answer: {e}"))?;
+        if r.status != 200 {
+            return Err(format!("The DNS service ({service}) does not answer as one (HTTP {}).", r.status));
+        }
+        answer(&r.body, kind)
+    }
+}
+
+/// One question as DNS writes it (RFC 1035), or None for a name that cannot be asked.
+fn question(name: &str, kind: u8) -> Option<Vec<u8>> {
+    let mut out = vec![0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0]; // id 0, "please look further", one question
+    for label in name.split('.') {
+        if label.is_empty() || label.len() > 63 {
+            return None;
+        }
+        out.push(label.len() as u8);
+        out.extend_from_slice(label.as_bytes());
+    }
+    out.extend_from_slice(&[0, 0, kind, 0, 1]);
+    (out.len() <= 12 + 255 + 4).then_some(out)
+}
+
+/// The addresses of kind `kind` in an answer, and how many seconds they hold.
+fn answer(b: &[u8], kind: u8) -> Result<(Vec<IpAddr>, u32), String> {
+    let u16_at = |i: usize| b.get(i..i + 2).map(|v| u16::from_be_bytes([v[0], v[1]])).ok_or(NONSENSE);
+    // Names are not needed, so a pointer to an earlier one is stepped over and never followed.
+    let skip = |mut i: usize| loop {
+        match *b.get(i).ok_or(NONSENSE)? {
+            0 => break Ok::<_, &str>(i + 1),
+            n if n >= 0xc0 => break Ok(i + 2),
+            n => i += usize::from(n) + 1,
+        }
+    };
+    if b.get(2).is_none_or(|f| f & 0x80 == 0) {
+        return Err(NONSENSE.into());
+    }
+    if !matches!(u16_at(2)? & 15, 0 | 3) {
+        return Err("The DNS service could not look up the site.".into()); // 3: no such name
+    }
+    let mut i = 12;
+    for _ in 0..u16_at(4)? {
+        i = skip(i)? + 4;
+    }
+    let (mut at, mut ttl) = (Vec::new(), u32::MAX);
+    for _ in 0..u16_at(6)? {
+        i = skip(i)?;
+        let (got, size) = (u16_at(i)?, usize::from(u16_at(i + 8)?));
+        ttl = ttl.min(u32::from(u16_at(i + 4)?) << 16 | u32::from(u16_at(i + 6)?));
+        i += 10;
+        let data = b.get(i..i + size).ok_or(NONSENSE)?;
+        if got == u16::from(kind) {
+            if let Ok(v4) = <[u8; 4]>::try_from(data).map_err(drop).and_then(|v| if kind == 1 { Ok(v) } else { Err(()) }) {
+                at.push(IpAddr::from(v4));
+            } else if let Ok(v6) = <[u8; 16]>::try_from(data)
+                && kind == 28
+            {
+                at.push(IpAddr::from(v6));
+            }
+        }
+        i += size;
+    }
+    Ok((at, ttl))
+}
 
 /// For the browser of the profiles with a proxy. Everything it asks for goes to wisp's relay by number,
 /// so it has no name to look up, and with this no page can make it: nobody is at that address.
+#[cfg(any(windows, test))]
 pub const NOWHERE: &str = "https://127.0.0.1:1/dns-query";
+#[cfg(any(windows, test))]
 const KEY: &str = "dns_over_https";
 
 /// The address of a service as typed (`dns.example.com`, `https://dns.example.com/x{?dns}`), ready to
@@ -40,6 +179,7 @@ pub fn clean(typed: &str) -> Option<String> {
 }
 
 /// The service a `Local State` file names, if any.
+#[cfg(any(windows, test))]
 pub fn current(text: &str) -> Option<String> {
     let all = json::parse(text)?;
     let dns = all.get(KEY)?;
@@ -48,6 +188,7 @@ pub fn current(text: &str) -> Option<String> {
 
 /// `text`, a `Local State` file or nothing, with this service in it, or with none. None when there is
 /// nothing to change, or when it is no file we can read.
+#[cfg(any(windows, test))]
 pub fn with_dns(text: &str, url: Option<&str>) -> Option<String> {
     if current(text).as_deref() == url {
         return None;
@@ -74,6 +215,7 @@ pub fn with_dns(text: &str, url: Option<&str>) -> Option<String> {
     (rest(&made)? == rest(&old)? && current(&new).as_deref() == url).then_some(new)
 }
 
+#[cfg(any(windows, test))]
 /// Where the object that begins at `from`, after its `{`, ends in `text` (valid JSON): at its `}`.
 fn end_of(text: &str, from: usize) -> Option<usize> {
     let s = text.as_bytes();
@@ -99,7 +241,6 @@ fn end_of(text: &str, from: usize) -> Option<usize> {
 
 /// Ask the service for example.com, straight from this PC, so that a wrong address is not found out by
 /// pages that do not load. Blocks: on a thread of its own.
-#[cfg_attr(not(windows), allow(dead_code))]
 pub fn check(url: &str) -> Result<(), String> {
     // The question of RFC 8484's own example, for example.com.
     let url = format!("{url}?dns=AAABAAABAAAAAAAAB2V4YW1wbGUDY29tAAABAAE");
@@ -109,8 +250,9 @@ pub fn check(url: &str) -> Result<(), String> {
     match r.status {
         // An answer to our question: the same id (0), "this is an answer", no error, one address or more.
         200 if r.body.len() > 12 && r.body[2] & 0x80 != 0 && r.body[3] & 15 == 0 && (r.body[6], r.body[7]) != (0, 0) => Ok(()),
-        // It wants HTTP/2, which the browser speaks and this request does not (Quad9).
-        505 => Ok(()),
+        // It wants HTTP/2, which WebView2 speaks and this request does not (Quad9). On macOS this request is
+        // all that ever asks it.
+        505 if cfg!(windows) => Ok(()),
         status => Err(format!("{name} does not answer as a DNS service (HTTP {status}).")),
     }
 }
@@ -167,6 +309,22 @@ mod tests {
         for url in ["https://example.com/dns-query", NOWHERE] {
             println!("{}", check(url).unwrap_err());
         }
+    }
+
+    #[test]
+    fn answers_are_read_and_never_past_their_end() {
+        let mut a = question("example.com", 1).unwrap();
+        (a[2], a[7]) = (0x81, 1);
+        a.extend_from_slice(&[0xc0, 12, 0, 1, 0, 1, 0, 0, 1, 44, 0, 4, 93, 184, 216, 34]);
+        assert_eq!(answer(&a, 1), Ok((vec![IpAddr::from([93, 184, 216, 34])], 300)));
+        assert_eq!(answer(&a, 28).unwrap().0, Vec::<IpAddr>::new());
+        for cut in [0, 3, 13, a.len() - 1] {
+            assert!(answer(&a[..cut], 1).is_err(), "{cut}");
+        }
+        assert_eq!(question("a..b", 1), None);
+        let doh = Doh::new(NOWHERE);
+        assert_eq!(doh.lookup("192.168.0.1"), Ok(vec![IpAddr::from([192, 168, 0, 1])]));
+        assert!(doh.lookup("example.com").unwrap_err().contains("did not answer"), "never the system's DNS instead");
     }
 
     #[test]

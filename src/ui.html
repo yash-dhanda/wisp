@@ -555,6 +555,7 @@
       <p class="note" id="o-acct-note" role="status"></p>
     </div>
     <label class="knob" id="o-else-box" hidden title="Open the page on screen in another profile">Open this page in <select id="o-else"></select></label>
+    <button class="btn" id="o-look" hidden title="Which browser, language, timezone and WebRTC this profile’s pages see">Identity…</button>
     <button class="btn" id="o-home" title="The page a new profile opens first"></button>
     <button class="btn" id="o-clear" hidden title="Sign this profile out of every site. Its name and settings stay."></button>
     <button class="btn" id="o-marks" title="Your bookmarks, and where this profile has been">Bookmarks and history…</button>
@@ -703,6 +704,28 @@
     </div>
     <div class="btns"><button type="button" class="btn" id="p-close">Close</button></div>
   </div>
+</div>
+
+<div id="idlg" class="scrim" hidden>
+  <div class="dlg-drag" aria-hidden="true" onmousedown="if (event.button === 0) post('drag')"></div>
+  <form class="panel" id="i-form" role="dialog" aria-modal="true" aria-labelledby="i-title" autocomplete="off" novalidate>
+    <h2 class="dlg-title" id="i-title" tabindex="-1">Identity</h2>
+    <div class="fld"><label class="lbl" for="i-ua">Browser the sites see</label>
+      <select class="tx" id="i-ua"><option value="">This Mac’s own</option><option value="chrome">Mac Chrome</option><option value="windows">Windows Chrome</option><option value="linux">Linux Chrome</option></select></div>
+    <div class="fld"><label class="lbl" for="i-lang">Language, like en-US</label>
+      <input class="tx" id="i-lang" maxlength="8" placeholder="Empty: the Mac’s" autocapitalize="off" spellcheck="false">
+      <p class="note">The language is what a page’s scripts read. The language sent with each request stays the Mac’s.</p></div>
+    <div class="fld"><label class="lbl" for="i-tz">Timezone pages see</label>
+      <select class="tx" id="i-tz"><option value="">The Mac’s</option><option value="auto" id="i-tz-auto">Follow proxy</option><option value="other">Other…</option></select>
+      <input class="tx" id="i-zone" maxlength="64" placeholder="Europe/Paris" aria-label="Timezone, like Europe/Paris" autocapitalize="off" spellcheck="false" hidden>
+      <p class="note" id="i-found"></p>
+      <button type="button" class="link" id="i-exit">Look up the proxy’s timezone now</button></div>
+    <div class="fld"><label class="lbl" for="i-rtc">WebRTC</label>
+      <select class="tx" id="i-rtc"><option value="">Normal</option><option value="off">Off</option></select>
+      <p class="note" id="i-rtc-note"></p></div>
+    <p class="ferr" id="i-err" role="alert" hidden></p>
+    <div class="btns"><button type="button" class="btn" id="i-cancel">Cancel</button><button class="btn">Save</button></div>
+  </form>
 </div>
 
 <div id="adlg" class="scrim" hidden>
@@ -1235,6 +1258,7 @@
     if (SC.open) return scriptKey(e);
     if (!$('bdlg').hidden) return marksKey(e);
     if (!$('pdlg').hidden) return pressKey(e);
+    if (!$('idlg').hidden) return lookKey(e);
     if (D.open) return dialogKey(e); // the dialog traps Tab and closes on Escape; no shortcut reaches the page behind it
     const mod = (MAC() ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) && !e.altKey && !e.shiftKey;
     if (mod && e.key.toLowerCase() === 'k') { e.preventDefault(); focusFind(true); }
@@ -1776,6 +1800,7 @@
     const page = /^https?:/.test(S.address), others = S.all.filter(n => n !== S.active);
     $('o-home').hidden = !S.home && !page;
     $('o-home').textContent = S.home && (S.home === S.address || !page) ? 'New profiles start on search again' : 'New profiles start on this page';
+    $('o-look').hidden = !MAC() || !S.active;
     $('o-clear').hidden = !MAC() || !S.active;
     if (clearing !== S.active) clearing = '';
     $('o-clear').textContent = clearing ? 'Click again to sign ' + clearing + ' out everywhere' : 'Clear this profile’s data…';
@@ -1791,11 +1816,13 @@
     dns();
   }
 
-  // Windows: who looks up names. `picked`: the user chose "Another…" and is typing its address.
+  // Windows and macOS: who looks up names. `picked`: the user chose "Another…" and is typing its address.
   let picked = false;
   function dns() {
     $('o-dns-box').hidden = !S.dns;
     if (!S.dns) return;
+    const own = MAC() ? 'The Mac\u2019s own' : 'Windows\' own';
+    if ($('o-dns').options[0].textContent !== own) $('o-dns').options[0].textContent = own;
     const [want, used, trying] = S.dns, box = $('o-dns');
     const listed = [...box.options].some(o => o.value === want);
     if (document.activeElement !== box) box.value = picked ? 'own' : listed ? want : 'own';
@@ -1803,7 +1830,7 @@
     $('o-dns-form').hidden = !picked && listed;
     if (!listed && !picked && document.activeElement !== $('o-dns-url')) $('o-dns-url').value = want.replace('https://', '');
     const note = trying ? 'Trying it…' : want !== used ? 'Used from the next start of wisp.'
-      : want ? 'Encrypted. If pages stop loading, go back to Windows\' own and start wisp again.' : '';
+      : want ? 'Encrypted. If pages stop loading, go back to ' + own + ' and start wisp again.' : '';
     $('o-dns-note').hidden = !note;
     if ($('o-dns-note').textContent !== note) $('o-dns-note').textContent = note;
   }
@@ -1897,6 +1924,62 @@
     if (e.shiftKey ? i <= 0 : (i === -1 || i === t.length - 1)) { e.preventDefault(); t[e.shiftKey ? t.length - 1 : 0].focus(); }
   }
   $('o-press').onclick = e => pressOpen(e.currentTarget);
+
+  // ---- identity (macOS): what a profile's pages see of the browser. Rust answers `lookget` with `looked`.
+  let lookFor = '', lookProxied = false;
+  function lookFields() {
+    const tz = $('i-tz').value;
+    $('i-zone').hidden = tz !== 'other';
+    $('i-found').hidden = tz !== 'auto';
+  }
+  function looked(name, ua, lang, tz, found, rtc, proxied) {
+    // A zone that was just found: only its line changes, not what is being typed.
+    const open = !$('idlg').hidden;
+    if (open && name !== lookFor) return;
+    $('i-found').textContent = found ? 'Now ' + found + ', from where the proxy comes out.' : 'Found when you save, from where the proxy comes out.';
+    if (open) return;
+    if (name !== S.active || D.open || SC.open || X.open || A.open || A.gate) return;
+    lookFor = name; lookProxied = proxied;
+    $('i-title').textContent = 'Identity of ' + name;
+    $('i-ua').value = ua;
+    $('i-lang').value = lang;
+    $('i-tz-auto').hidden = $('i-tz-auto').disabled = !proxied;
+    $('i-tz').value = tz === '' ? '' : tz === 'auto' ? (proxied ? 'auto' : '') : 'other';
+    $('i-zone').value = tz === 'auto' ? '' : tz;
+    $('i-exit').hidden = !proxied;
+    $('i-rtc').value = proxied ? 'off' : rtc;
+    $('i-rtc').dataset.kept = rtc;
+    $('i-rtc').disabled = proxied;
+    $('i-rtc-note').textContent = proxied ? 'Off while this profile has a proxy, so video calls do not work here.'
+      : 'WebRTC can show a page this Mac’s own address. Off removes it, and video calls stop working.';
+    $('i-err').hidden = true;
+    lookFields();
+    $('idlg').hidden = false;
+    $('i-title').focus();
+  }
+  function lookClose() { $('idlg').hidden = true; $('o-look').focus(); }
+  function lookKey(e) {
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); return lookClose(); }
+    if (e.key !== 'Tab') return;
+    const t = [...$('idlg').querySelectorAll('button, input, select')].filter(n => !n.disabled && n.offsetParent !== null);
+    const i = t.indexOf(document.activeElement);
+    if (e.shiftKey ? i <= 0 : (i === -1 || i === t.length - 1)) { e.preventDefault(); t[e.shiftKey ? t.length - 1 : 0].focus(); }
+  }
+  $('o-look').onclick = () => post('lookget:' + S.active);
+  $('i-cancel').onclick = lookClose;
+  $('i-tz').onchange = lookFields;
+  $('i-exit').onclick = () => { $('i-found').textContent = 'Looking up where the proxy comes out…'; $('i-tz').value = 'auto'; lookFields(); post('look:' + lookValues('auto')); post('lookexit:' + lookFor); };
+  function lookValues(tz) {
+    return [lookFor, $('i-ua').value, clean($('i-lang').value).trim(), tz, lookProxied ? $('i-rtc').dataset.kept : $('i-rtc').value].join('\t');
+  }
+  $('i-form').onsubmit = () => {
+    const lang = clean($('i-lang').value).trim(), tz = $('i-tz').value, zone = clean($('i-zone').value).trim();
+    const bad = lang && !/^[a-z]{2,3}(-[A-Za-z]{2,4})?$/.test(lang) ? 'Write a language like en-US.'
+      : tz === 'other' && !/^[A-Za-z_]+(\/[A-Za-z0-9_+-]+){0,2}$/.test(zone) ? 'Write a timezone like Europe/Paris.' : '';
+    $('i-err').textContent = bad; $('i-err').hidden = !bad;
+    if (!bad) { post('look:' + lookValues(tz === 'other' ? zone : tz)); lookClose(); }
+    return false;
+  };
   $('p-close').onclick = pressClose;
   for (const box of [$('p-have'), ...document.querySelectorAll('.a-press')]) box.onchange = () => post('press_have:' + (box.checked ? 1 : 0));
   $('p-form').onsubmit = () => {

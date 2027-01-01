@@ -59,7 +59,7 @@ mod stores {
 }
 #[cfg(any(windows, test))]
 mod winproxy;
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 mod dns;
 mod network;
 mod json;
@@ -76,9 +76,10 @@ mod vault;
 mod record;
 mod sync;
 mod syncing;
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 mod relay;
 mod fingerprint;
+mod identity;
 mod press;
 mod pool;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -290,8 +291,11 @@ enum Msg {
     /// Something a thread of `syncing` needs done here, of which turn it is.
     Account(u64, syncing::Work),
     /// A DNS service the user chose was tried: its address, and why it cannot be used.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     Dns(String, Result<(), String>),
+    /// (macOS) Where the proxy of this profile comes out, or why that was not found.
+    #[cfg(target_os = "macos")]
+    Exit(String, network::Proxy, Result<identity::Exit, String>),
     /// A page of this profile asks the user something (see `mac::ask`).
     #[cfg(target_os = "macos")]
     Ask(String, mac::ask::Question),
@@ -554,13 +558,18 @@ struct App {
     sharing: sharing::Sharing,
     /// The account everything here belongs to (see syncing.rs).
     account: syncing::Syncing,
-    /// Windows: what every profile with a proxy connects through. Started with the first one.
-    #[cfg(windows)]
+    /// Windows: what every profile with a proxy connects through. macOS: those without one, when a DNS
+    /// service was chosen. Started with the first one.
+    #[cfg(any(windows, target_os = "macos"))]
     relay: Option<relay::Relay>,
     /// Windows: the DNS service the user chose, for profiles without a proxy ("": Windows' own). The one
     /// the browser was started with, which only a new start of wisp changes. Whether one is being tried.
-    #[cfg(windows)]
+    /// (macOS the same: WebKit keeps to the way out a data store first had.)
+    #[cfg(any(windows, target_os = "macos"))]
     dns: (String, String, bool),
+    /// (macOS) The resolver for `dns`, made with the relay.
+    #[cfg(target_os = "macos")]
+    doh: Option<Arc<dns::Doh>>,
     /// Asleep profiles waiting to wake in the background, next first (see `pump`).
     queue: VecDeque<String>,
     /// Free RAM, wisp's own RAM and RAM per awake profile, in KiB; 0 means unknown. Measuring
@@ -624,7 +633,7 @@ impl App {
     const PINNED: &str = "pinned";
     const LITE: &str = "lite";
     /// In the profiles folder: the DNS service. Android's name for it too.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     const DNS: &str = ".dns";
     /// In a profile's folder: the sites it shows with their ads, one per line. Android's name for it too.
     #[cfg(any(windows, target_os = "macos"))]
@@ -640,6 +649,11 @@ impl App {
             let there = win::set_dns(&root.join(win::SHARED), chosen.as_deref(), Duration::from_secs(10));
             let chosen = chosen.unwrap_or_default();
             (chosen.clone(), if there { chosen } else { "?".to_string() }, false)
+        };
+        #[cfg(target_os = "macos")]
+        let dns = {
+            let chosen = fs::read_to_string(root.join(Self::DNS)).ok().and_then(|text| dns::clean(&text)).unwrap_or_default();
+            (chosen.clone(), chosen, false)
         };
         adblock::init(&root.join(".filters"));
         // Tests and benches have a folder of their own, and what they download stays in it.
@@ -711,10 +725,12 @@ impl App {
             hub,
             sharing: Default::default(),
             account,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             relay: None,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             dns,
+            #[cfg(target_os = "macos")]
+            doh: None,
             queue: VecDeque::new(),
             free_kb: 0,
             pressure: false,
@@ -1009,8 +1025,7 @@ impl App {
         // macOS: nor before a proxied profile's page has had its ways around the proxy closed.
         let share_route = net.clone();
         let later = kept || cfg!(target_os = "macos") && net.is_on();
-        let builder = if later { builder } else { builder.with_url(url) }
-            .with_visible(false)
+        let builder = builder.with_visible(false)
             .with_autoplay(self.bench)
             .with_bounds(self.host.rects(false).1)
             .with_devtools(true)
@@ -1068,7 +1083,8 @@ impl App {
             use wry::WebViewBuilderExtDarwin;
             let (proxy, owner) = (self.proxy.clone(), name.to_string());
             // Always, so a profile switched back to no proxy drops the old one.
-            mac::proxy::apply(&store_id(&dir)?, &net).map_err(|e| format!("Proxy: {e}"))?;
+            let way = self.way_out(name, &net)?;
+            mac::proxy::apply(&store_id(&dir)?, &way).map_err(|e| format!("Proxy: {e}"))?;
             let builder = builder
                 .with_back_forward_navigation_gestures(true)
                 .with_data_store_identifier(store_id(&dir)?)
@@ -1086,9 +1102,28 @@ impl App {
             };
             if self.bench { builder.with_initialization_script(mac::MUTE_MEDIA) } else { builder }
         };
+        // The browser, language and time zone chosen for it (see identity.rs).
+        #[cfg(target_os = "macos")]
+        let look = identity::Look::read(&dir);
+        #[cfg(target_os = "macos")]
+        let builder = match identity::script_of(&dir, net.is_on())? {
+            Some(js) => builder.with_initialization_script_for_main_only(js, false),
+            None => builder,
+        };
+        #[cfg(target_os = "macos")]
+        let builder = match identity::user_agent(&look.ua) {
+            Some(ua) => builder.with_user_agent(ua),
+            None => builder,
+        };
+        // Like a proxied page's, one without WebRTC is asked for only once it is off.
+        #[cfg(target_os = "macos")]
+        let no_rtc = look.rtc == "off" && !net.is_on();
+        #[cfg(target_os = "macos")]
+        let later = later || no_rtc;
         // Only makes wry say yes to a download; `mac::downloads` does the rest.
         #[cfg(target_os = "macos")]
         let builder = builder.with_download_started_handler(|_, _| false);
+        let builder = if later { builder } else { builder.with_url(url) };
         #[cfg(not(target_os = "macos"))]
         let builder = builder.with_initialization_script(PAGE_KEYS).with_initialization_script(PAGE_PULL);
         // Linux: this profile's own WebKit network settings. wry has no login field there, so a
@@ -1196,6 +1231,10 @@ impl App {
         if net.is_on() {
             mac::proxy::close_side_doors(&view).map_err(|e| format!("Proxy: {e}"))?;
             mac::handoff::close(&view).map_err(|e| format!("Proxy: {e}"))?;
+        }
+        #[cfg(target_os = "macos")]
+        if no_rtc {
+            mac::proxy::no_webrtc(&view)?;
         }
         if later {
             if kept {
@@ -1596,8 +1635,127 @@ impl App {
         self.live.get(self.active.as_deref()?).map(|p| &p.view)
     }
 
-    /// The sidebar's DNS choice: "" is Windows' own, anything else is tried first.
-    #[cfg(windows)]
+    /// (macOS) What the data store of `name` is to connect through: its proxy; with none and a DNS
+    /// service chosen, the relay, which asks it; else nothing.
+    #[cfg(target_os = "macos")]
+    fn way_out(&mut self, name: &str, net: &network::Proxy) -> Res<network::Proxy> {
+        if net.is_on() || self.dns.1.is_empty() {
+            if let Some(relay) = &mut self.relay {
+                relay.dismiss(name);
+            }
+            return Ok(net.clone());
+        }
+        let doh = self.doh.get_or_insert_with(|| Arc::new(dns::Doh::new(&self.dns.1))).clone();
+        let relay = match &mut self.relay {
+            Some(relay) => relay,
+            none => none.insert(relay::Relay::start(&self.root).map_err(|e| format!("wisp could not start its relay for DNS: {e}"))?),
+        };
+        Ok(relay.admit_direct(name, &doh))
+    }
+
+    /// Open `name`'s page again, if it has one: what it sees of the browser is set when its view is made.
+    #[cfg(target_os = "macos")]
+    fn again(&mut self, name: &str) -> Res {
+        if !self.live.contains_key(name) {
+            return Ok(());
+        }
+        let visible = self.active.as_deref() == Some(name);
+        self.close(name);
+        if visible { self.open(name, None) } else { self.load(name, None) }
+    }
+
+    /// Send the sidebar the identity of `name`, for its dialog.
+    #[cfg(target_os = "macos")]
+    fn look_shown(&self, name: &str) {
+        let dir = self.root.join(name);
+        let l = identity::Look::read(&dir);
+        let text = userscripts::js_string;
+        let _ = self.ui.evaluate_script(&format!("looked({},{},{},{},{},{},{})", text(name), text(&l.ua), text(&l.lang), text(&l.tz), text(&l.tz_auto), text(&l.rtc), network::settings(&dir).is_on()));
+    }
+
+    /// `name\tua\tlang\ttz\trtc` from the identity dialog.
+    #[cfg(target_os = "macos")]
+    fn set_look(&mut self, fields: &str) -> Res {
+        let [name, ua, lang, tz, rtc] = fields.split('\t').collect::<Vec<_>>()[..] else { return Err("Something is missing from the identity form.".into()) };
+        let dir = self.root.join(name);
+        if !valid_name(name) || !dir.is_dir() {
+            return Err(format!("There is no profile named {name}.").into());
+        }
+        for (file, value) in [("lang", lang), ("tz", tz), ("ua", ua), ("rtc", rtc)] {
+            if !value.is_empty() && !identity::valid(file, value) {
+                return Err(if file == "tz" { "Write a timezone like Europe/Paris." } else { "Write a language like en-US." }.into());
+            }
+        }
+        let old = identity::Look::read(&dir);
+        let net = network::load(&dir);
+        let mut new = identity::Look { ua: ua.into(), lang: lang.into(), tz: tz.into(), rtc: rtc.into(), ..old.clone() };
+        // Following a proxy means nothing without one.
+        if new.tz == "auto" && !net.is_on() {
+            new.tz.clear();
+        }
+        if new.tz != "auto" {
+            (new.tz_auto, new.geo) = Default::default();
+        }
+        if new.tz == "auto" && new.tz_auto.is_empty() {
+            self.find_exit(name, net);
+        }
+        if new == old {
+            return Ok(());
+        }
+        new.save(&dir)?;
+        self.touch(name, "s");
+        self.again(name)
+    }
+
+    /// Ask, through `proxy`, where it comes out; the answer is `Msg::Exit`.
+    #[cfg(target_os = "macos")]
+    fn find_exit(&self, name: &str, proxy: network::Proxy) {
+        let (tx, name) = (self.proxy.clone(), name.to_string());
+        std::thread::spawn(move || {
+            let found = identity::exit(&proxy);
+            let _ = tx.send_event(Msg::Exit(name, proxy, found));
+        });
+    }
+
+    #[cfg(target_os = "macos")]
+    fn exit_found(&mut self, name: &str, asked: &network::Proxy, found: Result<identity::Exit, String>) -> Res {
+        let dir = self.root.join(name);
+        let now = network::settings(&dir);
+        // The proxy changed meanwhile, or the profile is gone.
+        if !now.is_on() || (now.kind, &now.host, now.port, &now.user) != (asked.kind, &asked.host, asked.port, &asked.user) {
+            return Ok(());
+        }
+        let exit = found.map_err(|e| format!("{name}: could not find the proxy's timezone. {e}"))?;
+        let old = identity::Look::read(&dir);
+        let new = identity::Look { tz: "auto".into(), tz_auto: exit.zone, geo: exit.geo, ..old.clone() };
+        if new == old {
+            return Ok(());
+        }
+        new.save(&dir)?;
+        self.touch(name, "s");
+        self.look_shown(name);
+        self.again(name)
+    }
+
+    /// (macOS) The proxy of `name` became `net`: a zone that followed the old one is not kept.
+    #[cfg(target_os = "macos")]
+    fn follow(&mut self, name: &str, net: &network::Proxy) -> Res {
+        let dir = self.root.join(name);
+        let mut look = identity::Look::read(&dir);
+        if look.tz != "auto" {
+            return Ok(());
+        }
+        (look.tz_auto, look.geo) = Default::default();
+        if net.is_on() {
+            self.find_exit(name, net.clone());
+        } else {
+            look.tz.clear();
+        }
+        Ok(look.save(&dir)?)
+    }
+
+    /// The sidebar's DNS choice: "" is the system's own, anything else is tried first.
+    #[cfg(any(windows, target_os = "macos"))]
     fn set_dns(&mut self, typed: &str) -> Res {
         if typed.is_empty() {
             if let Err(e) = fs::remove_file(self.root.join(Self::DNS))
@@ -1619,7 +1777,7 @@ impl App {
         Ok(())
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     fn dns_tried(&mut self, url: String, tried: Result<(), String>) -> Res {
         self.dns.2 = false;
         tried?;
@@ -1737,6 +1895,10 @@ impl App {
         if let Some((name, why)) = self.active.as_ref().and_then(|name| Some((name, self.relay.as_ref()?.trouble(name)?))) {
             return format!("{name}'s proxy is not working, so its pages do not load: {why} wisp never goes around it.");
         }
+        #[cfg(target_os = "macos")]
+        if let Some(why) = self.active.as_ref().and_then(|name| self.relay.as_ref()?.trouble(name)).filter(|why| why.starts_with("The DNS service")) {
+            return format!("Pages do not load. {why}");
+        }
         String::new()
     }
 
@@ -1755,7 +1917,7 @@ impl App {
         self.yield_read();
         self.shut(name);
         self.sharing.session.remove(name);
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         if let Some(relay) = &mut self.relay {
             relay.dismiss(name);
         }
@@ -2017,6 +2179,8 @@ impl App {
                 // logins go along. (One that waits for the account gets one when they are put in place. Taking
                 // a proxy off needs none of this: going direct is what is asked for.)
                 #[cfg(target_os = "macos")]
+                let moved = network::changes(&dir, &net);
+                #[cfg(target_os = "macos")]
                 if net.is_on() && !self.keeps_store && dir.join("store_id").is_file() && !self.waits(&name) && network::changes(&dir, &net) {
                     self.yield_read();
                     sharing::may_move(true, self.sharing.busy())?;
@@ -2030,6 +2194,7 @@ impl App {
                     // From here on it does not open without a proxy, also when the move fails or wisp ends in it.
                     self.account.files.lock(&name)?;
                     self.touch(&name, "s");
+                    self.follow(&name, &net)?;
                     return self.share_move(&name, false, wake, seen, Some(net));
                 }
                 // Windows: on disk before the setting changes, so that a move cut short is finished later.
@@ -2037,7 +2202,13 @@ impl App {
                 if let sharing::Plan::Move { from } = plan {
                     sharing::mark_move(&dir, from)?;
                 }
+                #[cfg(target_os = "macos")]
+                let asked = network::with_stored_pass(&dir, net.clone()).unwrap_or_else(|_| net.clone());
                 network::save(&dir, &net)?; // a password of `network::KEEP` leaves the stored one
+                #[cfg(target_os = "macos")]
+                if moved {
+                    self.follow(&name, &asked)?;
+                }
                 self.remember_net(&name);
                 self.touch(&name, "s");
                 // Windows: the logins go along. Saved first, so it cannot open the old way again.
@@ -2101,8 +2272,17 @@ impl App {
                     p.view.reload()?; // the rule list applies from the next load
                 }
             }
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             "dns" => self.set_dns(arg)?,
+            #[cfg(target_os = "macos")]
+            "lookget" => self.look_shown(arg),
+            #[cfg(target_os = "macos")]
+            "look" => self.set_look(arg)?,
+            #[cfg(target_os = "macos")]
+            "lookexit" => {
+                let net = network::load_checked(&self.root.join(arg))?;
+                self.find_exit(arg, net);
+            }
             #[cfg(any(windows, target_os = "macos"))]
             "ads" | "noads" => self.set_ads(arg, cmd == "ads")?,
             "sleepall" => self.sleep_all(),
@@ -2322,8 +2502,10 @@ impl App {
                 Ok(false) => return,
                 done => done.map(drop),
             },
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             Msg::Dns(url, tried) => self.dns_tried(url, tried),
+            #[cfg(target_os = "macos")]
+            Msg::Exit(name, proxy, found) => self.exit_found(&name, &proxy, found),
             Msg::Update(version) => {
                 self.hub_update_found(version);
                 Ok(())
@@ -2787,7 +2969,7 @@ fn main() -> Res {
             return Ok(());
         }
         #[cfg(any(windows, target_os = "macos"))]
-        ["--apptest"] | ["--apptest", "second-lock" | "proxy-change" | "share-route" | "accounts" | "upgrade" | "library" | "scripts" | "downloads" | "outside" | "asks" | "press" | "parity" | "console" | "pages" | "screens" | "iphone" | "stress"] => {
+        ["--apptest"] | ["--apptest", "second-lock" | "proxy-change" | "share-route" | "accounts" | "upgrade" | "library" | "scripts" | "downloads" | "outside" | "asks" | "press" | "parity" | "console" | "pages" | "screens" | "iphone" | "stress" | "identity"] => {
             if let Err(failed) = apptest::run(args.get(1).map_or("", String::as_str)) {
                 println!("FAIL {failed}");
                 std::process::exit(1);

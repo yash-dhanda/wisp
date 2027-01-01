@@ -103,6 +103,25 @@ pub fn close_side_doors(view: &wry::WebView) -> Result<(), String> {
     })
 }
 
+/// A profile without a proxy that was told to have no WebRTC. Before its first page, as `close_side_doors`.
+pub fn no_webrtc(view: &wry::WebView) -> Result<(), String> {
+    use wry::WebViewExtMacOS;
+    MainThreadMarker::new().ok_or("WebRTC can only be turned off on the main thread")?;
+    autoreleasepool(|_| {
+        // SAFETY: on the main thread (proof above). `configuration` is a copy, but its preferences are the view's own.
+        let preferences: Retained<NSObject> = unsafe {
+            let configuration: Retained<NSObject> = msg_send![&*view.webview(), configuration];
+            msg_send![&*configuration, preferences]
+        };
+        if !preferences.respondsToSelector(sel!(_setPeerConnectionEnabled:)) {
+            return Err("this macOS does not let wisp turn off WebRTC, so this profile loads nothing. Set WebRTC to Normal.".to_string());
+        }
+        // SAFETY: WebKit's own method, found above.
+        let _: () = unsafe { msg_send![&*preferences, _setPeerConnectionEnabled: false] };
+        Ok(())
+    })
+}
+
 /// A proxy that passed the checks, in the C strings Network wants.
 struct Wanted {
     kind: Kind,

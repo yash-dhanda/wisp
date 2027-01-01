@@ -49,6 +49,9 @@ mod console;
 #[cfg(target_os = "macos")]
 #[path = "apptest/downloads.rs"]
 mod downloads;
+#[cfg(target_os = "macos")]
+#[path = "apptest/identity.rs"]
+mod identity;
 
 const LIMIT: Duration = Duration::from_secs(12);
 /// Pieces the site has sent of its files that never end.
@@ -107,6 +110,8 @@ pub fn run(only: &str) -> Check {
         "asks" => lab.asks(),
         #[cfg(target_os = "macos")]
         "outside" => lab.outside(),
+        #[cfg(target_os = "macos")]
+        "identity" => lab.identity(),
         _ => lab.checks().and_then(|()| lab.bookmarks()).and_then(|()| lab.files()).and_then(|()| lab.scripts()).and_then(|()| lab.press()).and_then(|()| lab.parity()).and_then(|()| lab.accounts(false)).and_then(|()| lab.upgrade()).and_then(|()| lab.screens()),
     };
     if result.is_err() {
