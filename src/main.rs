@@ -78,6 +78,7 @@ mod sync;
 mod syncing;
 #[cfg(any(windows, target_os = "macos", test))]
 mod relay;
+mod traffic;
 mod fingerprint;
 mod identity;
 mod press;
@@ -570,6 +571,18 @@ struct App {
     /// (macOS) The resolver for `dns`, made with the relay.
     #[cfg(target_os = "macos")]
     doh: Option<Arc<dns::Doh>>,
+    /// (macOS) "Count data for every profile": the choice, and what it was when wisp started, which is
+    /// what is in effect: WebKit keeps to the way out a data store first had.
+    count_all: (bool, bool),
+    /// (macOS) The data stores that went through the relay this run.
+    #[cfg(target_os = "macos")]
+    relayed: BTreeSet<String>,
+    /// What each profile's pages moved (traffic.rs), and the totals kept on disk.
+    traffic: Arc<traffic::Traffic>,
+    ledger: traffic::Ledger,
+    /// The profile whose Data panel is open, and when the numbers are next saved and shown.
+    data_open: Option<String>,
+    data_at: Instant,
     /// Asleep profiles waiting to wake in the background, next first (see `pump`).
     queue: VecDeque<String>,
     /// Free RAM, wisp's own RAM and RAM per awake profile, in KiB; 0 means unknown. Measuring
@@ -638,6 +651,9 @@ impl App {
     /// In a profile's folder: the sites it shows with their ads, one per line. Android's name for it too.
     #[cfg(any(windows, target_os = "macos"))]
     const ADS_ON: &str = "ads_on";
+    /// In the profiles folder: every profile's data is counted. Android's name for it too.
+    const COUNT_ALL: &str = ".count_all";
+    const DATA_EVERY: Duration = Duration::from_secs(5);
 
     fn new(host: Host, proxy: EventLoopProxy<Msg>, root: PathBuf) -> Res<Self> {
         fs::create_dir_all(&root)?;
@@ -655,6 +671,10 @@ impl App {
             let chosen = fs::read_to_string(root.join(Self::DNS)).ok().and_then(|text| dns::clean(&text)).unwrap_or_default();
             (chosen.clone(), chosen, false)
         };
+        let count_all = cfg!(target_os = "macos") && root.join(Self::COUNT_ALL).is_file();
+        let count_all = (count_all, count_all);
+        let traffic = traffic::Traffic::new();
+        let ledger = traffic::Ledger::open(&root, traffic.clone());
         adblock::init(&root.join(".filters"));
         // Tests and benches have a folder of their own, and what they download stays in it.
         #[cfg(target_os = "macos")]
@@ -731,6 +751,13 @@ impl App {
             dns,
             #[cfg(target_os = "macos")]
             doh: None,
+            count_all,
+            #[cfg(target_os = "macos")]
+            relayed: Default::default(),
+            ledger,
+            traffic,
+            data_open: None,
+            data_at: Instant::now() + Self::DATA_EVERY,
             queue: VecDeque::new(),
             free_kb: 0,
             pressure: false,
@@ -753,6 +780,10 @@ impl App {
         };
         for name in app.names() {
             let dir = app.root.join(&name);
+            #[cfg(target_os = "macos")]
+            if let Some(id) = fs::read(dir.join("store_id")).ok().and_then(|id| <[u8; 16]>::try_from(id).ok()) {
+                app.ledger.track(&name, &traffic::id_hex(&id), &dir);
+            }
             if dir.join(Self::PINNED).exists() {
                 app.pinned.insert(name.clone());
             }
@@ -1297,6 +1328,7 @@ impl App {
     /// `close` for good, when wisp ends or the profile's data goes: nothing is kept for its next waking.
     fn shut(&mut self, name: &str) {
         self.queue.retain(|n| n != name);
+        self.ledger.save(name); // a sleeping profile's total is on disk at once
         self.keep_title(name);
         #[cfg(target_os = "macos")]
         mac::ask::closed(name);
@@ -1388,6 +1420,7 @@ impl App {
         for name in self.live.keys().cloned().collect::<Vec<_>>() {
             self.shut(&name);
         }
+        self.ledger.save_all();
     }
 
     /// Wake what was awake when wisp last closed, pinned profiles first, in `pool::wake_order`.
@@ -1635,22 +1668,44 @@ impl App {
         self.live.get(self.active.as_deref()?).map(|p| &p.view)
     }
 
-    /// (macOS) What the data store of `name` is to connect through: its proxy; with none and a DNS
-    /// service chosen, the relay, which asks it; else nothing.
+    /// (macOS) What the data store of `name` is to connect through: the relay, which goes through its
+    /// proxy, asks the DNS service or only counts; else nothing. A store that went through the relay
+    /// stays there until wisp starts again, for WebKit keeps to it.
+    ///
+    /// The relay knows a profile by its data store, not its name: a name can pass to another profile
+    /// while a store still holds the login.
     #[cfg(target_os = "macos")]
     fn way_out(&mut self, name: &str, net: &network::Proxy) -> Res<network::Proxy> {
-        if net.is_on() || self.dns.1.is_empty() {
-            if let Some(relay) = &mut self.relay {
-                relay.dismiss(name);
-            }
+        let dir = self.root.join(name);
+        let key = traffic::id_hex(&store_id(&dir)?);
+        self.ledger.track(name, &key, &dir);
+        if !net.is_on() && self.dns.1.is_empty() && !self.count_all.1 && !self.relayed.contains(&key) {
             return Ok(net.clone());
         }
-        let doh = self.doh.get_or_insert_with(|| Arc::new(dns::Doh::new(&self.dns.1))).clone();
+        let doh = (!net.is_on() && !self.dns.1.is_empty()).then(|| self.doh.get_or_insert_with(|| Arc::new(dns::Doh::new(&self.dns.1))).clone());
         let relay = match &mut self.relay {
             Some(relay) => relay,
-            none => none.insert(relay::Relay::start(&self.root).map_err(|e| format!("wisp could not start its relay for DNS: {e}"))?),
+            none => {
+                let mut relay = relay::Relay::start(&self.root).map_err(|e| format!("wisp could not start its relay, so the page does not load: {e}"))?;
+                relay.count_in(self.traffic.clone());
+                none.insert(relay)
+            }
         };
-        Ok(relay.admit_direct(name, &doh))
+        self.relayed.insert(key.clone());
+        Ok(match doh {
+            _ if net.is_on() => relay.admit(&key, net),
+            Some(doh) => relay.admit_direct(&key, &doh),
+            None => relay.admit_plain(&key),
+        })
+    }
+
+    /// The name the relay has for a profile.
+    #[cfg(any(windows, target_os = "macos"))]
+    fn relay_key(&self, name: &str) -> String {
+        #[cfg(target_os = "macos")]
+        return fs::read(self.root.join(name).join("store_id")).ok().and_then(|id| <[u8; 16]>::try_from(id).ok()).map_or_else(String::new, |id| traffic::id_hex(&id));
+        #[cfg(windows)]
+        name.to_string()
     }
 
     /// Open `name`'s page again, if it has one: what it sees of the browser is set when its view is made.
@@ -1891,13 +1946,16 @@ impl App {
         if self.active.as_ref().and_then(|name| self.net.get(name)).is_some_and(|net| !net.user.is_empty()) {
             return "Linux connects to this profile's proxy without its login, so the proxy may refuse.".to_string();
         }
-        #[cfg(windows)]
-        if let Some((name, why)) = self.active.as_ref().and_then(|name| Some((name, self.relay.as_ref()?.trouble(name)?))) {
-            return format!("{name}'s proxy is not working, so its pages do not load: {why} wisp never goes around it.");
-        }
-        #[cfg(target_os = "macos")]
-        if let Some(why) = self.active.as_ref().and_then(|name| self.relay.as_ref()?.trouble(name)).filter(|why| why.starts_with("The DNS service")) {
-            return format!("Pages do not load. {why}");
+        #[cfg(any(windows, target_os = "macos"))]
+        if let Some(name) = &self.active
+            && let Some(why) = self.relay.as_ref().and_then(|relay| relay.trouble(&self.relay_key(name)))
+        {
+            if self.net.contains_key(name) {
+                return format!("{name}'s proxy is not working, so its pages do not load: {why} wisp never goes around it.");
+            }
+            if why.starts_with("The DNS service") {
+                return format!("Pages do not load. {why}");
+            }
         }
         String::new()
     }
@@ -1912,14 +1970,60 @@ impl App {
         net.label()
     }
 
+    /// The data counts as the sidebar reads them; per profile [this run, every run].
+    fn data_json(&self) -> String {
+        let rows: Vec<String> = self.ledger.counts().iter().map(|(name, now, all)| format!("{name:?}:[{now},{all}]")).collect();
+        #[cfg(target_os = "macos")]
+        let counting = self.count_all.1 || !self.relayed.is_empty() || !self.net.is_empty();
+        #[cfg(not(target_os = "macos"))]
+        let counting = false;
+        format!(
+            "{{can:{},counting:{counting},every:{},restart:{},now:{},all:{},rows:{{{}}}}}",
+            cfg!(target_os = "macos"),
+            self.count_all.0,
+            self.count_all.0 != self.count_all.1,
+            self.ledger.grand_session(),
+            self.ledger.grand_total(),
+            rows.join(",")
+        )
+    }
+
+    /// Send the open Data panel its profile's biggest sites. Host names, so `{:?}` is good JS for them.
+    fn push_sites(&self) {
+        let Some(name) = &self.data_open else { return };
+        let sites: Vec<String> = self.ledger.top(name, 20).iter().map(|(site, bytes)| format!("[{site:?},{bytes}]")).collect();
+        let _ = self.ui.evaluate_script(&format!("datasites({name:?},[{}])", sites.join(",")));
+    }
+
+    /// Every few seconds: write the totals that changed, and show new numbers if bytes moved.
+    fn data_tick(&mut self) {
+        if Instant::now() < self.data_at {
+            return;
+        }
+        self.data_at = Instant::now() + Self::DATA_EVERY;
+        self.ledger.save_if_due();
+        if self.traffic.take_changed() {
+            let _ = self.ui.evaluate_script(&format!("setData({})", self.data_json()));
+            self.push_sites();
+        }
+    }
+
     /// A profile goes from this device, with everything of it that is here.
     fn remove(&mut self, name: &str) -> Res {
         self.yield_read();
         self.shut(name);
         self.sharing.session.remove(name);
         #[cfg(any(windows, target_os = "macos"))]
-        if let Some(relay) = &mut self.relay {
-            relay.dismiss(name);
+        {
+            let key = self.relay_key(name);
+            if let Some(relay) = &mut self.relay {
+                relay.dismiss(&key);
+            }
+        }
+        // What it moved stays in the total of all profiles.
+        self.ledger.delete(name);
+        if self.data_open.as_deref() == Some(name) {
+            self.data_open = None;
         }
         self.drop_store(name);
         // Out of sight at once and whole, then for good: wisp may be killed in between.
@@ -2038,6 +2142,10 @@ impl App {
             relay.dismiss(old);
         }
         fs::rename(self.root.join(old), self.root.join(new))?;
+        self.ledger.rename(old, new, &self.root.join(new)); // its `data` file moved with the folder
+        if self.data_open.as_deref() == Some(old) {
+            self.data_open = Some(new.to_string());
+        }
         self.ghosts.retain(|(ghost, _)| ghost != new);
         self.watch_ghost(old);
         if let Some(list) = self.sharing.session.remove(old) {
@@ -2274,6 +2382,21 @@ impl App {
             }
             #[cfg(any(windows, target_os = "macos"))]
             "dns" => self.set_dns(arg)?,
+            "data" if valid_name(arg) => {
+                self.data_open = Some(arg.to_string());
+                self.push_sites();
+            }
+            "dataclose" => self.data_open = None,
+            #[cfg(target_os = "macos")]
+            "countall" => {
+                let file = self.root.join(Self::COUNT_ALL);
+                if arg == "1" {
+                    fs::write(file, "1")?;
+                } else if file.exists() {
+                    fs::remove_file(file)?;
+                }
+                self.count_all.0 = arg == "1";
+            }
             #[cfg(target_os = "macos")]
             "lookget" => self.look_shown(arg),
             #[cfg(target_os = "macos")]
@@ -2389,7 +2512,7 @@ impl App {
         // Profiles with a proxy and where it points, for the row's "proxy" mark and its tooltip.
         let proxied: Vec<String> = self.net.iter().map(|(name, net)| format!("{name:?}:{:?}", self.net_label(name, net))).collect();
         let extra = format!(
-            "{{pinned:{pinned:?},lite:{lite:?},loading:{loading:?},ads:{{{}}},sites:{{{}}},account:{},prev:{:?},wispMB:{},freeMB:{},floorMB:{},pressure:{},proxied:{{{}}},star:{:?},{},{}}}",
+            "{{pinned:{pinned:?},lite:{lite:?},loading:{loading:?},ads:{{{}}},sites:{{{}}},account:{},prev:{:?},wispMB:{},freeMB:{},floorMB:{},pressure:{},proxied:{{{}}},data:{},star:{:?},{},{}}}",
             self.ads(),
             sites.join(","),
             self.account_state(),
@@ -2399,6 +2522,7 @@ impl App {
             self.floor_mb,
             self.pressure,
             proxied.join(","),
+            self.data_json(),
             self.star(),
             self.press_extra(),
             self.hub_extra()
@@ -2520,6 +2644,7 @@ impl App {
     fn tick(&mut self) {
         let now = Instant::now();
         let mut done = Vec::new();
+        self.data_tick();
         if now >= self.due() {
             self.sharing.slim(now);
             done.push(self.refresh());
@@ -2540,7 +2665,11 @@ impl App {
 
     /// When `tick` must run next.
     fn next_tick(&self) -> Instant {
-        [self.hub.fetch_due(), self.sharing.due(), Some(self.account_due())].into_iter().flatten().fold(self.due(), Instant::min)
+        #[cfg(target_os = "macos")]
+        let data = (!self.relayed.is_empty()).then_some(self.data_at);
+        #[cfg(not(target_os = "macos"))]
+        let data = None;
+        [self.hub.fetch_due(), self.sharing.due(), Some(self.account_due()), data].into_iter().flatten().fold(self.due(), Instant::min)
     }
 
     fn layout(&self) {
@@ -2969,7 +3098,7 @@ fn main() -> Res {
             return Ok(());
         }
         #[cfg(any(windows, target_os = "macos"))]
-        ["--apptest"] | ["--apptest", "second-lock" | "proxy-change" | "share-route" | "accounts" | "upgrade" | "library" | "scripts" | "downloads" | "outside" | "asks" | "press" | "parity" | "console" | "pages" | "screens" | "iphone" | "stress" | "identity"] => {
+        ["--apptest"] | ["--apptest", "second-lock" | "proxies" | "proxy-change" | "share-route" | "accounts" | "upgrade" | "library" | "scripts" | "downloads" | "outside" | "asks" | "press" | "parity" | "console" | "pages" | "screens" | "iphone" | "stress" | "identity"] => {
             if let Err(failed) = apptest::run(args.get(1).map_or("", String::as_str)) {
                 println!("FAIL {failed}");
                 std::process::exit(1);

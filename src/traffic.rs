@@ -136,6 +136,7 @@ impl Traffic {
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
 /// A profile's id as the relay and the counters know it: 32 lower-case hex digits.
 pub fn id_hex(id: &[u8; 16]) -> String {
     id.iter().map(|b| format!("{b:02x}")).collect()
@@ -153,8 +154,8 @@ fn write_number(path: &Path, n: u64) -> io::Result<()> {
 }
 
 struct Entry {
-    /// The counters' key for this profile (its relay id).
-    id: String,
+    /// The counters' keys this run (its data stores); the last one is the one it has now.
+    ids: Vec<String>,
     dir: PathBuf,
     /// What earlier runs used, read from `data` when the profile was first seen.
     base: u64,
@@ -192,15 +193,19 @@ impl Ledger {
         }
     }
 
+    #[cfg(any(target_os = "macos", test))]
     /// Start keeping the profile `name` (its folder `dir`, counted under `id`). Calling it again
     /// only updates the folder.
     pub fn track(&mut self, name: &str, id: &str, dir: &Path) {
         if let Some(e) = self.entries.get_mut(name) {
             e.dir = dir.to_path_buf();
+            if !e.ids.iter().any(|i| i == id) {
+                e.ids.push(id.to_string());
+            }
             return;
         }
         let base = read_number(&dir.join(FILE));
-        self.entries.insert(name.to_string(), Entry { id: id.to_string(), dir: dir.to_path_buf(), base, saved: base });
+        self.entries.insert(name.to_string(), Entry { ids: vec![id.to_string()], dir: dir.to_path_buf(), base, saved: base });
     }
 
     /// The profile was renamed and its folder moved (the `data` file with it): its counts follow.
@@ -214,24 +219,38 @@ impl Ledger {
     /// The profile is being deleted, its folder with it: what it used this run stays in the grand total.
     pub fn delete(&mut self, name: &str) {
         if let Some(e) = self.entries.remove(name) {
-            self.gone += self.traffic.forget(&e.id);
+            self.gone += e.ids.iter().map(|id| self.traffic.forget(id)).sum::<u64>();
             self.save_grand();
         }
     }
 
-    /// Bytes this run.
-    pub fn session(&self, name: &str) -> u64 {
-        self.entries.get(name).map_or(0, |e| self.traffic.session(&e.id))
+    fn ran(&self, e: &Entry) -> u64 {
+        e.ids.iter().map(|id| self.traffic.session(id)).sum()
     }
 
+    #[cfg(test)]
+    /// Bytes this run.
+    pub fn session(&self, name: &str) -> u64 {
+        self.entries.get(name).map_or(0, |e| self.ran(e))
+    }
+
+    #[cfg(test)]
     /// Bytes over every run, this one included.
     pub fn total(&self, name: &str) -> u64 {
-        self.entries.get(name).map_or(0, |e| e.base + self.traffic.session(&e.id))
+        self.entries.get(name).map_or(0, |e| e.base + self.ran(e))
     }
 
     /// This run's biggest sites for the profile.
     pub fn top(&self, name: &str, limit: usize) -> Vec<(String, u64)> {
-        self.entries.get(name).map_or_else(Vec::new, |e| self.traffic.top(&e.id, limit))
+        let Some(e) = self.entries.get(name) else { return Vec::new() };
+        let mut sites: HashMap<String, u64> = HashMap::new();
+        for (site, n) in e.ids.iter().flat_map(|id| self.traffic.top(id, usize::MAX)) {
+            *sites.entry(site).or_default() += n;
+        }
+        let mut all: Vec<_> = sites.into_iter().collect();
+        all.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        all.truncate(limit);
+        all
     }
 
     /// (name, bytes this run, bytes over every run) of the profiles that have moved any, by name.
@@ -240,7 +259,7 @@ impl Ledger {
             .entries
             .iter()
             .map(|(name, e)| {
-                let session = self.traffic.session(&e.id);
+                let session = self.ran(e);
                 (name.clone(), session, e.base + session)
             })
             .filter(|(_, _, total)| *total > 0)
@@ -277,8 +296,8 @@ impl Ledger {
 
     /// Write one profile's total if it changed. A failed write is tried again next time.
     pub fn save(&mut self, name: &str) {
+        let Some(total) = self.entries.get(name).map(|e| e.base + self.ran(e)) else { return };
         let Some(e) = self.entries.get_mut(name) else { return };
-        let total = e.base + self.traffic.session(&e.id);
         if total != e.saved && write_number(&e.dir.join(FILE), total).is_ok() {
             e.saved = total;
         }
@@ -453,6 +472,20 @@ mod tests {
         let mut next = Ledger::open(&root.0, Traffic::new());
         next.track("new", "id2", &new);
         assert_eq!(next.total("new"), 505);
+    }
+
+    #[test]
+    fn a_profile_that_moved_to_another_store_keeps_counting() {
+        let root = Dir::new();
+        let dir = root.sub("p");
+        let traffic = Traffic::new();
+        let mut ledger = Ledger::open(&root.0, traffic.clone());
+        ledger.track("p", "old", &dir);
+        traffic.counter("old", "a.com").add(3);
+        ledger.track("p", "new", &dir);
+        traffic.counter("new", "a.com").add(4);
+        assert_eq!((ledger.session("p"), ledger.total("p")), (7, 7));
+        assert_eq!(ledger.top("p", 5), vec![("a.com".to_string(), 7)]);
     }
 
     #[test]

@@ -19,6 +19,7 @@
 use crate::{
     dns::Doh,
     network::{self, Kind, Proxy},
+    traffic::{Counter, Traffic},
 };
 use std::{
     collections::HashMap,
@@ -52,6 +53,10 @@ struct Member {
     doh: Option<Arc<Doh>>,
     /// Bytes both ways since wisp started.
     bytes: Arc<AtomicU64>,
+    /// (macOS) No proxy and no DNS service: it is here only to be counted, and goes straight to the site.
+    plain: bool,
+    /// (macOS) Where its bytes are counted per site, and as whom.
+    count: Option<(Arc<Traffic>, String)>,
     /// Why the last connection failed; None once one works.
     trouble: Option<String>,
     /// Both ends of every connection going on, each under a number of its own.
@@ -104,6 +109,7 @@ pub struct Relay {
     members: Members,
     /// Profile name to token.
     tokens: HashMap<String, String>,
+    traffic: Option<Arc<Traffic>>,
 }
 
 impl Relay {
@@ -129,22 +135,35 @@ impl Relay {
                 let _ = thread::Builder::new().stack_size(STACK).spawn(move || drop(serve(browser, &all)));
             }
         })?;
-        Ok(Relay { port, members, tokens: HashMap::new() })
+        Ok(Relay { port, members, tokens: HashMap::new(), traffic: None })
     }
 
     /// This relay as the proxy to give `name`'s browser, with the login that means `name`.
     /// From now on its connections go through `proxy`, which must be on; those through another end.
     #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub fn admit(&mut self, name: &str, proxy: &Proxy) -> Proxy {
-        self.let_in(name, proxy, None)
+        self.let_in(name, proxy, None, false)
+    }
+
+    /// (macOS) The same for a profile with no proxy and no DNS service, so that what it moves is counted.
+    #[cfg(any(target_os = "macos", test))]
+    pub fn admit_plain(&mut self, name: &str) -> Proxy {
+        self.let_in(name, &Proxy::default(), None, true)
+    }
+
+    /// From the next `admit` on, bytes are also counted in `traffic`, under the name admitted.
+    #[cfg(any(target_os = "macos", test))]
+    pub fn count_in(&mut self, traffic: Arc<Traffic>) {
+        self.traffic = Some(traffic);
     }
 
     /// The same for a profile with no proxy whose names `doh` looks up.
     pub fn admit_direct(&mut self, name: &str, doh: &Arc<Doh>) -> Proxy {
-        self.let_in(name, &Proxy::default(), Some(doh.clone()))
+        self.let_in(name, &Proxy::default(), Some(doh.clone()), false)
     }
 
-    fn let_in(&mut self, name: &str, proxy: &Proxy, doh: Option<Arc<Doh>>) -> Proxy {
+    fn let_in(&mut self, name: &str, proxy: &Proxy, doh: Option<Arc<Doh>>, plain: bool) -> Proxy {
+        let count = self.traffic.clone().map(|t| (t, name.to_string()));
         let mut all = self.members.lock().unwrap();
         let token = self.tokens.entry(name.to_string()).or_insert_with(|| crate::share::new_key().iter().map(|b| format!("{b:02x}")).collect());
         match all.get_mut(token) {
@@ -152,9 +171,9 @@ impl Relay {
                 if member.proxy != *proxy {
                     member.cut();
                 }
-                (member.proxy, member.trouble, member.doh) = (proxy.clone(), None, doh);
+                (member.proxy, member.trouble, member.doh, member.plain, member.count) = (proxy.clone(), None, doh, plain, count);
             }
-            None => drop(all.insert(token.clone(), Member { proxy: proxy.clone(), doh, bytes: Arc::default(), trouble: None, open: HashMap::new() })),
+            None => drop(all.insert(token.clone(), Member { proxy: proxy.clone(), doh, plain, count, bytes: Arc::default(), trouble: None, open: HashMap::new() })),
         }
         Proxy { kind: Kind::Http, host: "127.0.0.1".into(), port: self.port, user: USER.into(), pass: token.clone() }
     }
@@ -206,7 +225,10 @@ fn refuse(mut browser: TcpStream, status: &str, more: &str) -> io::Result<()> {
 
 /// A connection to `host`, through `proxy` if there is one. Without one the DNS service finds it, and a
 /// service that fails is an error: never the system's DNS instead.
-fn dial(proxy: &Proxy, doh: Option<&Doh>, host: &str, port: u16) -> Result<TcpStream, String> {
+fn dial(proxy: &Proxy, doh: Option<&Doh>, plain: bool, host: &str, port: u16) -> Result<TcpStream, String> {
+    if plain && proxy.kind == Kind::None && doh.is_none() {
+        return network::open(proxy, host, port, OPEN);
+    }
     let Some(doh) = doh.filter(|_| proxy.kind == Kind::None) else {
         return if proxy.kind == Kind::None { Err("no way out".to_string()) } else { network::open(proxy, host, port, OPEN) };
     };
@@ -256,9 +278,9 @@ fn serve(mut browser: TcpStream, members: &Members) -> io::Result<()> {
         let (token, m) = all.iter_mut().find(|(token, _)| network::basic(USER, token) == login)?;
         // In the same moment as its proxy is read: a change of proxy from here on ends this connection.
         m.open.insert(place, socket);
-        Some((token.clone(), m.proxy.clone(), m.doh.clone(), m.bytes.clone()))
+        Some((token.clone(), m.proxy.clone(), m.doh.clone(), m.plain, m.count.clone(), m.bytes.clone()))
     });
-    let Some((token, proxy, doh, bytes)) = member else {
+    let Some((token, proxy, doh, plain, count, bytes)) = member else {
         return refuse(browser, "407 Proxy Authentication Required", "Proxy-Authenticate: Basic realm=\"wisp\"\r\n");
     };
     let held = Held { members, token: &token, browser: place, upstream: place + 1 };
@@ -268,17 +290,18 @@ fn serve(mut browser: TcpStream, members: &Members) -> io::Result<()> {
         }
     };
     browser.set_read_timeout(None)?;
+    let tally = |host: &str| Tally { all: bytes.clone(), site: count.as_ref().map(|(t, who)| t.counter(who, host)) };
 
     if method == "CONNECT" {
         let Some((host, port)) = target(what, None) else { return refuse(browser, "400 Bad Request", "") };
-        return match dial(&proxy, doh.as_deref(), &host, port) {
+        return match dial(&proxy, doh.as_deref(), plain, &host, port) {
             Ok(upstream) => {
                 if !held.add(&upstream)? {
                     return Ok(());
                 }
                 note(None);
                 browser.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")?;
-                join(browser, upstream, &bytes)
+                join(browser, upstream, &tally(&host))
             }
             Err(why) => {
                 note(Some(why));
@@ -306,7 +329,7 @@ fn serve(mut browser: TcpStream, members: &Members) -> io::Result<()> {
     ask.push_str("Connection: close\r\n\r\n");
     let opened = match proxy.kind {
         Kind::Http => network::reach(&proxy, OPEN),
-        _ => dial(&proxy, doh.as_deref(), &host, port),
+        _ => dial(&proxy, doh.as_deref(), plain, &host, port),
     };
     let mut upstream = match opened {
         Ok(upstream) => upstream,
@@ -319,7 +342,8 @@ fn serve(mut browser: TcpStream, members: &Members) -> io::Result<()> {
         return Ok(());
     }
     upstream.write_all(ask.as_bytes())?;
-    bytes.fetch_add(ask.len() as u64, Ordering::Relaxed);
+    let bytes = tally(&host);
+    bytes.add(ask.len() as u64);
     // The request's body goes up while the answer comes down, and nothing after it: a next request has the
     // relay's login in it.
     let length = headers.iter().find(|l| is(l, "content-length")).and_then(|l| l.split_once(':')?.1.trim().parse().ok());
@@ -355,7 +379,23 @@ fn serve(mut browser: TcpStream, members: &Members) -> io::Result<()> {
 }
 
 /// Pass bytes both ways until both sides are done.
-fn join(browser: TcpStream, upstream: TcpStream, bytes: &Arc<AtomicU64>) -> io::Result<()> {
+/// Where the bytes of one connection are counted.
+#[derive(Clone, Default)]
+struct Tally {
+    all: Arc<AtomicU64>,
+    site: Option<Counter>,
+}
+
+impl Tally {
+    fn add(&self, n: u64) {
+        self.all.fetch_add(n, Ordering::Relaxed);
+        if let Some(site) = &self.site {
+            site.add(n);
+        }
+    }
+}
+
+fn join(browser: TcpStream, upstream: TcpStream, bytes: &Tally) -> io::Result<()> {
     let (mut from, mut to, count) = (browser.try_clone()?, upstream.try_clone()?, bytes.clone());
     let up = thread::Builder::new().stack_size(STACK).spawn(move || copy(&mut from, &mut to, &count))?;
     let (mut from, mut to) = (upstream, browser);
@@ -365,12 +405,12 @@ fn join(browser: TcpStream, upstream: TcpStream, bytes: &Arc<AtomicU64>) -> io::
 }
 
 /// Copy until `from` ends, then tell `to` so. A connection that breaks ends both directions.
-fn copy(from: &mut TcpStream, to: &mut TcpStream, bytes: &AtomicU64) {
+fn copy(from: &mut TcpStream, to: &mut TcpStream, bytes: &Tally) {
     copy_first(u64::MAX, from, to, bytes);
 }
 
 /// The same, but only the first `left` bytes are passed on; what comes after them is dropped.
-fn copy_first(mut left: u64, from: &mut TcpStream, to: &mut TcpStream, bytes: &AtomicU64) {
+fn copy_first(mut left: u64, from: &mut TcpStream, to: &mut TcpStream, bytes: &Tally) {
     let mut buf = [0u8; 32 * 1024];
     loop {
         match from.read(&mut buf) {
@@ -382,7 +422,7 @@ fn copy_first(mut left: u64, from: &mut TcpStream, to: &mut TcpStream, bytes: &A
             Ok(n) if to.write_all(&buf[..n.min(usize::try_from(left).unwrap_or(n))]).is_ok() => {
                 let sent = left.min(n as u64);
                 left -= sent;
-                bytes.fetch_add(sent, Ordering::Relaxed);
+                bytes.add(sent);
             }
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
             _ => {
@@ -457,7 +497,7 @@ mod tests {
                         if let Some(rest) = what.strip_prefix("http://") {
                             let mut site = TcpStream::connect(rest.split('/').next().unwrap())?;
                             site.write_all(head.as_bytes())?;
-                            copy(&mut site, &mut s, &AtomicU64::new(0));
+                            copy(&mut site, &mut s, &Tally::default());
                             return Ok(());
                         }
                         s.write_all(b"HTTP/1.1 200 OK\r\nX: y\r\n\r\n")?;
@@ -665,6 +705,20 @@ mod tests {
         // The service is not there: a name is not found, and the system is not asked instead.
         assert!(ask("localhost.example.com").starts_with("HTTP/1.1 502 "));
         assert!(relay.trouble("a").unwrap().starts_with("The DNS service"));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn what_a_profile_moves_is_counted_by_site() {
+        let (site, root) = (site(), root("count"));
+        let mut relay = Relay::start(&root).unwrap();
+        let traffic = Traffic::new();
+        relay.count_in(traffic.clone());
+        let mine = relay.admit_plain("store");
+        assert!(talk(&mine, &format!("GET http://127.0.0.1:{site}/x HTTP/1.1\r\n{}\r\n", login(&mine))).starts_with("HTTP/1.1 200 "));
+        assert!(traffic.session("store") > 0);
+        assert_eq!(traffic.top("store", 5), [("127.0.0.1".to_string(), traffic.session("store"))]);
+        assert_eq!(relay.bytes("store"), traffic.session("store"));
         let _ = fs::remove_dir_all(root);
     }
 

@@ -37,7 +37,7 @@ impl Lab {
             lab.say("go:https://example.com/")?;
             let title = "document.readyState==='complete'&&location.host==='example.com'?document.title:''";
             lab.page_says("d", title)?;
-            let bytes = lab.act(|app| app.relay.as_ref().map_or(0, |r| r.bytes("d")))?;
+            let bytes = lab.act(|app| { let key = app.relay_key("d"); app.relay.as_ref().map_or(0, |r| r.bytes(&key)) })?;
             if bytes < 500 {
                 return Err(format!("only {bytes} bytes went through the relay"));
             }

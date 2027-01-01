@@ -90,6 +90,7 @@ pub fn run(only: &str) -> Check {
     let mut lab = Lab { el, app, site, asked: 1, other: None };
     let result = match only {
         "second-lock" => lab.second_lock(),
+        "proxies" => lab.proxies(),
         "proxy-change" => lab.proxy_change(),
         "accounts" | "iphone" => lab.accounts(only == "iphone"),
         "stress" => lab.stress(),
@@ -668,6 +669,13 @@ impl Lab {
                 lab.asked("/saw?store=none", &["sid=secret1"], from)?;
                 ensure(mock.asked().iter().any(|a| a.contains(FAR)), "the page did not come through the proxy")?;
                 lab.settled(name)
+            })?;
+            #[cfg(target_os = "macos")]
+            self.check(&format!("what a {name} profile moves is counted"), |lab| {
+                lab.shows(&format!("String((S.data.rows['{name}'] || [0])[0] > 0)"), "true")?;
+                lab.click("$('o-data').click()")?;
+                lab.shows(&format!("String($('dd-sites').textContent.includes('{FAR}'))"), "true")?;
+                lab.click("closeData()")
             })?;
             self.check(&format!("a {name} profile's logins stay when its proxy goes and comes back"), |lab| {
                 for (proxy, on) in [("none\t\t\t\t".to_string(), false), (format!("{name}\t127.0.0.1\t{port}\talice\ts3cret"), true)] {
