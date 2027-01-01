@@ -1437,7 +1437,8 @@ mod proxy {
             settle(2500);
             same("what the old proxy saw", http.seen(), before)?;
             same("times the site was asked for the page", hits(site, "e2e-http"), loads)?;
-            same("proxies on the profile's store", proxies_on(&http_id)?, 0)
+            // Still one: a store that went through wisp's relay stays on it, which now goes straight out.
+            same("proxies on the profile's store", proxies_on(&http_id)?, 1)
         })?;
 
         let socks2 = mock(Speaks::Socks5(Some((USER, SECRET))))?;

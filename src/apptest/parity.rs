@@ -81,6 +81,37 @@ impl Lab {
                 lab.holds("$('ask').hidden")?;
                 ensure(lab.app.live["fresh"].title.1 != "In", "it was let in with another profile's password")
             })?;
+            // Asked through a proxy of the test's own, so a host of the big list needs no internet: a request that is
+            // let through comes to the test's site, one that is stopped goes nowhere.
+            self.check("the big ad list stops its hosts on other sites, and can be switched off for a site", |lab| {
+                let (mock, port) = (relay::upstream(Kind::Http, lab.site.port, "alice", "s3cret"), lab.site.port);
+                lab.until("the big list", |_, _| crate::mac::adblock::ready().then_some(()))?;
+                lab.say(&format!("newprofile:reader\thttp\t127.0.0.1\t{}\talice\ts3cret", mock.port))?;
+                lab.say(&format!("go:{base}/title?News"))?;
+                lab.until("the page", |app, _| (app.live.get("reader")?.title.1 == "News").then_some(()))?;
+                lab.settled("reader")?;
+                let ask = |lab: &mut Lab, word: &str| {
+                    // One from a listed host, then one from a host on no list: when the second has come, the first would have.
+                    lab.page_runs("reader", &format!("new Image().src = 'http://api.branch.io:{port}/ad-{word}'; new Image().src = 'http://plain.test:{port}/plain-{word}'"))?;
+                    lab.until("the plain picture", |_, site| site.seen().iter().any(|(p, _)| p.contains(&format!("plain-{word}"))).then_some(()))?;
+                    lab.idle(700);
+                    Ok::<bool, String>(lab.site.seen().iter().any(|(p, _)| p.contains(&format!("ad-{word}"))))
+                };
+                ensure(!ask(lab, "one")?, "a host of the big list was asked")?;
+                lab.holds("!$('ads').hidden && $('ads').getAttribute('aria-pressed') === 'true'")?;
+                lab.click("$('ads').click()")?;
+                lab.holds("$('ads').getAttribute('aria-pressed') === 'false'")?;
+                lab.until("the page again", |app, _| app.live.get("reader")?.loading.is_none().then_some(()))?;
+                lab.idle(700);
+                ensure(ask(lab, "two")?, "switched off for this site, it is still stopped")?;
+                lab.click("$('ads').click()")?;
+                lab.holds("$('ads').getAttribute('aria-pressed') === 'true'")?;
+                lab.until("the page again", |app, _| app.live.get("reader")?.loading.is_none().then_some(()))?;
+                lab.idle(700);
+                ensure(!ask(lab, "three")?, "switched on again, it is asked")?;
+                lab.holds("(t => t.scrollWidth <= t.clientWidth && $('who').clientWidth >= 24)(document.querySelector('.top'))")?;
+                lab.say("del:reader")
+            })?;
         }
         Ok(())
     }

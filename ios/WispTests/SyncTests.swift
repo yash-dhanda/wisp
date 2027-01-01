@@ -119,12 +119,16 @@ final class SyncTests: XCTestCase {
     func testBookmarksKeepTheRest() throws {
         let base = try CommonRecord(json: Data(#"{"wisp":"1","home":"https://h.example","search":"google","later":[1],"bookmarks":[["https://a.example/","A"],["ftp://x","X"]]}"#.utf8))
         XCTAssertEqual(base.bookmarks, [Page(url: "https://a.example/", title: "A")])
-        XCTAssertEqual(base.with([Page(url: "https://a.example/", title: "A")]).mark, base.mark)
-        let m = base.with([Page(url: "https://b.example/", title: "B")])
+        XCTAssertEqual(base.with([Page(url: "https://a.example/", title: "A")], home: "https://h.example", google: true).mark, base.mark)
+        let m = base.with([Page(url: "https://b.example/", title: "B")], home: "https://h.example", google: true)
         XCTAssertEqual(m.bookmarks.map(\.url), ["https://b.example/"])
         XCTAssertEqual(m.fields["search"] as? String, "google")
         XCTAssertEqual(m.fields["home"] as? String, "https://h.example")
         XCTAssertTrue(String(decoding: try m.json(), as: UTF8.self).contains("ftp:"))
+        let off = m.with(m.bookmarks, home: nil, google: false)
+        XCTAssertNil(off.fields["home"])
+        XCTAssertEqual(off.search, "duckduckgo")
+        XCTAssertNil(CommonRecord().with([], home: nil, google: false).search, "what was never chosen is not written")
     }
 
     // MARK: what to do

@@ -31,15 +31,24 @@ final class PullToRefresh: UIRefreshControl {
 }
 
 extension Hub {
-    /// The page new profiles start on, chosen on this phone; nil for the search page.
+    /// The page new profiles start on, nil for the search page. Like the search engine, it goes with the account.
     func setStartPage(_ url: String?) {
         profiles.setStartPage(url)
+        account?.touchBookmarks()
         publish()
     }
 
     func setGoogle(_ on: Bool) {
         profiles.setSetting("google", on ? 1 : nil)
+        account?.touchBookmarks()
         publish()
+    }
+
+    /// What belongs to no profile, as the account has it.
+    func setShared(_ pages: [Page], home: String?, google: Bool) {
+        profiles.setStartPage(home)
+        profiles.setSetting("google", google ? 1 : nil)
+        setBookmarks(pages)
     }
 
     func setPull(_ on: Bool) {

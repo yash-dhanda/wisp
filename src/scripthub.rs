@@ -109,17 +109,10 @@ pub struct Hub {
     /// What the sidebar shows while a read is going on.
     busy: String,
     pub pull: bool,
-    /// Searches from the address box go to Google, not DuckDuckGo.
-    pub google: bool,
     pub check_updates: Arc<AtomicBool>,
     /// A newer version the check found, and the one the user dismissed.
     pub update: Option<String>,
     dismissed: Option<String>,
-}
-
-/// The page new profiles start on (`.home`, as on Android).
-pub fn start_page(root: &Path) -> Option<String> {
-    fs::read_to_string(root.join(".home")).ok().map(|url| url.trim().to_string()).filter(|url| url.starts_with("http"))
 }
 
 const TRACKING: [&str; 19] = [
@@ -178,7 +171,6 @@ impl Hub {
             reading: Arc::new(Mutex::new(false)),
             busy: String::new(),
             pull: flag(".pull"),
-            google: root.join(".google").is_file(),
             check_updates: Arc::new(AtomicBool::new(flag(".check_updates"))),
             update: None,
             dismissed: None,
@@ -263,15 +255,15 @@ impl App {
 
     /// The `render` extra for the settings the hub owns.
     pub fn hub_extra(&self) -> String {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         let dns = format!(",dns:[{},{},{}]", us::js_string(&self.dns.0), us::js_string(&self.dns.1), self.dns.2);
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         let dns = "";
         format!(
             "pull:{},google:{},home:{},{}update:{},busy:{}{dns}",
             self.hub.pull,
-            self.hub.google,
-            us::js_string(&start_page(&self.root).unwrap_or_default()),
+            self.account.files.google(),
+            us::js_string(&self.account.files.start_page().unwrap_or_default()),
             updates_extra(self.hub.check_updates.load(Ordering::Relaxed)),
             us::js_string(self.hub.update_shown()),
             us::js_string(&self.hub.busy)
@@ -667,15 +659,9 @@ impl App {
                 fs::write(self.root.join(".pull"), if self.hub.pull { "1" } else { "0" })?;
                 self.push_pull(None);
             }
-            "google" => {
-                self.hub.google = arg == "1";
-                let file = self.root.join(".google");
-                if self.hub.google { fs::write(file, "1")? } else if file.exists() { fs::remove_file(file)? }
-            }
-            "homeset" => {
-                let file = self.root.join(".home");
-                if arg.starts_with("http") { fs::write(file, arg)? } else if file.exists() { fs::remove_file(file)? }
-            }
+            // Both go with the account, as on Android.
+            "google" => self.account.files.choose("search", if arg == "1" { "google" } else { "duckduckgo" })?,
+            "homeset" => self.account.files.choose("home", if arg.starts_with("http") { arg } else { "" })?,
             // The page on screen, in another profile.
             "elsewhere" => {
                 let url = self.active.as_ref().and_then(|name| self.live.get(name)).and_then(|p| p.view.url().ok());

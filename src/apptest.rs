@@ -49,6 +49,9 @@ mod console;
 #[cfg(target_os = "macos")]
 #[path = "apptest/downloads.rs"]
 mod downloads;
+#[cfg(target_os = "macos")]
+#[path = "apptest/identity.rs"]
+mod identity;
 
 const LIMIT: Duration = Duration::from_secs(12);
 /// Pieces the site has sent of its files that never end.
@@ -87,6 +90,7 @@ pub fn run(only: &str) -> Check {
     let mut lab = Lab { el, app, site, asked: 1, other: None };
     let result = match only {
         "second-lock" => lab.second_lock(),
+        "proxies" => lab.proxies(),
         "proxy-change" => lab.proxy_change(),
         "accounts" | "iphone" => lab.accounts(only == "iphone"),
         "stress" => lab.stress(),
@@ -107,6 +111,8 @@ pub fn run(only: &str) -> Check {
         "asks" => lab.asks(),
         #[cfg(target_os = "macos")]
         "outside" => lab.outside(),
+        #[cfg(target_os = "macos")]
+        "identity" => lab.identity(),
         _ => lab.checks().and_then(|()| lab.bookmarks()).and_then(|()| lab.files()).and_then(|()| lab.scripts()).and_then(|()| lab.press()).and_then(|()| lab.parity()).and_then(|()| lab.accounts(false)).and_then(|()| lab.upgrade()).and_then(|()| lab.screens()),
     };
     if result.is_err() {
@@ -335,7 +341,10 @@ impl Lab {
             lab.shows("X.view", "got")?;
             lab.holds("$('x-got-view').innerText.includes('link cannot be used again')")?;
             lab.click("shareClose()")?;
-            lab.paste_link(&link)?;
+            // "Not now" and Escape while it is being opened leave it there.
+            lab.click(&format!("$('o-add').click(); $('x-paste').value='{link}'; $('x-paste-go').click()"))?;
+            lab.shows("X.view", "ask")?;
+            lab.click("$('x-take').click(); $('x-ask-view').querySelector('[data-x=\"close\"]').click(); $('x-take').dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}))")?;
             lab.shows("X.view", "got")?;
             lab.click("shareClose()")
         })
@@ -660,6 +669,13 @@ impl Lab {
                 lab.asked("/saw?store=none", &["sid=secret1"], from)?;
                 ensure(mock.asked().iter().any(|a| a.contains(FAR)), "the page did not come through the proxy")?;
                 lab.settled(name)
+            })?;
+            #[cfg(target_os = "macos")]
+            self.check(&format!("what a {name} profile moves is counted"), |lab| {
+                lab.shows(&format!("String((S.data.rows['{name}'] || [0])[0] > 0)"), "true")?;
+                lab.click("$('o-data').click()")?;
+                lab.shows(&format!("String($('dd-sites').textContent.includes('{FAR}'))"), "true")?;
+                lab.click("closeData()")
             })?;
             self.check(&format!("a {name} profile's logins stay when its proxy goes and comes back"), |lab| {
                 for (proxy, on) in [("none\t\t\t\t".to_string(), false), (format!("{name}\t127.0.0.1\t{port}\talice\ts3cret"), true)] {

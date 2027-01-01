@@ -17,6 +17,8 @@ struct BrowserView: View {
     let shareProfile: (String) -> Void
     let openSettings: () -> Void
     let openData: (String) -> Void
+    let openDownloads: () -> Void
+    let openScripts: () -> Void
     @State private var editing = false
     @State private var text = ""
     @State private var prefill = ""   // what the box held when it opened; only typing filters the suggestions
@@ -167,10 +169,21 @@ struct BrowserView: View {
                             }
                             TextSizeMenu(profile: active)
                             Button("Identity…") { hub.scripting.identityOf = IdentityTarget(profile: active) }
-                            if s.console == nil {
-                                Button { hub.openConsole() } label: { Label("Console", systemImage: "terminal") }
-                            } else {
-                                Button { hub.closeConsole() } label: { Label("Close Console", systemImage: "terminal") }
+                            // In here, not a level up: one more line there pushes Settings off the screen.
+                            if !s.commands.isEmpty {
+                                Menu("Script Commands") {
+                                    ForEach(s.commands) { c in Button("\(c.text) (\(c.script))") { hub.scripting.runCommand(c.number) } }
+                                }
+                            }
+                            // One row for the three, or Forward is scrolled out of sight.
+                            ControlGroup {
+                                if s.console == nil {
+                                    Button { hub.openConsole() } label: { Label("Console", systemImage: "terminal") }
+                                } else {
+                                    Button { hub.closeConsole() } label: { Label("Close Console", systemImage: "terminal") }
+                                }
+                                Button(action: openDownloads) { Label("Downloads…", systemImage: "arrow.down.circle") }
+                                Button(action: openScripts) { Label("Userscripts…", systemImage: "curlybraces") }
                             }
                         }
                         Button(action: openSettings) { Label("Settings…", systemImage: "gearshape") }

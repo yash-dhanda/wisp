@@ -3,7 +3,7 @@
 
 /// Hand-picked: these and their subdomains, on every page and every system.
 const HOSTS: &str = include_str!("blocked_hosts.txt");
-/// About 92,000 more, made by build.rs: sorted hashes of exactly these hosts. Windows only so far.
+/// About 92,000 more, made by build.rs: sorted hashes of exactly these hosts. Windows asks per request.
 #[cfg(any(windows, test))]
 static MORE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/adlist.bin"));
 
@@ -69,7 +69,7 @@ pub fn blocked_url(url: &str, page: impl FnOnce() -> String) -> bool {
 }
 
 /// The site of the page at `url`, as the switch for ads names it.
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 pub fn site_of(url: &str) -> Option<String> {
     url.starts_with("http").then(|| host_of(url).map(|h| site(&h).to_string())).flatten().filter(|s| !s.is_empty())
 }
@@ -110,6 +110,34 @@ fn site(host: &str) -> &str {
         Some((i, _)) => &host[i + 1..],
         None => host,
     }
+}
+
+/// macOS: the same 92,000 hosts as text, for WebKit's rule lists, which want the names.
+#[cfg(any(target_os = "macos", test))]
+const MORE_TEXT: &str = include_str!("../android/app/src/main/assets/adlist.txt");
+/// WebKit compiles a list inside wisp, and its memory grows with the list: as on the iPhone, in parts.
+#[cfg(any(target_os = "macos", test))]
+pub const PART: usize = 25_000;
+
+/// The big list's hosts that the short one does not stop already, so a part holds no rule twice.
+#[cfg(any(target_os = "macos", test))]
+pub fn more_hosts() -> Vec<&'static str> {
+    let short: std::collections::BTreeSet<&str> = hosts().collect();
+    let covered = |host: &str| std::iter::successors(Some(host), |h| h.split_once('.').map(|(_, rest)| rest)).any(|h| short.contains(h));
+    MORE_TEXT.lines().filter(|h| !h.is_empty() && !h.starts_with('#') && !covered(h)).collect()
+}
+
+/// A rule list for `hosts` of the big list: exactly that host, and not on its own site (as near as WebKit can say).
+#[cfg(any(target_os = "macos", test))]
+pub fn more_rules_json(hosts: &[&str]) -> String {
+    let rules: Vec<String> = hosts
+        .iter()
+        .map(|h| {
+            let host = h.replace('.', r"\\.");
+            format!(r#"{{"trigger":{{"url-filter":"^[^:]+://+{host}[:/]","load-type":["third-party"]}},"action":{{"type":"block"}}}}"#)
+        })
+        .collect();
+    format!("[{}]", rules.join(","))
 }
 
 /// The host list as a WebKit content-blocker rule list (one "block" rule per host).
@@ -244,6 +272,14 @@ mod tests {
         assert!(lite(Kind::Script, "https://www.googletagmanager.com/gtm.js", page));
         assert!(!lite(Kind::Other, "https://anything.example/x", page));
         assert!(!lite(Kind::Script, "https://a.example/x.js", "about:blank"), "no page host: leave it");
+    }
+
+    #[test]
+    fn the_big_list_for_webkit_is_exact_hosts_of_other_sites_only() {
+        let hosts = super::more_hosts();
+        assert!(hosts.len() > 40_000 && hosts.len() < 150_000 && !hosts.contains(&"doubleclick.net") && hosts.contains(&"api.branch.io"), "{}", hosts.len());
+        let json = super::more_rules_json(&["api.branch.io"]);
+        assert_eq!(json, r#"[{"trigger":{"url-filter":"^[^:]+://+api\\.branch\\.io[:/]","load-type":["third-party"]},"action":{"type":"block"}}]"#);
     }
 
     #[test]

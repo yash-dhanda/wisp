@@ -126,7 +126,8 @@ struct ProfileRecord: @unchecked Sendable {
     }
 }
 
-/// What belongs to no profile: the bookmarks, and settings of other platforms that this wisp only keeps.
+/// What belongs to no profile: the bookmarks, the page new profiles start on (`home`) and the search engine (`search`),
+/// as Android writes them.
 struct CommonRecord: @unchecked Sendable {
     private(set) var fields: [String: Any] = ["wisp": "1"]
     private static func page(_ row: Any) -> Page? { words(row).flatMap { $0.count == 2 && $0[0].hasPrefix("http") ? Page(url: $0[0], title: $0[1]) : nil } }
@@ -139,13 +140,21 @@ struct CommonRecord: @unchecked Sendable {
     }
 
     var bookmarks: [Page] { (fields["bookmarks"] as? [Any] ?? []).compactMap(Self.page) }
+    /// nil: new profiles start on search.
+    var home: String? { (fields["home"] as? String).flatMap { $0.hasPrefix("http") ? $0 : nil } }
+    /// `google` or `duckduckgo`; nil when no wisp has written it.
+    var search: String? { fields["search"] as? String }
     var mark: String { markOf(fields) }
     func json() throws -> Data { try JSONSerialization.data(withJSONObject: fields) }
 
-    func with(_ pages: [Page]) -> CommonRecord {
-        guard pages != bookmarks else { return self }
+    func with(_ pages: [Page], home: String?, google: Bool) -> CommonRecord {
         var new = self
-        new.fields["bookmarks"] = pages.map { [$0.url, $0.title] } + (fields["bookmarks"] as? [Any] ?? []).filter { Self.page($0) == nil }
+        if pages != bookmarks {
+            new.fields["bookmarks"] = pages.map { [$0.url, $0.title] } + (fields["bookmarks"] as? [Any] ?? []).filter { Self.page($0) == nil }
+        }
+        if home != self.home { new.fields["home"] = home }
+        // Left out, it means DuckDuckGo: nothing to write then.
+        if google != (search == "google") { new.fields["search"] = google ? "google" : "duckduckgo" }
         return new
     }
 }
@@ -217,7 +226,7 @@ struct AccountNote: Codable, Equatable {
     var synced: Date?
     /// Records of profiles the user deleted here, and their versions, until the server knows.
     var deleted: [String: Int] = [:]
-    /// The bookmarks changed since the last backup.
+    /// The bookmarks, the start page or the search engine changed since the last backup.
     var marks = false
 }
 

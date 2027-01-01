@@ -36,6 +36,8 @@ struct HubState {
     var adsStopped: Int?
     /// Bytes moved in this run, by profile, and in every run by all of them. Counted only while `counting` is on.
     var dataSession: [String: Int] = [:]
+    /// The titles of the awake profiles' pages.
+    var titles: [String: String] = [:]
     var dataAll = 0
     var counting = false
     /// The console under the page on screen, or nil when it has none.
@@ -47,6 +49,8 @@ struct HubState {
     var scriptHave = false
     var scriptCan = false
     var scriptRuns = false
+    /// The menu commands of the scripts of the page on screen.
+    var commands: [ScriptCommand] = []
 }
 
 /// Every awake profile's page. Each is a WKWebView with a WKWebsiteDataStore of its own (iOS 17), so
@@ -63,6 +67,7 @@ final class Hub: NSObject, ObservableObject {
         var wanted: URL?    // the address asked for meanwhile
         var asked: URL?     // the address wisp or the user asked for, until a page comes: shown meanwhile
         var console: ConsoleLog?
+        var commands: [ScriptCommand] = []
         /// Where the script button was tapped last, and whether the script runs there since.
         var pressed: (host: String, on: Bool)?
         var pressing = false    // it runs in the page that is there
@@ -244,7 +249,9 @@ final class Hub: NSObject, ObservableObject {
         config.userContentController.addUserScript(Fingerprint.userScript(seed, desktop: false))
         try wear(identity, config, seed: seed)
         if identity.followsProxy, proxy.kind != .none {
-            config.userContentController.addUserScript(ProxyExit.script(proxyCheck(name)?.exit, seen: seenExit(name)))
+            config.userContentController.addUserScript(ProxyExit.script(proxyCheck(name)?.exit, seen: seenExit(name), language: identity.lang))
+        } else if !identity.lang.isEmpty || !identity.zone.isEmpty {
+            config.userContentController.addUserScript(ProxyExit.script(language: identity.lang, zone: identity.zone))
         }
         if lite.contains(name), let liteList { config.userContentController.add(liteList) }
         let view = WKWebView(frame: .zero, configuration: config)
@@ -473,6 +480,7 @@ final class Hub: NSObject, ObservableObject {
     func arrived(_ view: WKWebView) {
         guard let name = owner[ObjectIdentifier(view)], let l = live[name] else { return }
         l.asked = nil
+        l.commands = []
         press(l, fresh: true)
         changed(view)
     }
@@ -838,6 +846,7 @@ final class Hub: NSObject, ObservableObject {
     private func changed(_ view: WKWebView) {
         if !view.isLoading { view.scrollView.refreshControl?.endRefreshing() }
         if let name = owner[ObjectIdentifier(view)] {
+            if !view.isLoading { scripting.readCommands(name) } // also a page that came back from memory
             if let u = live[name].flatMap(shownAddress), u != profiles.lastUrl(name) { profiles.setLastUrl(name, u); account?.touch(name) }
             if !view.isLoading, let url = address(view), live[name]?.seen != url {
                 live[name]?.seen = url
@@ -874,6 +883,7 @@ final class Hub: NSObject, ObservableObject {
             adsBlocked: adsBlocked,
             adsStopped: adsStopped,
             dataSession: data.traffic.all(),
+            titles: live.compactMapValues { $0.view.title.flatMap { $0.isEmpty ? nil : $0 } },
             dataAll: dataAll,
             counting: data.counting,
             console: active.flatMap { live[$0]?.console },
@@ -882,7 +892,8 @@ final class Hub: NSObject, ObservableObject {
             pull: profiles.setting("no_pull") == nil,
             scriptHave: scriptButton.have,
             scriptCan: active.flatMap { live[$0] }.flatMap { pageHost($0.view) } != nil,
-            scriptRuns: active.flatMap { live[$0]?.pressing } ?? false
+            scriptRuns: active.flatMap { live[$0]?.pressing } ?? false,
+            commands: active.flatMap { live[$0]?.commands } ?? []
         )
     }
 }

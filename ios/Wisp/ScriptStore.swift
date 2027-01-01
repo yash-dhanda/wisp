@@ -14,10 +14,12 @@ struct UserScript: Equatable, Identifiable {
     var off: Set<String>
     /// Where it was installed from, or "" when pasted.
     var sourceUrl: String
+    /// The @resource files, from `UserscriptJS.resources`; "" for none.
+    var resources = ""
 }
 
 /// The userscripts, shared by every profile, in one folder: `index` (one line per script: id, enabled, the profiles it is off
-/// in, where it came from), `<id>.user.js` and `<id>.req`. The same layout as Android's.
+/// in, where it came from), `<id>.user.js`, `<id>.req` and `<id>.res`. The same layout as Android's.
 final class ScriptStore {
     private let root: URL
     private var scripts: [UserScript] = []
@@ -37,13 +39,14 @@ final class ScriptStore {
         for line in (read("index") ?? "").split(separator: "\n") {
             let p = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
             guard p.count == 4, p[0].range(of: "^[0-9a-f]{12}\\z", options: .regularExpression) != nil else { continue }
-            do { _ = (try readKept(file("\(p[0]).user.js")), try readKept(file("\(p[0]).req"))) } catch {
+            do { _ = (try readKept(file("\(p[0]).user.js")), try readKept(file("\(p[0]).req")), try readKept(file("\(p[0]).res"))) } catch {
                 unread.append(String(line))
                 continue
             }
             guard let source = read("\(p[0]).user.js"), let meta = parseMetadata(source) else { continue }
             scripts.append(UserScript(id: p[0], meta: meta, source: source, required: read("\(p[0]).req") ?? "", enabled: p[1] != "0",
-                                      off: Set(p[2].split(separator: ",").map(String.init).filter(validName)), sourceUrl: p[3]))
+                                      off: Set(p[2].split(separator: ",").map(String.init).filter(validName)), sourceUrl: p[3],
+                                      resources: read("\(p[0]).res") ?? ""))
         }
     }
 
@@ -87,17 +90,19 @@ final class ScriptStore {
 
     /// Add a script, or replace the one with the same name and namespace (keeping its switches). Throws with the reason.
     @discardableResult
-    func install(_ source: String, required: String, sourceUrl: String) throws -> UserScript {
+    func install(_ source: String, required: String, sourceUrl: String, resources: String = "") throws -> UserScript {
         guard let meta = parseMetadata(source) else { throw Refused(errorDescription: "There is no ==UserScript== block.") }
         guard source.utf8.count <= scriptMaxBytes else { throw Refused(errorDescription: "The script is over 2 MB.") }
         guard required.utf8.count <= 2 * scriptMaxBytes else { throw Refused(errorDescription: "The @require files are over 4 MB.") }
+        guard resources.utf8.count <= 3 * scriptMaxBytes else { throw Refused(errorDescription: "The @resource files are over 4 MB.") }
         let old = same(as: meta)
         var gen = SystemRandomNumberGenerator()
         let id = old?.id ?? (0..<6).map { _ in String(format: "%02x", UInt8.random(in: 0...255, using: &gen)) }.joined()
         try write("\(id).user.js", source)
         if required.isEmpty { try? FileManager.default.removeItem(at: file("\(id).req")) } else { try write("\(id).req", required) }
+        if resources.isEmpty { try? FileManager.default.removeItem(at: file("\(id).res")) } else { try write("\(id).res", resources) }
         let s = UserScript(id: id, meta: meta, source: source, required: required, enabled: old?.enabled ?? true, off: old?.off ?? [],
-                           sourceUrl: sourceUrl.isEmpty ? old?.sourceUrl ?? "" : sourceUrl)
+                           sourceUrl: sourceUrl.isEmpty ? old?.sourceUrl ?? "" : sourceUrl, resources: resources)
         if let i = scripts.firstIndex(where: { $0.id == id }) { scripts[i] = s } else { scripts.append(s) }
         saveIndex()
         return s
@@ -118,7 +123,7 @@ final class ScriptStore {
         guard get(id) != nil else { return }
         scripts.removeAll { $0.id == id }
         tokens[id] = nil
-        for ext in ["user.js", "req"] { try? FileManager.default.removeItem(at: file("\(id).\(ext)")) }
+        for ext in ["user.js", "req", "res"] { try? FileManager.default.removeItem(at: file("\(id).\(ext)")) }
         saveIndex()
     }
 
@@ -135,25 +140,29 @@ final class ScriptStore {
 /// `valuesMaxChars` in all. Kept in the profile's folder, never in the page's storage.
 struct ScriptValues {
     private let file: URL
-    private(set) var all: [String: String]
+    private(set) var all: [String: String] = [:]
+    /// The file is there and could not be read: it is not written over.
+    private var closed = false
 
     init(file: URL) {
         self.file = file
-        all = (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode([String: String].self, from: $0) } ?? [:]
+        do {
+            if let data = try readKept(file) { all = (try? JSONDecoder().decode([String: String].self, from: data)) ?? [:] }
+        } catch { closed = true }
     }
 
     /// False when the value would take the script over its limit.
     @discardableResult
     mutating func set(_ key: String, _ value: String) -> Bool {
         let used = all.reduce(0) { $1.key == key ? $0 : $0 + $1.key.utf16.count + $1.value.utf16.count }
-        guard used + key.utf16.count + value.utf16.count <= valuesMaxChars else { return false }
+        guard !closed, used + key.utf16.count + value.utf16.count <= valuesMaxChars else { return false }
         all[key] = value
         write()
         return true
     }
 
     mutating func delete(_ key: String) {
-        if all.removeValue(forKey: key) != nil { write() }
+        if !closed, all.removeValue(forKey: key) != nil { write() }
     }
 
     /// Never makes a profile's folder: a deleted profile stays deleted.

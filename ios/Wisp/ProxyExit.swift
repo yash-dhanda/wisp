@@ -60,8 +60,19 @@ struct ProxyExit: Decodable, Equatable {
     }
 
     /// With no exit known, the page is told UTC and American English, never what the phone says.
-    static func script(_ exit: Self?, seen: Seen? = nil) -> WKUserScript {
-        let options = URLSettings(exit, seen)
+    /// `language`: the one chosen for the profile, which comes before the exit's.
+    static func script(_ exit: Self?, seen: Seen? = nil, language: String = "") -> WKUserScript {
+        var options = URLSettings(exit, seen)
+        if !language.isEmpty { options.language = language }
+        return script(options)
+    }
+
+    /// For a profile that does not follow a proxy: only what was chosen, and the location is left alone. Empty: the phone's.
+    static func script(language: String, zone: String) -> WKUserScript {
+        script(URLSettings(language: language, zone: zone))
+    }
+
+    private static func script(_ options: URLSettings) -> WKUserScript {
         let data = (try? JSONEncoder().encode(options)) ?? Data("{}".utf8)
         let settings = String(decoding: data, as: UTF8.self)
         return WKUserScript(source: "((s)=>{\(body)})(\(settings));", injectionTime: .atDocumentStart, forMainFrameOnly: false)
@@ -69,11 +80,18 @@ struct ProxyExit: Decodable, Equatable {
 
     private struct URLSettings: Encodable {
         let zone: String
-        let language: String
+        var language: String
         let lat: Double?
         let lon: Double?
+        /// Whether pages' location requests are answered here.
+        let geo: Bool
+
+        init(language: String, zone: String) {
+            (self.language, self.zone, lat, lon, geo) = (language, zone, nil, nil, false)
+        }
 
         init(_ exit: ProxyExit?, _ seen: Seen?) {
+            geo = true
             zone = exit?.timezone.id ?? seen?.zone ?? "UTC"
             language = (exit == nil ? seen?.language : exit?.language) ?? "en-US"
             lat = exit?.latitude.flatMap { (-90...90).contains($0) ? ($0 * 10).rounded() / 10 : nil }
@@ -115,7 +133,7 @@ if(s.zone){
     define(Date.prototype,key,function(locale,opts){return orig.call(this,locale??s.language,{timeZone:s.zone,...opts})});
   }
 }
-if(window.Geolocation){
+if(s.geo&&window.Geolocation){
   let next=0;const waits=new Map();
   const get=(yes,no)=>setTimeout(()=>{
     if(s.lat==null||s.lon==null){if(typeof no==='function')no({code:2,message:'Proxy location unavailable'});return;}

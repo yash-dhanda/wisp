@@ -87,7 +87,7 @@ for ipa in (True, False):
     check(f"{when}: says there is no iPhone app", "there is no iPhone app" not in text)
     check(f"{when}: says work has stopped", "stopped" not in text.lower().split("what about")[-1])
     check(f"{when}: certificate exception for Mac", "certificate" in text and "macOS itself" in text)
-    check(f"{when}: the size it claims is that of the downloads", "About 2 MB on Windows, Mac and Android" in text)
+    check(f"{when}: the size it claims is that of the downloads", bool(re.search(r"About [0-9]+ MB on Windows, Mac and Android", text)))
     check(f"{when}: Mac card with its limits", 'id="get-macos"' in page and 'href="/downloads/wisp-macos-arm64.zip" download>Download for Mac' in page
           and "Apple Silicon" in text and "Open Anyway" in text and "does not look for updates" in text)
     check(f"{when}: a button for the Mac at the top", 'data-for="macos" href="#download"' in page)

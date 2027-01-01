@@ -23,7 +23,7 @@ struct SwitcherView: View {
     var body: some View {
         let s = hub.state
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
-        let hits = s.all.filter { q.isEmpty || $0.lowercased().contains(q) || site(s, $0).contains(q) }
+        let hits = s.all.filter { q.isEmpty || $0.lowercased().contains(q) || site(s, $0).contains(q) || s.titles[$0]?.lowercased().contains(q) == true }
         let awake = s.recent.filter { hits.contains($0) } // most recently used first, like a tab switcher
         let asleep = hits.filter { !s.live.contains($0) }
         let raw = query.trimmingCharacters(in: .whitespaces)
@@ -32,7 +32,7 @@ struct SwitcherView: View {
             HStack(alignment: .firstTextBaseline) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(s.all.isEmpty ? "Welcome to wisp" : picked.map { "\($0.count) chosen" } ?? "Profiles").font(.largeTitle.bold())
-                    Text(picked == nil ? "\(s.live.count) awake" : "Tap the profiles to share").font(.subheadline).foregroundStyle(.secondary)
+                    Text(picked == nil ? "\(s.live.count) awake" + (s.counting || s.dataAll > 0 ? " · data \(formatBytes(s.dataSession.values.reduce(0, +))) now, \(formatBytes(s.dataAll)) total" : "") : "Tap the profiles to share").font(.subheadline).foregroundStyle(.secondary)
                 }
                 Spacer()
                 if picked != nil {
@@ -219,7 +219,12 @@ struct ProfileCard: View {
                     Avatar(name: name, awake: awake, size: 26)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(name).font(.subheadline.weight(name == s.active ? .bold : .medium)).lineLimit(1)
-                        if awake && !site.isEmpty { Text(site).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+                        let page = s.titles[name] ?? site
+                        if awake && !page.isEmpty { Text(page).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+                        if s.counting || s.dataAll > 0 {
+                            let total = hub.dataTotal(name)
+                            if total > 0 { Text("\(formatBytes(s.dataSession[name] ?? 0)) now · \(formatBytes(total)) total").font(.caption2).foregroundStyle(.secondary).lineLimit(1) }
+                        }
                     }
                     Spacer(minLength: 0)
                     if awake {

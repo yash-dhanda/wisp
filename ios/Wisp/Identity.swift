@@ -9,6 +9,13 @@ struct Identity: Equatable {
     /// A proxied profile has no WebRTC whatever this says.
     var rtcOff = false
     var followsProxy = false
+    /// What pages read as their language, like `en-US`; empty for the phone's. The file `lang`.
+    var lang = ""
+    /// A zone like `Europe/Paris` for pages to read, empty for the phone's. The file `tz`, which holds `auto` to follow the proxy.
+    var zone = ""
+
+    static func validLang(_ s: String) -> Bool { s.wholeMatch(of: #/[a-z]{2,3}(-[A-Za-z]{2,4})?/#) != nil }
+    static func validZone(_ s: String) -> Bool { (s == "UTC" || s.contains("/")) && TimeZone(identifier: s) != nil }
 
     /// iPhone has no Chrome of its own to read a version from.
     private static let chrome = "140"
@@ -105,16 +112,20 @@ extension Hub {
                 .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         }
         let browser = read("ua")
-        return Identity(browser: Identity.browsers.contains(browser) ? browser : "default", rtcOff: read("rtc") == "off", followsProxy: read("tz") == "auto")
+        let lang = read("lang"), tz = read("tz")
+        return Identity(browser: Identity.browsers.contains(browser) ? browser : "default", rtcOff: read("rtc") == "off", followsProxy: tz == "auto",
+                        lang: Identity.validLang(lang) ? lang : "", zone: Identity.validZone(tz) ? tz : "")
     }
 
     /// Save it and, if the profile is awake, open its page again as that browser. Returns why not.
     func setIdentity(_ name: String, _ new: Identity) -> String? {
         guard profiles.exists(name) else { return "No profile named \(name)." }
         guard Identity.browsers.contains(new.browser) else { return "wisp does not know that browser." }
+        guard new.lang.isEmpty || Identity.validLang(new.lang) else { return "Write the language like en-US." }
+        guard new.zone.isEmpty || Identity.validZone(new.zone) else { return "Write the time zone like Europe/Paris." }
         if new == identity(of: name) { return nil }
         do {
-            for (file, value) in [("ua", new.browser == "default" ? "" : new.browser), ("rtc", new.rtcOff ? "off" : ""), ("tz", new.followsProxy ? "auto" : "")] {
+            for (file, value) in [("ua", new.browser == "default" ? "" : new.browser), ("rtc", new.rtcOff ? "off" : ""), ("tz", new.followsProxy ? "auto" : new.zone), ("lang", new.lang)] {
                 let url = profiles.root.appendingPathComponent("\(name)/\(file)")
                 if !value.isEmpty { try value.write(to: url, atomically: true, encoding: .utf8) }
                 else if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
@@ -143,7 +154,7 @@ extension Hub {
     /// What a profile has on this phone alone goes into `folder`, the copy that is about to take its place. Returns the
     /// scripts that are off in it, which removing it forgets.
     func keepLocal(of name: String, into folder: URL) -> [String] {
-        for file in ["ua", "rtc", "tz", "exit", "scriptvalues"] {
+        for file in ["ua", "rtc", "tz", "lang", "exit", "scriptvalues"] {
             try? FileManager.default.copyItem(at: profiles.root.appendingPathComponent("\(name)/\(file)"), to: folder.appendingPathComponent(file))
         }
         return scripting.store.list().filter { $0.off.contains(name) }.map(\.id)

@@ -8,6 +8,8 @@ struct RootView: View {
     @State private var proxy: ProxyTarget?
     @State private var pages = false
     @State private var settings = false
+    @State private var downloads = false
+    @State private var scripts = false
     @State private var cookies: CookieTarget?
     @State private var data: DataTarget?
 
@@ -18,7 +20,8 @@ struct RootView: View {
                 hub.snapshotActive()
                 switcher = true
             }, editProxy: { proxy = ProxyTarget(name: $0) }, openPages: { pages = true }, importCookies: { cookies = CookieTarget(name: $0) },
-               shareProfile: { sharing.start([$0]) }, openSettings: { settings = true }, openData: { data = DataTarget(name: $0) })
+               shareProfile: { sharing.start([$0]) }, openSettings: { settings = true }, openData: { data = DataTarget(name: $0) },
+               openDownloads: { downloads = true }, openScripts: { scripts = true })
             if switcher || s.active == nil {
                 SwitcherView(
                     onOpen: { name in
@@ -36,7 +39,7 @@ struct RootView: View {
                 .transition(.opacity)
             }
         }
-        .modifier(ScriptSheets(scripts: hub.scripting, review: !settings))
+        .modifier(ScriptSheets(scripts: hub.scripting, review: !settings && !scripts))
         .task { await hub.monitorProxies() }
         .animation(.easeOut(duration: 0.18), value: switcher)
         .onAppear { hub.restore() }
@@ -45,6 +48,19 @@ struct RootView: View {
         }
         .sheet(isPresented: $pages) { PagesView() }
         .sheet(isPresented: $settings) { SettingsView() }
+        .sheet(isPresented: $downloads) {
+            NavigationStack {
+                DownloadsView().toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { downloads = false } } }
+            }
+        }
+        .sheet(isPresented: $scripts) {
+            NavigationStack {
+                ScriptListView(scripts: hub.scripting, find: {
+                    hub.go("https://greasyfork.org")
+                    scripts = false
+                }).toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { scripts = false } } }
+            }
+        }
         .sheet(item: $data) { DataView(name: $0.name) }
         .sheet(item: $cookies) { target in
             CookiesView(target: target, onDone: {

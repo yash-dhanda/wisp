@@ -999,6 +999,7 @@ impl App {
         if let Some(zoom) = text("zoom").and_then(|z| z.parse::<f64>().ok()) {
             texts.insert("zoom".to_string(), format!("{:.0}", zoom * 100.0));
         }
+        texts.extend(crate::identity::FILES.iter().filter_map(|&file| Some((file.to_string(), text(file).filter(|v| crate::identity::valid(file, v))?))));
         let shared = Shared {
             name: name.to_string(),
             texts,
@@ -1263,7 +1264,7 @@ impl App {
     }
 
     /// The new profile's folder, with everything but its site data.
-    fn share_adopt(&mut self, got: &Shared) -> Res<String> {
+    pub fn share_adopt(&mut self, got: &Shared) -> Res<String> {
         self.sweep_ghosts();
         let name = (1..1000)
             .map(|n| if n == 1 { got.name.clone() } else { format!("{}-{n}", got.name.chars().take(60).collect::<String>()) })
@@ -1286,6 +1287,11 @@ impl App {
             }
             if let Some(zoom) = got.texts.get("zoom").and_then(|z| z.parse::<f64>().ok()).map(|z| z / 100.0).filter(|z| (Self::ZOOM_MIN..=Self::ZOOM_MAX).contains(z)) {
                 fs::write(dir.join("zoom"), zoom.to_string())?;
+            }
+            for file in crate::identity::FILES {
+                if let Some(value) = got.texts.get(file).filter(|v| crate::identity::valid(file, v)) {
+                    fs::write(dir.join(file), value)?;
+                }
             }
             Ok(())
         };

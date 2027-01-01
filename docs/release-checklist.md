@@ -55,6 +55,8 @@ In this order. Nothing here is published until step 7.
   comes from `Cargo.toml`, shared with Windows. It says 0.5.0, and `assets/wisp.res` does too.
 - The 0.5.0 zip is built and in `site/mac`, so **building the website now offers 0.5.0**: deploy only with your yes for the
   Mac release. Rebuild the zip if anything in `src/` changes.
+- **The zip is older than `src/`:** it does not have the 92,000-host ad list on the Mac. Before releasing, rebuild and
+  pack it, and change what says the Mac has a shorter list (`site/functions.txt`, the Mac notes, README).
 - `--apptest press` can miss by timing under load ("pressed 1 times"); run it again.
 - Notes: the 0.5.0 part of [drafts/release-notes-mac.md](drafts/release-notes-mac.md).
 - `scripts/bundle-macos.sh`, then `--selftest` from the built app, and `--apptest`. Try it by hand as the normal app: the
