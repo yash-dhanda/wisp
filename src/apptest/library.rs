@@ -147,6 +147,8 @@ impl Lab {
             lab.click("shareOpen('mover'); $('x-to-file').click()")?;
             lab.holds("$('x-done').textContent.startsWith('Saved wisp-mover.zip')")?;
             let bytes = fs::read(lab.app.root.join(".downloads/wisp-mover.zip")).map_err(|e| e.to_string())?;
+            // The downloads checks count what is in this folder.
+            fs::remove_file(lab.app.root.join(".downloads/wisp-mover.zip")).map_err(|e| e.to_string())?;
             lab.click("shareClose(); $('o-add').click()")?;
             let data = crate::network::base64(&bytes);
             lab.click(&format!(
