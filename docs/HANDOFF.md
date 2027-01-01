@@ -373,3 +373,8 @@ Tailscale network: Mac, Windows PC `yashpc` (3090 Ti), laptop `cachyos`. Files m
 On the Mac, `gh` is at `/opt/homebrew/bin/gh` and node in `~/.local/node/bin`. Rust comes from Homebrew's rustup, which puts no cargo on the
 PATH and makes no `~/.cargo/bin`: `dirname "$(rustup which cargo)"` is the folder to add (now
 `~/.rustup/toolchains/stable-aarch64-apple-darwin/bin`). `scripts/bundle-macos.sh` finds it by itself.
+
+## Published 2027-01-01: Windows 0.5.0 and Android 0.4.0
+Released (`v0.5.0`, `android-0.4.0`) and the website deployed (`master`). The Mac download stays 0.4.1 until the five Android
+features are on the Mac; `next` has a 0.5.0 zip in `site/mac`, so do not build the website from `next` without a yes for it.
+No iPhone file is published. Not tried: a real Android phone, moving from 0.3.1.
