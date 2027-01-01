@@ -29,6 +29,7 @@ Draft for the first iPhone release. What is still needed to release is in `docs/
 - The log in and account screens ask whether you want the button, with the switch on. Off takes it away and the list does nothing. You can change it in Settings.
 - **As on Android:** Forward, share a page's link without its tracking parts, open a page in another profile, print or save as PDF, choose the page new profiles start on, pull down to refresh, a list of downloads, "Search with Google", `!yt`-style searches, clear a profile's data, hold the profile count for the one before, and swipe the bar between awake profiles. A site's own name and password box is shown.
 - **Page settings:** Text Size, browser Identity and userscripts. Proxy settings show the exit address, and the card shows when an awake profile’s proxy is down.
+- **Userscripts** as on Android: `@require`, `@resource` and saved values; a script’s menu commands are under **Script Commands** in the menu. Before installing you see where a script runs and what it uses, and you can read its source later.
 - **Profile files:** Export settings and history as a ZIP. Include Logins also copies cookies and site storage. Keep any ZIP with logins private.
 - **One-use links:** Review a profile before adding it. A link belongs to whoever opens it first: if you close the preview without adding it, the link is used up.
 
