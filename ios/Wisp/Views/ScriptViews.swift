@@ -24,6 +24,24 @@ struct IdentityView: View {
                 } footer: {
                     Text("wisp uses WebKit with every browser setting. Follow proxy asks an address service for the proxy’s time zone, language and approximate location. The request uses this profile’s proxy.")
                 }
+                Section {
+                    TextField("Language, like en-US", text: $identity.lang)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .accessibilityIdentifier("language")
+                    if !identity.followsProxy {
+                        TextField("Time zone, like Europe/Paris", text: $identity.zone)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .accessibilityIdentifier("timeZone")
+                    } else if let seen = hub.seenExit(target.profile) {
+                        LabeledContent("Time zone now", value: seen.zone)
+                    }
+                } header: {
+                    Text("What pages read")
+                } footer: {
+                    Text("Empty means the phone’s. The language sent with each request stays the phone’s.")
+                }
                 if let problem { Text(problem).foregroundStyle(.red) }
             }
             .navigationTitle("Identity for \(target.profile)")
@@ -32,6 +50,8 @@ struct IdentityView: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
+                        identity.lang = identity.lang.trimmingCharacters(in: .whitespaces)
+                        identity.zone = identity.zone.trimmingCharacters(in: .whitespaces)
                         problem = hub.setIdentity(target.profile, identity)
                         if problem == nil { dismiss() }
                     }

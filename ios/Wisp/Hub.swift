@@ -36,6 +36,8 @@ struct HubState {
     var adsStopped: Int?
     /// Bytes moved in this run, by profile, and in every run by all of them. Counted only while `counting` is on.
     var dataSession: [String: Int] = [:]
+    /// The titles of the awake profiles' pages.
+    var titles: [String: String] = [:]
     var dataAll = 0
     var counting = false
     /// The console under the page on screen, or nil when it has none.
@@ -247,7 +249,9 @@ final class Hub: NSObject, ObservableObject {
         config.userContentController.addUserScript(Fingerprint.userScript(seed, desktop: false))
         try wear(identity, config, seed: seed)
         if identity.followsProxy, proxy.kind != .none {
-            config.userContentController.addUserScript(ProxyExit.script(proxyCheck(name)?.exit, seen: seenExit(name)))
+            config.userContentController.addUserScript(ProxyExit.script(proxyCheck(name)?.exit, seen: seenExit(name), language: identity.lang))
+        } else if !identity.lang.isEmpty || !identity.zone.isEmpty {
+            config.userContentController.addUserScript(ProxyExit.script(language: identity.lang, zone: identity.zone))
         }
         if lite.contains(name), let liteList { config.userContentController.add(liteList) }
         let view = WKWebView(frame: .zero, configuration: config)
@@ -879,6 +883,7 @@ final class Hub: NSObject, ObservableObject {
             adsBlocked: adsBlocked,
             adsStopped: adsStopped,
             dataSession: data.traffic.all(),
+            titles: live.compactMapValues { $0.view.title.flatMap { $0.isEmpty ? nil : $0 } },
             dataAll: dataAll,
             counting: data.counting,
             console: active.flatMap { live[$0]?.console },

@@ -318,6 +318,16 @@ final class HubScriptTests: XCTestCase {
         XCTAssertEqual(rtc, "undefined")
     }
 
+    func testAChosenLanguageAndTimeZoneAreWhatPagesRead() async throws {
+        try open("work", proxied: false)
+        XCTAssertNotNil(hub.setIdentity("work", Identity(lang: "English")))
+        XCTAssertNotNil(hub.setIdentity("work", Identity(zone: "Moon/Base")))
+        XCTAssertNil(hub.setIdentity("work", Identity(lang: "fr-FR", zone: "Asia/Kolkata")))
+        let read = "[navigator.language, Intl.DateTimeFormat().resolvedOptions().timeZone, new Date(0).getTimezoneOffset()].join('|')"
+        try await until("the language and zone") { await self.js(read) == "fr-FR|Asia/Kolkata|-330" }
+        XCTAssertEqual(hub.identity(of: "work"), Identity(lang: "fr-FR", zone: "Asia/Kolkata"))
+    }
+
     func testAnUnknownBrowserIsRefusedAndIdentityFollowsTheProfile() throws {
         try hub.profiles.create("work")
         XCTAssertNotNil(hub.setIdentity("work", Identity(browser: "netscape", rtcOff: false)))
