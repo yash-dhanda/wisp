@@ -173,6 +173,11 @@ struct BrowserView: View {
                                 Button { hub.closeConsole() } label: { Label("Close Console", systemImage: "terminal") }
                             }
                         }
+                        if !s.commands.isEmpty {
+                            Menu("Script Commands") {
+                                ForEach(s.commands) { c in Button("\(c.text) (\(c.script))") { hub.scripting.runCommand(c.number) } }
+                            }
+                        }
                         Button(action: openSettings) { Label("Settings…", systemImage: "gearshape") }
                         Button(role: .destructive) { hub.sleep(active) } label: { Label("Put to sleep", systemImage: "moon") }
                     }

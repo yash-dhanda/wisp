@@ -38,7 +38,9 @@ final class HubScriptTests: XCTestCase {
                 got.change { $0.append((Wire.port(w.c.endpoint), path, String(agent))) }
                 let page = "<!doctype html><title>Page</title><body><p>hello" + (path == "/frame" ? "" : "<iframe src='/frame'></iframe>")
                 let file = files.value[String(path.prefix(while: { $0 != "?" }))] ?? ("text/html", page)
-                try await w.write("HTTP/1.1 200 OK\r\nContent-Type: \(file.type)\r\nCache-Control: no-store\r\nContent-Length: \(file.body.utf8.count)\r\n\r\n\(file.body)")
+                // As GitHub sends its raw files.
+                let csp = path.hasPrefix("/raw/") ? "Content-Security-Policy: default-src 'none'; sandbox\r\n" : ""
+                try await w.write("HTTP/1.1 200 OK\r\n\(csp)Content-Type: \(file.type)\r\nCache-Control: no-store\r\nContent-Length: \(file.body.utf8.count)\r\n\r\n\(file.body)")
             }
         }
     }
@@ -206,6 +208,51 @@ final class HubScriptTests: XCTestCase {
         XCTAssertEqual(hub.scripting.store.list().first?.required, "var lib = 'héllo';")
         XCTAssertTrue(paths.contains("/lib.js"))
         XCTAssertEqual(direct, [], "around the proxy")
+    }
+
+    func testASandboxedUserJsIsStillOffered() async throws {
+        let source = script(["@name Raw", "@match *://*/*"], "1")
+        files.change { $0["/raw/r.user.js"] = ("text/plain", source) }
+        try open("work", proxied: true, path: "/raw/r.user.js")
+        try await until("the offer") { self.hub.scripting.offer != nil }
+        XCTAssertEqual(hub.scripting.offer?.text, source)
+        XCTAssertEqual(direct, [])
+    }
+
+    func testResourcesAreFetchedThroughTheProxyAndTheScriptReadsThem() async throws {
+        files.change {
+            $0["/style.css"] = ("text/css", "p{color:red}")
+            $0["/icon.svg"] = ("image/svg+xml", "<svg/>")
+        }
+        try open("work", proxied: true)
+        let source = script(["@name R", "@match *://*/*", "@grant GM_getResourceText", "@grant GM.getResourceUrl",
+                             "@resource css /style.css", "@resource icon \(site)/icon.svg"], """
+            var d = document.documentElement; d.setAttribute('data-css', GM_getResourceText('css'));
+            GM.getResourceUrl('icon').then(function(u){ d.setAttribute('data-icon', u); });
+            """)
+        hub.scripting.offer(source, url: site + "/r.user.js", profile: "work")
+        await hub.scripting.accept()
+        XCTAssertEqual(ScriptStore(root: root.appendingPathComponent(".scripts")).list().first?.resources.isEmpty, false)
+        hub.reload()
+        try await until("the resources") { await self.attribute("data-icon") != "null" }
+        let css = await attribute("data-css"), icon = await attribute("data-icon")
+        XCTAssertEqual(css, "p{color:red}")
+        XCTAssertEqual(icon, "data:image/svg+xml;base64,PHN2Zy8+")
+        XCTAssertEqual(direct, [])
+    }
+
+    func testMenuCommandsAreListedRunAndTakenAway() async throws {
+        try install(script(["@name M", "@match *://*/*", "@noframes", "@grant GM_registerMenuCommand", "@grant GM_unregisterMenuCommand"], """
+            var id = GM_registerMenuCommand('Paint', function(){ document.documentElement.setAttribute('data-painted', 'yes'); GM_unregisterMenuCommand(id); });
+            """))
+        try open("work", proxied: false)
+        try await until("the command") { !self.hub.state.commands.isEmpty }
+        XCTAssertEqual(hub.state.commands.map { [$0.script, $0.text] }, [["M", "Paint"]])
+        let guessed = await js("Object.keys(window).filter(function(k){return /^w[0-9A-F]+m$/.test(k)}).length")
+        XCTAssertEqual(guessed, "0") // not listed for the page
+        hub.scripting.runCommand(hub.state.commands.first?.number ?? 0)
+        try await until("it ran") { await self.attribute("data-painted") == "yes" }
+        try await until("it went") { self.hub.state.commands.isEmpty }
     }
 
     func testADeadProxyStopsTheInstallAndNothingGoesDirect() async throws {

@@ -12,6 +12,14 @@ struct ScriptOffer {
     let installed: String?
 }
 
+/// A command a script of the page put in wisp's menu, by GM_registerMenuCommand.
+struct ScriptCommand: Equatable, Identifiable {
+    let number: Int
+    let script: String
+    let text: String
+    var id: Int { number }
+}
+
 /// The userscripts in the hub: putting them into pages, what they save, and installing them. A script has no network of its
 /// own here: in a page its requests are the page's, and what wisp fetches for it goes through a profile's own data store.
 @MainActor
@@ -25,6 +33,8 @@ final class Scripting: NSObject, ObservableObject {
     @Published var identityOf: IdentityTarget?
     /// The bridge of each page that has scripts, named at random.
     private let bridges = NSMapTable<WKUserContentController, NSString>.weakToStrongObjects()
+    /// Only wisp and the scripts can list and run the menu commands.
+    private let menuKey = UUID().uuidString
     private var refreshing: Set<String> = []
     private var turn = 0
 
@@ -54,12 +64,43 @@ final class Scripting: NSObject, ObservableObject {
             bridge = name
         }
         for s in list {
-            let js = UserscriptJS.script(s, token: store.token(for: s.id), bridge: bridge!, values: values(profile, s.id).all)
+            let js = UserscriptJS.script(s, token: store.token(for: s.id), bridge: bridge!, values: values(profile, s.id).all, menuKey: menuKey)
             content.addUserScript(WKUserScript(source: js, injectionTime: .atDocumentStart, forMainFrameOnly: s.meta.noFrames))
         }
     }
 
     func bridgeName(_ view: WKWebView) -> String? { bridges.object(forKey: view.configuration.userContentController) as String? }
+
+    // MARK: their menu commands
+
+    /// Ask a profile's page which commands its scripts have.
+    func readCommands(_ profile: String) {
+        guard let live = hub.live[profile] else { return }
+        guard let bridge = bridgeName(live.view) else { return show([], in: live) }
+        live.view.callAsyncJavaScript("const m = window[n]; return m ? m(k, 'list') : ''", arguments: ["n": bridge + "m", "k": menuKey],
+                                      in: nil, in: .page) { [weak self, weak live] result in
+            MainActor.assumeIsolated {
+                guard let self, let live else { return }
+                let rows = ((try? result.get()) as? String).flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [[Any]] } ?? []
+                self.show(rows.prefix(50).compactMap { r in
+                    guard r.count == 3, let n = r[0] as? Int, let script = r[1] as? String, let text = r[2] as? String else { return nil }
+                    return ScriptCommand(number: n, script: script, text: text)
+                }, in: live)
+            }
+        }
+    }
+
+    private func show(_ commands: [ScriptCommand], in live: Hub.Live) {
+        guard live.commands != commands else { return }
+        live.commands = commands
+        hub.publish()
+    }
+
+    func runCommand(_ number: Int) {
+        guard let live = hub.state.active.flatMap({ hub.live[$0] }), let bridge = bridgeName(live.view) else { return }
+        live.view.callAsyncJavaScript("window[n]?.(k, 'run', i)", arguments: ["n": bridge + "m", "k": menuKey, "i": number],
+                                      in: nil, in: .page, completionHandler: nil)
+    }
 
     /// The scripts or their switches changed: awake pages get the new set for their next load.
     private func changed() {
@@ -86,8 +127,8 @@ final class Scripting: NSObject, ObservableObject {
     // MARK: the list
 
     @discardableResult
-    func add(_ source: String, required: String, sourceUrl: String) throws -> UserScript {
-        let s = try store.install(source, required: required, sourceUrl: sourceUrl)
+    func add(_ source: String, required: String, sourceUrl: String, resources: String = "") throws -> UserScript {
+        let s = try store.install(source, required: required, sourceUrl: sourceUrl, resources: resources)
         changed()
         return s
     }
@@ -127,8 +168,15 @@ final class Scripting: NSObject, ObservableObject {
             return t.length > max ? null : t;
             """
         Task {
-            guard let text = try? await view.callAsyncJavaScript(read, arguments: ["max": scriptMaxBytes], in: nil, contentWorld: .defaultClient) as? String,
-                  view.url?.absoluteString == url else { return }
+            let text: String?
+            do {
+                text = try await view.callAsyncJavaScript(read, arguments: ["max": scriptMaxBytes], in: nil, contentWorld: .defaultClient) as? String
+            } catch {
+                // A page sent sandboxed, as GitHub sends its raw files, lets nothing read it: asked for again, the way the profile goes out.
+                guard view.url?.absoluteString == url, let address = URL(string: url) else { return }
+                text = try? await fetch(address, through: profile)
+            }
+            guard let text, view.url?.absoluteString == url, profile == hub.state.active else { return }
             offer(text, url: url, profile: profile, quiet: true)
         }
     }
@@ -152,33 +200,51 @@ final class Scripting: NSObject, ObservableObject {
         busy = nil
     }
 
-    /// The user said yes. @require files are fetched first, through the profile the script came from; one that fails stops it.
+    /// The user said yes. @require and @resource files are fetched first, through the profile the script came from; one that fails stops it.
     func accept() async {
         guard let o = offer, busy == nil else { return }
         turn += 1
         let mine = turn
         do {
             var parts: [String] = []
-            if !o.meta.requires.isEmpty {
+            var files: [(name: String, type: String, data: Data)] = []
+            if !o.meta.requires.isEmpty || !o.meta.resources.isEmpty {
                 let profile = o.profile == nil ? hub.state.active : hub.profiles.names().first {
                     o.store != nil && hub.profiles.existingStoreID($0) == o.store
                 }
                 guard let profile else {
-                    throw ScriptStore.Refused(errorDescription: "Open a profile first, it fetches the @require files.")
+                    throw ScriptStore.Refused(errorDescription: "Open a profile first, it fetches the files the script needs.")
                 }
-                busy = "Fetching the @require files through \(profile)…"
-                for ref in o.meta.requires {
-                    let base = URL(string: o.sourceUrl).flatMap { $0.scheme?.hasPrefix("http") == true ? $0 : nil }
+                busy = "Fetching the files it needs through \(profile)…"
+                let base = URL(string: o.sourceUrl).flatMap { $0.scheme?.hasPrefix("http") == true ? $0 : nil }
+                func address(_ ref: String, _ what: String) throws -> URL {
                     guard let url = URL(string: ref, relativeTo: base)?.absoluteURL, url.scheme == "http" || url.scheme == "https" else {
-                        throw ScriptStore.Refused(errorDescription: "@require \(ref) is not a web address.")
+                        throw ScriptStore.Refused(errorDescription: "\(what) is not a web address.")
                     }
+                    return url
+                }
+                for ref in o.meta.requires {
+                    let url = try address(ref, "@require \(ref)")
                     do { parts.append(try await fetch(url, through: profile)) } catch {
                         throw ScriptStore.Refused(errorDescription: "@require \(url.absoluteString) failed: \(error.localizedDescription)")
                     }
                     guard mine == turn else { return }
                 }
+                var left = 2 * scriptMaxBytes
+                for r in o.meta.resources {
+                    let url = try address(r.url, "@resource \(r.name)")
+                    do {
+                        let got = try await bytes(url, through: profile, most: left, script: false)
+                        left -= got.data.count
+                        let type = got.type.filter { $0.isLetter || $0.isNumber || "/+.-".contains($0) }
+                        files.append((r.name, type.isEmpty ? "application/octet-stream" : type, got.data))
+                    } catch {
+                        throw ScriptStore.Refused(errorDescription: "@resource \(url.absoluteString) failed: \(error.localizedDescription)")
+                    }
+                    guard mine == turn else { return }
+                }
             }
-            let s = try add(o.text, required: parts.joined(separator: "\n;\n"), sourceUrl: o.sourceUrl)
+            let s = try add(o.text, required: parts.joined(separator: "\n;\n"), sourceUrl: o.sourceUrl, resources: UserscriptJS.resources(files))
             hub.say("Installed \(s.meta.name).")
         } catch {
             guard mine == turn else { return }
@@ -218,9 +284,13 @@ final class Scripting: NSObject, ObservableObject {
         }
     }
 
-    /// The text at `url`, asked for by a page of the profile that shows nothing and runs nothing: it takes the profile's
-    /// way out (its proxy, or wisp's helper) and never one of the app's own.
     private func fetch(_ url: URL, through profile: String) async throws -> String {
+        String(decoding: try await bytes(url, through: profile, most: scriptMaxBytes, script: true).data, as: UTF8.self)
+    }
+
+    /// What is at `url`, asked for by a page of the profile that shows nothing and runs nothing: it takes the profile's
+    /// way out (its proxy, or wisp's helper) and never one of the app's own.
+    private func bytes(_ url: URL, through profile: String, most: Int, script: Bool) async throws -> (data: Data, type: String) {
         guard hub.mayOpen, hub.profiles.exists(profile) else { throw ScriptStore.Refused(errorDescription: "the profile cannot be opened") }
         let config = WKWebViewConfiguration()
         config.websiteDataStore = try await hub.cookieStore(for: profile)
@@ -231,7 +301,7 @@ final class Scripting: NSObject, ObservableObject {
         config.defaultWebpagePreferences.allowsContentJavaScript = false
         let view = WKWebView(frame: .zero, configuration: config)
         view.customUserAgent = hub.identity(of: profile).userAgent
-        let loader = TextLoader()
+        let loader = FileLoader(most: most, script: script)
         view.navigationDelegate = loader
         defer { view.stopLoading() }
         return try await loader.load(url, in: view)
@@ -245,6 +315,8 @@ extension Scripting: WKScriptMessageHandler {
               let (profile, live) = hub.live.first(where: { $0.value.view === message.webView }),
               let script = store.script(token: token, profile: profile) else { return }
         switch op {
+        case "menu":
+            if message.frameInfo.isMainFrame { readCommands(profile) }
         case "set":
             guard let value = m["v"] as? String else { return }
             var v = values(profile, script.id)
@@ -261,14 +333,21 @@ extension Scripting: WKScriptMessageHandler {
     }
 }
 
-/// Takes one address as a file and reads it as UTF-8 text.
+/// Takes one address as a file. A `script` may not be a web page.
 @MainActor
-private final class TextLoader: NSObject, WKNavigationDelegate, WKDownloadDelegate {
-    private var done: CheckedContinuation<String, Error>?
+private final class FileLoader: NSObject, WKNavigationDelegate, WKDownloadDelegate {
+    private let most: Int
+    private let script: Bool
+    private var type = ""
+    private var done: CheckedContinuation<(data: Data, type: String), Error>?
     private let file = FileManager.default.temporaryDirectory.appendingPathComponent("wisp-script-\(UUID().uuidString)")
     private var download: WKDownload?
 
-    func load(_ url: URL, in view: WKWebView) async throws -> String {
+    init(most: Int, script: Bool) { (self.most, self.script) = (most, script) }
+
+    private var tooBig: String { script ? "it is over 2 MB" : "the @resource files are over 4 MB" }
+
+    func load(_ url: URL, in view: WKWebView) async throws -> (data: Data, type: String) {
         defer { try? FileManager.default.removeItem(at: file) }
         return try await withCheckedThrowingContinuation { k in
             done = k
@@ -282,7 +361,7 @@ private final class TextLoader: NSObject, WKNavigationDelegate, WKDownloadDelega
         }
     }
 
-    private func end(_ result: Result<String, Error>) {
+    private func end(_ result: Result<(data: Data, type: String), Error>) {
         done?.resume(with: result)
         done = nil
     }
@@ -300,11 +379,12 @@ private final class TextLoader: NSObject, WKNavigationDelegate, WKDownloadDelega
         let response = navigationResponse.response
         if let status = (response as? HTTPURLResponse)?.statusCode, status >= 400 {
             fail("the server answered \(status)")
-        } else if response.mimeType?.range(of: "html|xml|svg", options: .regularExpression) != nil {
+        } else if script, response.mimeType?.range(of: "html|xml|svg", options: .regularExpression) != nil {
             fail("the address is a web page, not a script")
-        } else if response.expectedContentLength > scriptMaxBytes {
-            fail("it is over 2 MB")
+        } else if response.expectedContentLength > most {
+            fail(tooBig)
         } else {
+            type = response.mimeType ?? ""
             return .download
         }
         return .cancel
@@ -318,8 +398,8 @@ private final class TextLoader: NSObject, WKNavigationDelegate, WKDownloadDelega
     func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename: String) async -> URL? { file }
 
     func downloadDidFinish(_ download: WKDownload) {
-        guard let data = try? Data(contentsOf: file), data.count <= scriptMaxBytes else { return fail("it is over 2 MB") }
-        end(.success(String(decoding: data, as: UTF8.self)))
+        guard let data = try? Data(contentsOf: file), data.count <= most else { return fail(tooBig) }
+        end(.success((data, type)))
     }
 
     func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) { end(.failure(error)) }

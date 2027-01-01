@@ -47,6 +47,8 @@ struct HubState {
     var scriptHave = false
     var scriptCan = false
     var scriptRuns = false
+    /// The menu commands of the scripts of the page on screen.
+    var commands: [ScriptCommand] = []
 }
 
 /// Every awake profile's page. Each is a WKWebView with a WKWebsiteDataStore of its own (iOS 17), so
@@ -63,6 +65,7 @@ final class Hub: NSObject, ObservableObject {
         var wanted: URL?    // the address asked for meanwhile
         var asked: URL?     // the address wisp or the user asked for, until a page comes: shown meanwhile
         var console: ConsoleLog?
+        var commands: [ScriptCommand] = []
         /// Where the script button was tapped last, and whether the script runs there since.
         var pressed: (host: String, on: Bool)?
         var pressing = false    // it runs in the page that is there
@@ -473,6 +476,7 @@ final class Hub: NSObject, ObservableObject {
     func arrived(_ view: WKWebView) {
         guard let name = owner[ObjectIdentifier(view)], let l = live[name] else { return }
         l.asked = nil
+        l.commands = []
         press(l, fresh: true)
         changed(view)
     }
@@ -838,6 +842,7 @@ final class Hub: NSObject, ObservableObject {
     private func changed(_ view: WKWebView) {
         if !view.isLoading { view.scrollView.refreshControl?.endRefreshing() }
         if let name = owner[ObjectIdentifier(view)] {
+            if !view.isLoading { scripting.readCommands(name) } // also a page that came back from memory
             if let u = live[name].flatMap(shownAddress), u != profiles.lastUrl(name) { profiles.setLastUrl(name, u); account?.touch(name) }
             if !view.isLoading, let url = address(view), live[name]?.seen != url {
                 live[name]?.seen = url
@@ -882,7 +887,8 @@ final class Hub: NSObject, ObservableObject {
             pull: profiles.setting("no_pull") == nil,
             scriptHave: scriptButton.have,
             scriptCan: active.flatMap { live[$0] }.flatMap { pageHost($0.view) } != nil,
-            scriptRuns: active.flatMap { live[$0]?.pressing } ?? false
+            scriptRuns: active.flatMap { live[$0]?.pressing } ?? false,
+            commands: active.flatMap { live[$0]?.commands } ?? []
         )
     }
 }
